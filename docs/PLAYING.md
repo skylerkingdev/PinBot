@@ -40,6 +40,8 @@ it (`all` means every VPin):
 - **👑 … takes the lead** (a new leader), **👑 … raises the top score** (the leader beats their own best), and
   **⚡ … takes 2nd place** (any better place). Only the members just overtaken are pinged; PinBot never uses
   @everyone, @here or roles.
+- **📈 … closes in on …**: a better score that keeps the same place but at least halves the gap to the player just
+  ahead. Nobody is pinged. Smaller raises that change no place stay quiet; the card always shows the latest scores.
 - **⏰ ends in 10 minutes**: time for one more game (not for competitions shorter than 30 minutes).
 - **🏁 … has ended!**: the final podium, pinging the top three.
 

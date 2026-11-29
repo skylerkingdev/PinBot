@@ -227,8 +227,9 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
 
     /// <summary>
     /// One message per member whose score improved, when it changed something: a new leader (including the first score),
-    /// the leader raising the top score, or a better place (also a first entry). Everyone who was ahead before and is
-    /// behind now is mentioned. A better score that changes no place stays quiet.
+    /// the leader raising the top score, a better place (also a first entry), or closing in: a raise that at least halves
+    /// the gap to the player directly ahead. Everyone who was ahead before and is behind now is mentioned. Any other
+    /// better score that changes no place stays quiet.
     /// </summary>
     public static List<JsonObject> PassNotices(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, IReadOnlyDictionary<string, long> before,
         string link = "")
@@ -249,10 +250,14 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
             var names = string.Join(", ", passed.Select(o => Named(o, mention: true, pings)));
             var passing = passed.Count > 0 ? $", passing {names}." : ".";
             var score = $"**{p.Score.ToString("N0", CultureInfo.InvariantCulture)}**";
+            // the player directly ahead, when the raise at least halved the gap to them (named, not pinged: nobody was passed)
+            var ahead = rows.Where(o => o.Score > p.Score).MinBy(o => o.Score);
+            var closesIn = hadScore && ahead != null && 2 * (ahead.Score - p.Score) <= ahead.Score - pOld;
             string? text =
                 soleFirst && oldLeader != p.DiscordUserId ? $"👑 {who} takes the lead on {game} with {score}{passing}"
                 : soleFirst ? $"👑 {who} raises the top score on {game} to {score}."
                 : p.Rank < oldRank ? $"⚡ {who} takes **{Ordinal(p.Rank)} place** on {game} with {score}{passing}"
+                : closesIn ? $"📈 {who} closes in on {Named(ahead!, mention: false, pings)} on {game} with {score} ({Ordinal(p.Rank)})."
                 : null;
             if (text is null) continue;
             notices.Add(new JsonObject

@@ -340,30 +340,61 @@ public class DiscordMembersAndLeaderboardTests
         Assert.Equal("⚡ **Alex** takes **2nd place** on **Attack from Mars** with **400**, passing <@333>.", Text(passing));
         Assert.Equal(["333"], Pinged(passing));
 
-        await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 450)); // better, but still second: quiet
+        await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 420)); // better, still second, gap 100 -> 80: quiet
         await publisher.RunOnceAsync();
         Assert.Equal(3, Notices().Count);
 
+        await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 450)); // gap 80 -> 50 is not half: quiet
+        await publisher.RunOnceAsync();
+        Assert.Equal(3, Notices().Count);
+
+        await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 320)); // third, gap to Alex 150 -> 130: quiet
+        await publisher.RunOnceAsync();
+        Assert.Equal(3, Notices().Count);
+
+        await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 400)); // gap 130 -> 50, at least halved: closes in, nobody pinged
+        await publisher.RunOnceAsync();
+        Assert.Equal("📈 **Bob** closes in on **Alex** on **Attack from Mars** with **400** (3rd).", Text(Notices()[3]));
+        Assert.Empty(Pinged(Notices()[3]));
+
         await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 900)); // from last to first
         await publisher.RunOnceAsync();
-        var lead = Notices()[3];
+        var lead = Notices()[4];
         Assert.Equal("👑 **Bob** takes the lead on **Attack from Mars** with **900**, passing <@222>, <@111>.", Text(lead));
         Assert.Equal(["222", "111"], Pinged(lead));
         Assert.Empty(lead["allowed_mentions"]!["parse"]!.AsArray()); // never @everyone or roles
 
         await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 950)); // the leader beats their own top score
         await publisher.RunOnceAsync();
-        Assert.Equal("👑 **Bob** raises the top score on **Attack from Mars** to **950**.", Text(Notices()[4]));
-        Assert.Empty(Pinged(Notices()[4]));
+        Assert.Equal("👑 **Bob** raises the top score on **Attack from Mars** to **950**.", Text(Notices()[5]));
+        Assert.Empty(Pinged(Notices()[5]));
 
         await publisher.RunOnceAsync(); // nothing new: nothing repeated
-        Assert.Equal(5, Notices().Count);
+        Assert.Equal(6, Notices().Count);
 
         s.Clock.Advance(TimeSpan.FromDays(3)); // the 3-day competition ends: podium, top three mentioned
         await publisher.RunOnceAsync();
-        var end = Notices()[5];
+        var end = Notices()[6];
         Assert.StartsWith("🏁 **Attack from Mars** has ended!\n🥇 <@333> 950\n🥈 <@222> 500\n🥉 <@111> 450\n", Text(end));
         Assert.Equal(["333", "222", "111"], Pinged(end));
+    }
+
+    [Fact]
+    public void A_raise_that_halves_the_gap_ahead_closes_in_and_a_small_one_stays_quiet()
+    {
+        var comp = new CompetitionRow { Id = 1, Title = "TAF", Kind = "weekly", CreatedBy = "1", StartsAtUtc = DateTime.UtcNow.AddDays(-1), EndsAtUtc = DateTime.UtcNow.AddDays(1) };
+        LeaderboardRow Row(int rank, string id, string name, long score) => new(rank, id, name, score, "AAA", "taf", DateTime.UtcNow);
+        // Bking, still second, takes the gap to Skyler from 38.9M to 10.0M
+        var before = new Dictionary<string, long> { ["1"] = 43_562_480, ["2"] = 4_629_370 };
+        var rows = new[] { Row(1, "1", "Skyler", 43_562_480), Row(2, "2", "Bking", 33_564_690) };
+        var notice = Assert.Single(LeaderboardPublisher.PassNotices(comp, rows, before));
+        Assert.Equal("📈 **Bking** closes in on **Skyler** on **TAF** with **33,564,690** (2nd).", notice["content"]!.GetValue<string>());
+        Assert.Empty(notice["allowed_mentions"]!["users"]!.AsArray());
+
+        // Tech, still third, takes the gap to Bking only from 15.0M to 13.8M: quiet
+        before = new Dictionary<string, long> { ["1"] = 43_562_480, ["2"] = 33_564_690, ["3"] = 18_582_060 };
+        rows = [Row(1, "1", "Skyler", 43_562_480), Row(2, "2", "Bking", 33_564_690), Row(3, "3", "Tech", 19_731_540)];
+        Assert.Empty(LeaderboardPublisher.PassNotices(comp, rows, before));
     }
 
     [Fact]
