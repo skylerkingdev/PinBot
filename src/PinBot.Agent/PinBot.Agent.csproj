@@ -36,6 +36,15 @@
     <EmbeddedResource Include="..\..\NOTICE.md" LogicalName="NOTICE.md" />
   </ItemGroup>
 
+  <!-- PinBot's VPX 10.9 plugin (plugin/, GPLv3; its source ships alongside), built by publish.ps1 with CMake before this
+       project. pinbot.exe installs it into each VPX 10.9 setup. Builds without it (development, CI tests) still work. -->
+  <ItemGroup Condition="Exists('..\..\plugin\build\pinbot\plugin-pinbot64.dll')">
+    <EmbeddedResource Include="..\..\plugin\build\pinbot\plugin-pinbot64.dll" LogicalName="vpxplugin/plugin-pinbot64.dll" />
+    <EmbeddedResource Include="..\..\plugin\build\pinbot\plugin.cfg" LogicalName="vpxplugin/plugin.cfg" />
+    <EmbeddedResource Include="..\..\plugin\LICENSE" LogicalName="vpxplugin/LICENSE" />
+    <EmbeddedResource Include="..\..\plugin\README.md" LogicalName="vpxplugin/README.md" />
+  </ItemGroup>
+
   <!-- Release builds (publish.ps1) carry the community's update public key and a release number; without them
        (development builds) the agent never updates itself. -->
   <ItemGroup>

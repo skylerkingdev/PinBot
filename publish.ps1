@@ -26,6 +26,20 @@ if (-not $publicKey) { throw 'release public key unavailable' }
 $version = if ($Version) { $Version } else { (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss') }
 if ($version -notmatch '^\d{14}$') { throw "release number must be yyyyMMddHHmmss: $version" }
 
+# PinBot's VPX 10.9 plugin (plugin/, GPLv3), built into pinbot.exe, which installs it into VPX 10.9 setups
+$cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
+if (-not $cmake) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+    if ($vs) { $cmake = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' }
+}
+if (-not $cmake -or -not (Test-Path $cmake)) { throw 'CMake and the Visual Studio C++ tools are needed to build the VPX plugin (plugin/README.md)' }
+if (Test-Path plugin\build) { Remove-Item plugin\build -Recurse -Force }
+& $cmake -S plugin -B plugin\build -A x64
+if ($LASTEXITCODE -ne 0) { throw 'configuring the VPX plugin failed' }
+& $cmake --build plugin\build --config Release
+if ($LASTEXITCODE -ne 0) { throw 'building the VPX plugin failed' }
+
 $out = 'dist\pinbot'
 dotnet publish src/PinBot.Agent -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none "-p:UpdatePublicKey=$publicKey" "-p:UpdateVersion=$version" -o $out
 if ($LASTEXITCODE -ne 0) { throw 'publish failed' }

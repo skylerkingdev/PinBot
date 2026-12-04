@@ -18,6 +18,10 @@ Copyright (c) 2024 Francis De Brabandere. See `tests/Fixtures/nvram/LICENSE`.
 The decoding rules in `src/PinBot.Agent/Scoring/MemoryMaps.cs` follow the maps' README and
 that project's reference implementation; no code was copied.
 
+## PinBot's VPX 10.9 plugin (GPLv3)
+
+pinbot.exe carries a small Visual Pinball X 10.9 plugin. PinBot installs it into VPX 10.9 so that VPX can tell PinBot about each game it plays. The plugin is built from `plugin/` in https://github.com/skylerkingdev/PinBot and is licensed under the GNU General Public License v3 or later (`plugin/LICENSE`), because it includes Visual Pinball's plugin API headers (https://github.com/vpinball/vpinball, commit `3c345b0`, unmodified). The plugin runs inside VPX as a separate program. PinBot only copies its files and reads the state file the plugin writes. The rest of PinBot stays MIT licensed.
+
 ## NuGet packages
 
 Agent:

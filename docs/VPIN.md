@@ -25,9 +25,22 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
   only what you choose to share is posted.
 - When you press **Install** on a friend's shared POV or script fix, it installs it when no table is running, after
   checking it again itself (see [Files it writes](#files-it-writes-for-a-shared-pov-or-fix)).
-- It updates itself from the PinBot server: signed releases only, and only when no table is running.
+- It updates itself from the PinBot server: signed releases only, and only when no table is running (with VPX 10.9,
+  also while VPX sits on its wheel; see [VPX 10.9](#vpx-109)).
 - If it crashes it restarts itself. After 3 crashes within 10 minutes it stops trying until you next log in to Windows,
   and `pinbot report` collects what happened.
+
+### VPX 10.9
+
+PinBot works with VPX 10.8 and VPX 10.9 side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM.
+
+For VPX 10.9, PinBot adds a small plugin of its own to `<VPX 10.9 folder>\plugins\pinbot`. It does this when it is set up and again after each update. VPX runs only the plugins turned on in its settings file, so PinBot also adds `[Plugin.PinBot] Enable = 1` to the settings file of each VPX 10.9. It does that only when the entry is missing or blank, and only while VPX is closed. If you set it yourself, for example to `0` to turn the plugin off, PinBot leaves it as you set it. The plugin tells PinBot which table is played from VPX's built-in wheel and when each game ends. That lets PinBot do three things while the wheel stays open:
+
+- read scores after every game
+- prepare competition tables
+- update itself
+
+Without the plugin (VPX 10.8, or VPX launched per table by PinUP Popper or another frontend), PinBot works as before: each VPX run is one game, and updates wait until VPX is closed. `pinbot uninstall` removes the plugin and its `[Plugin.PinBot]` section. Its source is in [plugin/](../plugin/) (GPLv3).
 
 It stays out of the way: below-normal priority in Windows' efficiency mode, about 15–20 MB of memory, asleep while a
 table runs. When idle it checks for VPX every 5 seconds and keeps one quiet connection to the server. New or changed

@@ -179,8 +179,11 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             return Pause(0);
         }
 
-        var (_, tables, _) = Discover();
+        var (inst, tables, _) = Discover();
         var eligible = tables.Count(t => t.Eligible);
+        // VPX 10.9: PinBot's plugin tells it each game played from the VPX wheel; it is turned on in VPX's settings file
+        // when that entry is unset (a VPX open now: the watcher does it once closed). Nothing for VPX 10.8.
+        VpxPlugin.EnsureAll(inst.Setups);
         if (tables.Count == 0)
             Log.Warn("No Visual Pinball tables were found. If VPX is installed somewhere unusual, run:  pinbot scan --vpx \"C:\\path\\to\\VisualPinball\"");
         else Log.Good($"{tables.Count} tables found; {eligible} can be used in competitions.");
@@ -315,6 +318,15 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         }
         LocalState.Update(s => { s.Server = null; s.Competitions = []; });
         Setup.RemoveShortcuts();
+        var (inst, _, _) = Discover();
+        foreach (var folder in VpxPlugin.Targets(inst.Setups).Where(VpxPlugin.IsOurs))
+        {
+            if (VpxPlugin.Remove(folder) is { } why) Log.Warn($"PinBot's VPX plugin could not be removed from {folder} ({why}): delete that folder yourself");
+            else Log.Info($"PinBot's VPX plugin removed from {folder}");
+        }
+        foreach (var ini in VpxPlugin.SettingsFiles(inst.Setups))
+            if (VpxPlugin.RemoveSetting(ini) is { } why)
+                Log.Warn($"[{VpxPlugin.Section}] could not be removed from {ini} ({why}): it is harmless without the plugin, or delete that section yourself with VPX closed");
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         Log.Out($"Its files (program, logs, NVRAM backups) are in {LocalState.Dir}; delete that folder to remove everything.");
         return 0;

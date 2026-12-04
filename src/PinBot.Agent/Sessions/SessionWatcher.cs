@@ -105,7 +105,7 @@ public sealed partial class SessionWatcher(
     /// </summary>
     async Task MaybeInstallSetupsAsync(CancellationToken ct)
     {
-        if (sync is null || !_setupsPending || !Quiet || VpxRunning()) return;
+        if (sync is null || !_setupsPending || !Quiet || !NoTableRunning()) return;
         _setupsPending = false;
         List<SetupInstall> pending;
         try { pending = await sync.GetSetupsAsync(ct); }
@@ -155,7 +155,9 @@ public sealed partial class SessionWatcher(
         _updatePending = false;
         try
         {
-            await updater.MaybeUpdateAsync(ct, () => Quiet && !VpxRunning());
+            // VPX 10.8 (or 10.9 without PinBot's plugin): only with VPX closed, as always. A 10.9 wheel left open with
+            // the plugin no longer holds updates back: the new PinBot picks the wheel up where this one leaves it
+            await updater.MaybeUpdateAsync(ct, () => Quiet && NoTableRunning());
             if (updater.Deferred) _updatePending = true; // a table started during the download: after it closes
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or NotSupportedException)
@@ -187,18 +189,63 @@ public sealed partial class SessionWatcher(
     /// </summary>
     public static readonly TimeSpan QuietPeriod = TimeSpan.FromSeconds(3);
     DateTime _lastExit = DateTime.MinValue;
-    bool Quiet => _active.Count == 0 && DateTime.UtcNow - _lastExit >= QuietPeriod;
+
+    /// <summary>No table running for a while: no VPX at all, or (VPX 10.9 with PinBot's plugin) each one sitting on its wheel.</summary>
+    bool Quiet
+    {
+        get
+        {
+            var now = DateTime.UtcNow;
+            return now - _lastExit >= QuietPeriod && _active.Values.All(s => RestingFor(s, now));
+        }
+    }
+
+    /// <summary>A game is running or loading somewhere (what the server shows as busy).</summary>
+    bool Playing => _active.Values.Any(s => !s.Resting);
+
+    static bool RestingFor(Session s, DateTime now) => s.Resting && now - s.RestingSinceUtc >= QuietPeriod;
+
+    /// <summary>
+    /// Read again now: the plugin has written nothing since PinBot last looked, so this VPX still sits on its wheel. A
+    /// table that has just started (its game state not yet acted on) makes it busy at once.
+    /// </summary>
+    bool StillResting(Session s)
+    {
+        if (VpxBridge.Read(s.Pid, s.ProcessStartUtc) is { } b && b.Seq == s.Bridge.Seq) return true;
+        Wake();
+        return false;
+    }
+
+    /// <summary>The running VPX processes that sit on their wheel, confirmed afresh (none without PinBot's plugin).</summary>
+    HashSet<int> RestingPids(IReadOnlyCollection<int> running)
+    {
+        var now = DateTime.UtcNow;
+        return running.Where(pid => _active.TryGetValue(pid, out var s) && RestingFor(s, now) && StillResting(s)).ToHashSet();
+    }
+
+    /// <summary>
+    /// No table can be running: no VPX, or every one sits on its wheel (VPX 10.9 with PinBot's plugin). What updates and
+    /// shared setups wait for; with VPX 10.8 (no plugin) that is still "VPX is closed".
+    /// </summary>
+    bool NoTableRunning()
+    {
+        var running = Native.VpxProcessIds();
+        return running.Count == 0 || RestingPids(running).Count == running.Count;
+    }
 
     /// <summary>
     /// Whether the competition coordinator may replace this NVRAM file now: no running VPX may be using it. Each
     /// running table uses only its own ROM's file, so other files are free; a VPX whose table or ROM is unknown (or one
-    /// not seen yet) keeps every file off limits. Asks Windows afresh, so a table that just started is never missed.
+    /// not seen yet) keeps every file off limits, except one that sits on its wheel (PinBot's plugin says so, read again
+    /// now). Asks Windows afresh, so a table that just started is never missed.
     /// </summary>
     public bool MayTouch(string nvPath)
     {
         var running = Native.VpxProcessIds();
         if (running.Count == 0) return DateTime.UtcNow - _lastExit >= QuietPeriod;
-        return FileFree(nvPath, running, _active.Values.Select(s => (s.Pid, s.RomConfirmed ? s.ExpectedRoms : [], LearnedNv(s))).ToList());
+        var resting = RestingPids(running);
+        return FileFree(nvPath, running.Where(p => !resting.Contains(p)).ToList(),
+            _active.Values.Where(s => !resting.Contains(s.Pid)).Select(s => (s.Pid, s.RomConfirmed ? s.ExpectedRoms : [], LearnedNv(s))).ToList());
     }
 
     /// <summary>
@@ -492,6 +539,17 @@ public sealed partial class SessionWatcher(
         /// are other tables' competition files handled while this one runs.</summary>
         public bool RomConfirmed;
         public DateTime? ExitedUtc;
+        /// <summary>When the process started (Windows), to tell its plugin file from one of an earlier process with the same id.</summary>
+        public DateTime? ProcessStartUtc;
+        /// <summary>
+        /// What its PinBot plugin (VPX 10.9) last said. Without the plugin (Seq 0) the whole process is one game, as
+        /// always; with it, this session is one game, or the wheel (or editor) between games.
+        /// </summary>
+        public BridgeView Bridge = new(0, true, null);
+        /// <summary>When this session started sitting on the wheel or editor (no game, nothing loading).</summary>
+        public DateTime? RestingSinceUtc;
+        /// <summary>On the wheel or in the editor: no game runs and none is loading (only known through the plugin).</summary>
+        public bool Resting => Bridge.Seq > 0 && !Bridge.Game && Bridge.EndingUtc is null && RestingSinceUtc is not null;
         public required NvramSnapshot Baseline;
         /// <summary>Other tables' NVRAM files PinBot swapped or restored while this one ran: changed, but not by this game.</summary>
         public readonly HashSet<string> ReplacedByPinBot = new(StringComparer.OrdinalIgnoreCase);
@@ -532,8 +590,12 @@ public sealed partial class SessionWatcher(
         }
 
         Poll(startup: true);
-        if (_active.Count > 0) await ReportPlayingAsync(true, ct);
+        VpxBridge.DeleteStale(_active.Keys.ToList());
+        await ApplyBridgeAsync(ct); // a VPX already open: its plugin says whether it sits on the wheel
+        await SyncPlayingAsync(ct);
         using var tableFiles = WatchTableFolders();
+        using var bridgeFiles = VpxBridge.Watch(Wake);
+        _bridgeWatched = bridgeFiles is not null;
         var watching = Task.Run(() => WatchCompetitionsAsync(ct), CancellationToken.None);
         bool trimmed = false;
         while (!ct.IsCancellationRequested)
@@ -541,36 +603,39 @@ public sealed partial class SessionWatcher(
             try
             {
                 if (_active.Count > 0 && _active.Values.All(s => s.Handle != null))
-                    await WaitForExitOrWakeAsync(ct); // a table runs: asleep until it exits or a competition arrives
+                    await WaitForExitOrWakeAsync(BridgeRecheck(DateTime.UtcNow), ct); // a table runs: asleep until it exits, its plugin writes, or a competition arrives
                 else
                     await _wake.WaitAsync(PollInterval, ct);
 
-                bool wasPlaying = _active.Count > 0;
                 var ended = Poll(startup: false);
-                if (!wasPlaying && _active.Count > 0) await ReportPlayingAsync(true, ct);
                 foreach (var s in ended)
+                {
                     await ReportAsync(s, ct);
-                if (ended.Count > 0)
+                    VpxBridge.Delete(s.Pid);
+                    _pluginCheck = true; // a 10.9 VPX closed: its plugin files can be replaced now
+                }
+                // VPX 10.9 with PinBot's plugin: games that ended on the wheel while VPX stays open
+                var games = await ApplyBridgeAsync(ct);
+                if (ended.Count + games > 0)
                 {
                     _lastExit = DateTime.UtcNow; // its NVRAM has settled: the quiet period counts from here
                     _tickSoon = true;
                     _readinessChanged = true;
                     trimmed = false;
                 }
+                await SyncPlayingAsync(ct);
 
                 // event-driven, also while a table runs: competition files of other tables, and the card's readiness
                 TickIfDue();
                 await ReportReadinessAsync(ct);
-                if (_active.Count > 0) continue;
+                if (Playing) continue;
 
-                if (ended.Count > 0)
-                {
-                    await ReportPlayingAsync(false, ct);
-                    await MaybeSyncAsync(now: true, ct); // upload the game's results at once
-                }
-                // idle: each step checks in-memory flags first and touches disk or network only when due
+                if (ended.Count + games > 0) await MaybeSyncAsync(now: true, ct); // upload the game's results at once
+                // idle (no VPX, or each one on its wheel): each step checks in-memory flags first and touches disk or
+                // network only when due
                 RefreshTables();
                 await MaybeSyncAsync(now: false, ct);
+                MaybeInstallPlugin();
                 await MaybeUpdateAsync(ct);
                 await MaybeInstallSetupsAsync(ct);
                 if (!trimmed && Quiet) { Native.TrimMemory(); trimmed = true; }
@@ -589,12 +654,13 @@ public sealed partial class SessionWatcher(
     /// Returns when a running table exits or something needs attention (Windows signals the exit; nothing is checked
     /// meanwhile). The waits that did not fire are cancelled, so none of them consumes a later signal.
     /// </summary>
-    async Task WaitForExitOrWakeAsync(CancellationToken ct)
+    async Task WaitForExitOrWakeAsync(TimeSpan? limit, CancellationToken ct)
     {
         using var done = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             var waits = _active.Values.Select(s => s.Handle!.WaitForExitAsync(done.Token)).Append(_wake.WaitAsync(done.Token)).ToList();
+            if (limit is { } l) waits.Add(Task.Delay(l, done.Token));
             await await Task.WhenAny(waits);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -744,6 +810,7 @@ public sealed partial class SessionWatcher(
             Setup = setup,
             TablePath = table,
             StartedUtc = started,
+            ProcessStartUtc = handle is null ? null : started,
             StartObserved = startObserved,
             ExpectedRoms = expected,
             RomConfirmed = info is { Rom: not null, NvState: NvState.Resolved, RomSource: RomSource.Observed or RomSource.Script },
@@ -772,6 +839,7 @@ public sealed partial class SessionWatcher(
         if (VpxLaunch.FromCommandLine(cmd, exe) is not { } launch) return null;
         var setup = VpxSetups.Resolve(launch, VpxSetups.ExeVersion(launch.Exe), inst.Registration ?? new PinMameRegistration(null),
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        if (!inst.Setups.Any(x => x.Launch.SameAs(launch)) && !_seenSetups.Any(x => x.Launch.SameAs(launch))) _seenSetups.Add(setup);
         if (!state.VpxLaunches.Any(l => l.SameAs(launch)))
         {
             state.VpxLaunches.Add(launch);
@@ -835,16 +903,30 @@ public sealed partial class SessionWatcher(
         else Log.Info($"[{s.Id}] table left unknown: {why}");
     }
 
-    async Task ReportAsync(Session s, CancellationToken ct)
+    /// <param name="gameEndedUtc">Set for a game that ended while its VPX stays open (VPX 10.9 wheel, PinBot's plugin); null when VPX exited.</param>
+    async Task ReportAsync(Session s, CancellationToken ct, DateTime? gameEndedUtc = null)
     {
         DateTime exited = DateTime.UtcNow;
-        try { if (s.Handle is { HasExited: true }) exited = s.Handle.ExitTime.ToUniversalTime(); }
-        catch (InvalidOperationException) { }
-        s.Handle?.Dispose();
+        if (gameEndedUtc is { } e) exited = e;
+        else
+        {
+            try { if (s.Handle is { HasExited: true }) exited = s.Handle.ExitTime.ToUniversalTime(); }
+            catch (InvalidOperationException) { }
+            s.Handle?.Dispose();
+        }
 
-        Log.Info($"[{s.Id}] VPX exit   pid={s.Pid} exited_utc={exited:O} - waiting for NVRAM to settle");
+        bool game = s.Bridge.Game;
+        Log.Info(gameEndedUtc is null
+            ? $"[{s.Id}] VPX exit   pid={s.Pid} exited_utc={exited:O} - waiting for NVRAM to settle"
+            : $"[{s.Id}] {(game ? "game end" : "wheel left")} pid={s.Pid} at_utc={exited:O} (VPX stays open) - waiting for NVRAM to settle");
         var (stable, after) = await NvramSnapshot.WaitForStableAsync(s.Baseline.Dirs, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), ct);
         var changed = ChangedByGame(s.Baseline.ChangedFiles(after), s.ReplacedByPinBot);
+        if (!game && changed.Count == 0)
+        {
+            // time on the wheel (or editor) with no game: nothing to report
+            s.ExitedUtc = exited;
+            return;
+        }
         AdoptLastTable(s, changed);
 
         var outcomes = new List<RomOutcome>();

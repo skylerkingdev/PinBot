@@ -19,6 +19,7 @@ on:
       - 'src/**'
       - 'deploy/**'
       - 'vendor/**'
+      - 'plugin/**'             # PinBot's VPX 10.9 plugin, built into pinbot.exe
       - 'publish.ps1'
       - 'tools/PinBot.Sign/**'
       - 'keys/update-signing.pub'
