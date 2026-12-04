@@ -37,14 +37,21 @@ public static class Setup
     /// Becomes the one watcher on this PC, waiting up to <paramref name="wait"/> for a previous one to exit (a restart
     /// after a crash, or an update). Null if another watcher keeps running.
     /// </summary>
-    public static IDisposable? ClaimWatcher(TimeSpan wait = default)
+    public static IDisposable? ClaimWatcher(TimeSpan wait = default) => Claim(WatchMutex, wait);
+
+    /// <summary>The one update installer on this PC; null while another is installing (it starts the watcher itself).</summary>
+    public static IDisposable? ClaimInstaller() => Claim(InstallMutex, TimeSpan.Zero);
+
+    const string InstallMutex = @"Local\PinBot.install";
+
+    static Mutex? Claim(string name, TimeSpan wait)
     {
-        var m = new Mutex(false, WatchMutex);
+        var m = new Mutex(false, name);
         try
         {
             if (m.WaitOne(wait)) return m;
         }
-        catch (AbandonedMutexException) { return m; } // the previous watcher died holding it: ours now
+        catch (AbandonedMutexException) { return m; } // the previous holder died holding it: ours now
         m.Dispose();
         return null;
     }

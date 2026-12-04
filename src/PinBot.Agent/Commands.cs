@@ -244,6 +244,19 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
     // responsible for a watcher running again: whatever fails, it never leaves the VPin without one.
     public int InstallUpdate()
     {
+        // one hand-over at a time: a second one (an older PinBot that asked twice) leaves it to the first
+        using var installer = Setup.ClaimInstaller();
+        if (installer is null)
+        {
+            Log.Info("[update] another PinBot is already installing a release; leaving it to that one");
+            return 0;
+        }
+        // ...or one that came after the first had finished: this release already runs
+        if (Setup.IsWatching() && File.Exists(Setup.InstalledExe) && SameFile(Environment.ProcessPath!, Setup.InstalledExe))
+        {
+            Log.Info($"[update] release {PinBot.Agent.Sync.AutoUpdate.Version} is already installed and running");
+            return 0;
+        }
         if (!Setup.StopRunning(TimeSpan.FromMinutes(5)))
         {
             Log.Error("[update] the running PinBot did not stop within 5 minutes; it keeps running and tries again later");

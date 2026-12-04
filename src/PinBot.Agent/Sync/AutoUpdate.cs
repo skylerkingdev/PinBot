@@ -34,6 +34,12 @@ public sealed class AutoUpdate(HttpClient http)
     public bool Deferred { get; private set; }
 
     /// <summary>
+    /// The hand-over to a new release has started: this watcher is about to be stopped by it. Until then the server
+    /// still announces a release newer than this one, which must not start a second installer.
+    /// </summary>
+    public bool HandedOver { get; private set; }
+
+    /// <summary>
     /// Checks the server and, if a newer signed release is there, starts handing over to it. True if it did.
     /// <paramref name="stillIdle"/> is asked again right before the hand-over (the download can take minutes): a table
     /// started meanwhile defers it, so a game is never cut short.
@@ -41,7 +47,7 @@ public sealed class AutoUpdate(HttpClient http)
     public async Task<bool> MaybeUpdateAsync(CancellationToken ct, Func<bool>? stillIdle = null)
     {
         Deferred = false;
-        if (!Enabled) return false;
+        if (!Enabled || HandedOver) return false;
         var manifest = await http.GetFromJsonAsync<UpdateManifest>("download/pinbot.json", ct);
         if (manifest is null || manifest.Version <= Version) return false;
         if (_failed is { } f && f.Version == manifest.Version && DateTime.UtcNow < f.RetryAt) return false;
@@ -77,6 +83,7 @@ public sealed class AutoUpdate(HttpClient http)
             Log.Good($"[update] release {manifest.Version} verified (this is {Version}); installing it");
             // the new exe stops this watcher (like Ctrl+C), replaces the installed copy and starts it minimized
             Process.Start(new ProcessStartInfo(path, "update") { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
+            HandedOver = true;
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
