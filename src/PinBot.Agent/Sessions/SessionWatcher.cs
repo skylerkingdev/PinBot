@@ -116,7 +116,8 @@ public sealed partial class SessionWatcher(
         }
         foreach (var s in pending)
         {
-            var table = _tables.FirstOrDefault(t => Path.GetFileNameWithoutExtension(t.TablePath).Equals(s.Table, StringComparison.OrdinalIgnoreCase));
+            // the copy whose description the server has (the preferred one when 10.8 and 10.9 both have the table)
+            var table = Inventory.SharedByName(_tables).FirstOrDefault(g => g[0].Name.Equals(s.Table, StringComparison.OrdinalIgnoreCase))?[0];
             SetupInstallResult result;
             if (s.Kind is not ("pov" or "fix")) result = new("refused", $"this PinBot can't install a {s.Kind} yet");
             else if (table is null || !File.Exists(table.TablePath)) result = new("refused", "the table isn't on this VPin any more");
@@ -222,6 +223,35 @@ public sealed partial class SessionWatcher(
 
 
     public static bool VpxRunning() => Native.VpxProcessIds().Count > 0;
+
+    /// <summary>
+    /// Why the competition's NVRAM file is not certainly the one its table's VPX writes, or null. The file must be the
+    /// resolved NVRAM file of an eligible table here, in a folder the VPX setups (their settings files read again now)
+    /// still give that table: a folder that moved, or a setup that can't tell its folder, is refused rather than guessed.
+    /// </summary>
+    internal static string? TargetProblem(LocalCompetition c, IReadOnlyList<TableInfo> tables, Installations inst)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(c.NvPath));
+        var mine = tables.Where(t => t.Eligible && t.NvPath is { } p && SamePath(p, c.NvPath)).ToList();
+        if (mine.Count == 0) return $"no table here resolves to {c.NvPath} any more";
+        foreach (var t in mine)
+        {
+            var dirs = Inventory.NvramDirsFor(t.TablePath, inst);
+            if (dirs.Count == 0) return $"the NVRAM folder of {Path.GetFileName(t.TablePath)} can't be worked out for certain (pinbot scan shows why)";
+            if (!dirs.Any(d => SamePath(d, dir!))) return $"{Path.GetFileName(t.TablePath)} now uses {string.Join(" | ", dirs)}, not {dir}";
+        }
+        return null;
+    }
+
+    static bool SamePath(string a, string b) =>
+        string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The installations with each VPX setup resolved again from its settings file as it is now.</summary>
+    static Installations Refreshed(Installations inst) => inst with
+    {
+        SetupList = inst.Setups.Select(s => VpxSetups.Resolve(s.Launch, s.Version, inst.Registration ?? new PinMameRegistration(null),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData))).ToList(),
+    };
 
     /// <summary>
     /// When the competition files next need attention: set by events (competitions arrived, a table closed) and by
@@ -448,6 +478,8 @@ public sealed partial class SessionWatcher(
         public required string Exe;
         public Process? Handle;
         public string? CommandLine;
+        /// <summary>The exe and settings file this VPX runs with, and so its NVRAM folder (null: unknown).</summary>
+        public VpxSetup? Setup;
         public string? TablePath;
         public DateTime StartedUtc;
         public bool StartObserved;
@@ -466,8 +498,15 @@ public sealed partial class SessionWatcher(
     }
 
     readonly Dictionary<int, Session> _active = [];
-    readonly IReadOnlyList<string> _allDirs = inst.GlobalNvramDirs
+
+    /// <summary>Every NVRAM folder known: watched by a session whose own folder can't be worked out (one VPX runs at a time).</summary>
+    readonly IReadOnlyList<string> _allDirs = inst.AllNvramDirs
         .Concat(initialTables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
+        .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>The folders a VPX using the registered VPinMAME (10.8, or 10.9 without its plugin) may write: as before 10.9 support.</summary>
+    readonly IReadOnlyList<string> _registeredDirs = inst.GlobalNvramDirs
+        .Concat(initialTables.Where(t => !inst.Setups.Any(s => s.Claims(t.TablePath))).SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <summary>
@@ -487,6 +526,7 @@ public sealed partial class SessionWatcher(
         {
             // the coordinator runs on this loop's thread, like everything that reads _active
             nvram.Replaced = path => { foreach (var s in _active.Values) s.ReplacedByPinBot.Add(path); };
+            nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst));
             nvram.Recover();
             Log.Info($"competition NVRAM: journal at {nvram.Root}; a table's file changes only while that table is closed");
         }
@@ -691,7 +731,8 @@ public sealed partial class SessionWatcher(
                                           ?? Inventory.Describe(table, inst, maps, state);
         var expected = info is null ? [] : info.ScriptRoms.Concat(info.Rom is null ? [] : [info.Rom])
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var dirs = table is null ? _allDirs : _allDirs.Union(Inventory.NvramDirsFor(table, inst), StringComparer.OrdinalIgnoreCase).ToList();
+        var setup = ResolveSetup(p, cmd);
+        var dirs = SessionDirs(setup, table, inst, _tables, _registeredDirs, _allDirs);
 
         var s = new Session
         {
@@ -700,6 +741,7 @@ public sealed partial class SessionWatcher(
             Exe = exe,
             Handle = handle,
             CommandLine = cmd,
+            Setup = setup,
             TablePath = table,
             StartedUtc = started,
             StartObserved = startObserved,
@@ -710,8 +752,87 @@ public sealed partial class SessionWatcher(
         Log.Info($"[{s.Id}] VPX start  pid={s.Pid} exe={s.Exe} table={table ?? "(unknown)"} rom={(expected.Count > 0 ? string.Join("/", expected) : "(unknown)")}"
                  + $" baseline_files={s.Baseline.Bytes.Count}{(startObserved ? "" : " ALREADY RUNNING AT AGENT START")}");
         if (cmd is null) Log.Warn($"[{s.Id}] command line unavailable (access denied?) - table identity unknown");
-        else if (table is null) Log.Info($"[{s.Id}] no .vpx on the command line (table unknown; scores still read from NVRAM): {cmd}");
+        else if (table is null)
+            Log.Info($"[{s.Id}] no .vpx on the command line ({(setup?.IniPath is { } ini ? $"table read from {ini} when its NVRAM changes" : "table unknown; scores still read from NVRAM")}): {cmd}");
+        if (setup is null) Log.Warn($"[{s.Id}] VPX setup unknown: watching every known NVRAM folder ({dirs.Count})");
+        else if (!setup.Certain) Log.Warn($"[{s.Id}] VPX {setup.VersionText} NVRAM folder unknown ({setup.Problem}): watching every known NVRAM folder ({dirs.Count})");
+        else Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } i ? $" settings {i}" : "")}; NVRAM {string.Join(", ", dirs)} [{setup.NvramSource}]");
         return s;
+    }
+
+    /// <summary>
+    /// This VPX's setup from its exe and command line (-PrefPath / -Ini), remembered so `pinbot scan` lists it from then
+    /// on. Null when the process can't be read (then every known NVRAM folder is watched).
+    /// </summary>
+    VpxSetup? ResolveSetup(Process p, string? cmd)
+    {
+        string? exe = null;
+        try { exe = p.MainModule?.FileName; }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+        if (VpxLaunch.FromCommandLine(cmd, exe) is not { } launch) return null;
+        var setup = VpxSetups.Resolve(launch, VpxSetups.ExeVersion(launch.Exe), inst.Registration ?? new PinMameRegistration(null),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        if (!state.VpxLaunches.Any(l => l.SameAs(launch)))
+        {
+            state.VpxLaunches.Add(launch);
+            try { LocalState.Update(st => { if (!st.VpxLaunches.Any(l => l.SameAs(launch))) st.VpxLaunches.Add(launch); }); }
+            catch (IOException ex) { Log.Warn($"could not remember the VPX setup {launch}: {ex.Message}"); }
+        }
+        return setup;
+    }
+
+    /// <summary>
+    /// The NVRAM folders to baseline and diff for one VPX session. A VPX running its own PinMAME plugin writes only its
+    /// setup's folder (the table's own pinmame folder when it has one): exactly that, or, with the table not known yet
+    /// (started on the 10.9 wheel), that folder plus the table-own folders of its tables. A VPX using the registered
+    /// VPinMAME: the registered folders, as always. Unknown setup: every known folder.
+    /// </summary>
+    internal static IReadOnlyList<string> SessionDirs(VpxSetup? setup, string? table, Installations inst, IReadOnlyList<TableInfo> tables,
+        IReadOnlyList<string> registeredDirs, IReadOnlyList<string> allDirs)
+    {
+        static List<string> Distinct(IEnumerable<string> d) => d.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (setup is not { Certain: true })
+            return Distinct(table is null ? allDirs : allDirs.Concat(Inventory.NvramDirsFor(table, inst)));
+        if (setup.UsesPlugin)
+            return table is not null ? [setup.NvramFor(table)!]
+                : Distinct(tables.Where(t => setup.Claims(t.TablePath)).Select(t => VpxSetups.TableLocalNvram(t.TablePath)).OfType<string>()
+                    .Where(Directory.Exists).Prepend(setup.NvramDir!));
+        return Distinct(table is null ? registeredDirs : registeredDirs.Concat(Inventory.NvramDirsFor(table, inst)));
+    }
+
+    /// <summary>
+    /// A VPX started on its own wheel names no table: the one it launched is [Frontend] LastTable in its settings file
+    /// (saved as the table loads). Taken only when every changed file is that table's ROM: LastTable also follows the
+    /// wheel, so after browsing it can name another table.
+    /// </summary>
+    internal static string? TableFromLastTable(string? lastTable, IReadOnlyCollection<string> tableRoms, IReadOnlyList<string> changed, out string? why)
+    {
+        why = null;
+        if (lastTable is null) { why = "no [Frontend] LastTable in the settings file"; return null; }
+        if (!File.Exists(lastTable)) { why = $"LastTable {lastTable} does not exist"; return null; }
+        var wrote = changed.Select(HighScoreReader.RomFromFileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (tableRoms.Count == 0 || wrote.Any(r => !tableRoms.Contains(r, StringComparer.OrdinalIgnoreCase)))
+        {
+            why = $"LastTable {Path.GetFileName(lastTable)} ({(tableRoms.Count == 0 ? "no ROM known" : string.Join("/", tableRoms))}) did not write {string.Join(", ", wrote)}";
+            return null;
+        }
+        return lastTable;
+    }
+
+    /// <summary>For a session that started without a table: the table from its settings file, once its NVRAM changed.</summary>
+    void AdoptLastTable(Session s, IReadOnlyList<string> changed)
+    {
+        if (s.TablePath != null || changed.Count == 0 || s.Setup?.IniPath is not { } ini) return;
+        var last = VpxSetups.LastTable(ini);
+        var info = last is null || !File.Exists(last) ? null
+            : _tables.FirstOrDefault(t => t.TablePath.Equals(last, StringComparison.OrdinalIgnoreCase)) ?? Inventory.Describe(last, inst, maps, state);
+        var roms = info is null ? [] : info.ScriptRoms.Concat(info.Rom is null ? [] : [info.Rom]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (TableFromLastTable(last, roms, changed, out var why) is { } table)
+        {
+            s.TablePath = table;
+            Log.Info($"[{s.Id}] table {table} (the one VPX launched from its wheel: LastTable in {ini})");
+        }
+        else Log.Info($"[{s.Id}] table left unknown: {why}");
     }
 
     async Task ReportAsync(Session s, CancellationToken ct)
@@ -724,6 +845,7 @@ public sealed partial class SessionWatcher(
         Log.Info($"[{s.Id}] VPX exit   pid={s.Pid} exited_utc={exited:O} - waiting for NVRAM to settle");
         var (stable, after) = await NvramSnapshot.WaitForStableAsync(s.Baseline.Dirs, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), ct);
         var changed = ChangedByGame(s.Baseline.ChangedFiles(after), s.ReplacedByPinBot);
+        AdoptLastTable(s, changed);
 
         var outcomes = new List<RomOutcome>();
         foreach (var path in changed)

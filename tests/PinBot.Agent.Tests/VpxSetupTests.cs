@@ -1,0 +1,393 @@
+using PinBot.Agent.Discovery;
+using PinBot.Agent.Nvram;
+using PinBot.Agent.Sessions;
+
+namespace PinBot.Agent.Tests;
+
+/// <summary>
+/// VPX 10.8 (registered VPinMAME) and VPX 10.9 (its own PinMAME plugin, own settings file) side by side: each session's
+/// NVRAM folder and table come from the settings file that VPX runs with, never from one global folder.
+/// </summary>
+public class VpxSetupTests
+{
+    static readonly Version V109 = new(10, 9, 0), V108 = new(10, 8, 1);
+
+    /// <summary>A temp "PC": a 10.9 install with a prefs folder, its own PinMAME folder, and the registered VPinMAME.</summary>
+    sealed class Pc
+    {
+        public string Root = TestData.TempDir();
+        public string AppData => Path.Combine(Root, "AppData");
+        public string Exe => Path.Combine(Root, "vpx-test", "VPinballX_BGFX64.exe");
+        public string Prefs => Path.Combine(Root, "vpx-test", "prefs");
+        public string PinMame109 => Path.Combine(Root, "VPinMAME 10.9");
+        public string Tables109 => Path.Combine(Root, "Tables 10.9");
+        public string RegisteredNvram => Path.Combine(Root, "VisualPinball", "VPinMame", "nvram");
+        public PinMameRegistration Reg => new(Path.Combine(Root, "VisualPinball", "VPinMAME"), RegisteredNvram);
+
+        public Pc()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Exe)!);
+            Directory.CreateDirectory(Path.Combine(PinMame109, "nvram"));
+            Directory.CreateDirectory(RegisteredNvram);
+            Directory.CreateDirectory(Tables109);
+        }
+
+        public string WriteIni(string dir, string pinmame) // the way VPX 10.9 writes it: empty values mean "default"
+        {
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "VPinballX.ini");
+            File.WriteAllText(path, $"[Frontend]\r\nSetupDone = 1\r\nTableFolders = {Tables109}\r\nLastTable = \r\n\r\n[Plugin.PinMAME]\r\n{pinmame}\r\nCheat = \r\n");
+            return path;
+        }
+
+        public VpxSetup Resolve(VpxLaunch launch, Version? v = null) => VpxSetups.Resolve(launch, v ?? V109, Reg, AppData);
+        public VpxLaunch Wheel => VpxLaunch.FromCommandLine($"\"{Exe}\" -PrefPath \"{Prefs}\"")!;
+
+        /// <summary>A table whose script names afm_113b, with an existing NVRAM file in <paramref name="nvDir"/>.</summary>
+        public string Table(string folder, string name = "AFM", params string[] nvDirs)
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(folder, name)).FullName;
+            var vpx = Path.Combine(dir, name + ".vpx");
+            File.WriteAllText(vpx, "");
+            File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Const cGameName = \"afm_113b\"");
+            foreach (var nv in nvDirs) File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(nv, "afm_113b.nv"), overwrite: true);
+            return vpx;
+        }
+    }
+
+    // ---------------- command line ----------------
+
+    [Fact]
+    public void The_cabinet_wheel_command_line_gives_the_exe_and_its_prefs_folder()
+    {
+        var l = VpxLaunch.FromCommandLine("\"C:\\dev\\vpx-cabinet-plugins\\vpx-test\\VPinballX_BGFX64.exe\" -PrefPath \"C:\\dev\\vpx-cabinet-plugins\\vpx-test\\prefs\" ")!;
+        Assert.Equal(@"C:\dev\vpx-cabinet-plugins\vpx-test\VPinballX_BGFX64.exe", l.Exe);
+        Assert.Equal(@"C:\dev\vpx-cabinet-plugins\vpx-test\prefs", l.PrefPath);
+        Assert.Null(l.Ini);
+    }
+
+    [Theory]
+    [InlineData("\"C:\\VP\\VPinballX64.exe\" -minimized -play \"C:\\VP\\Tables\\AFM.vpx\"", null, null)]
+    [InlineData("C:\\VP\\VPinballX.exe /prefpath C:\\P\\ -play C:\\T\\TZ.vpx", "C:\\P", null)]
+    [InlineData("C:\\VP\\VPinballX.exe -INI \"C:\\cfg\\cab.ini\"", null, "C:\\cfg\\cab.ini")]
+    public void Settings_options_are_read_case_insensitively(string cmd, string? pref, string? ini)
+    {
+        var l = VpxLaunch.FromCommandLine(cmd)!;
+        Assert.Equal((pref, ini), (l.PrefPath, l.Ini));
+    }
+
+    [Fact]
+    public void A_relative_exe_needs_the_process_image_path()
+    {
+        Assert.Null(VpxLaunch.FromCommandLine("VPinballX.exe -play x.vpx"));
+        Assert.Equal(@"C:\VP\VPinballX.exe", VpxLaunch.FromCommandLine("VPinballX.exe -play x.vpx", @"C:\VP\VPinballX.exe")!.Exe);
+    }
+
+    // ---------------- settings file and NVRAM folder ----------------
+
+    [Fact]
+    public void The_109_wheel_uses_PinMAMEPath_from_its_prefs_folder_and_an_empty_Enable_means_on()
+    {
+        var pc = new Pc();
+        var ini = pc.WriteIni(pc.Prefs, $"Enable = \r\nPinMAMEPath = {pc.PinMame109}");
+        var s = pc.Resolve(pc.Wheel);
+        Assert.True(s.Certain, s.Problem);
+        Assert.True(s.UsesPlugin);
+        Assert.Equal(ini, s.IniPath);
+        Assert.Equal(Path.Combine(pc.PinMame109, "nvram"), s.NvramDir);
+        Assert.Equal([pc.Tables109], s.TableDirs);
+    }
+
+    [Theory]
+    [InlineData("Enable = 0")]
+    [InlineData("Enable = false")]
+    [InlineData("enable=FALSE")]
+    public void With_the_plugin_off_109_uses_the_registered_VPinMAME(string enable)
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, $"{enable}\r\nPinMAMEPath = {pc.PinMame109}");
+        var s = pc.Resolve(pc.Wheel);
+        Assert.False(s.UsesPlugin);
+        Assert.Equal(pc.RegisteredNvram, s.NvramDir);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("1", true)]
+    [InlineData("true", true)]
+    [InlineData("yes", true)] // not a value VPX understands: its default, on
+    [InlineData("0", false)]
+    [InlineData("False", false)]
+    public void Enable_is_read_like_VPX_reads_it(string value, bool on) => Assert.Equal(on, VpxSetups.PluginEnabled(value));
+
+    [Fact]
+    public void An_empty_PinMAMEPath_falls_back_to_the_registered_VPinMAME()
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, "Enable = \r\nPinMAMEPath = ");
+        var s = pc.Resolve(pc.Wheel);
+        Assert.True(s.UsesPlugin);
+        Assert.Equal(pc.RegisteredNvram, s.NvramDir);
+
+        var unregistered = VpxSetups.Resolve(pc.Wheel, V109, new PinMameRegistration(null), pc.AppData);
+        Assert.False(unregistered.Certain);
+        Assert.Contains("not registered", unregistered.Problem);
+    }
+
+    [Fact]
+    public void A_relative_PinMAMEPath_is_not_guessed()
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, "PinMAMEPath = ..\\PinMAME");
+        var s = pc.Resolve(pc.Wheel);
+        Assert.False(s.Certain);
+        Assert.Null(s.NvramFor(null));
+    }
+
+    [Fact]
+    public void Without_PrefPath_109_reads_its_versioned_AppData_folder_or_an_ini_next_to_the_exe()
+    {
+        var pc = new Pc();
+        var plain = new VpxLaunch(pc.Exe);
+        var appIni = Path.Combine(pc.AppData, "VPinballX", "10.9", "VPinballX.ini");
+        // nothing yet: VPX will create the AppData one, with defaults (plugin on, PinMAMEPath empty)
+        Assert.Equal(appIni, pc.Resolve(plain).IniPath);
+        Assert.Equal(pc.RegisteredNvram, pc.Resolve(plain).NvramDir);
+
+        var exeIni = pc.WriteIni(Path.GetDirectoryName(pc.Exe)!, $"PinMAMEPath = {pc.PinMame109}");
+        Assert.Equal(exeIni, pc.Resolve(plain).IniPath);
+
+        pc.WriteIni(Path.GetDirectoryName(appIni)!, "Enable = 0");
+        Assert.Equal(appIni, pc.Resolve(plain).IniPath); // the preferences folder's file wins once it exists
+        Assert.False(pc.Resolve(plain).UsesPlugin);
+    }
+
+    [Fact]
+    public void An_Ini_option_overrides_the_prefs_folder()
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, "Enable = 0");
+        var other = pc.WriteIni(Path.Combine(pc.Root, "cfg"), $"PinMAMEPath = {pc.PinMame109}");
+        var s = pc.Resolve(new VpxLaunch(pc.Exe, pc.Prefs, other));
+        Assert.Equal(other, s.IniPath);
+        Assert.Equal(Path.Combine(pc.PinMame109, "nvram"), s.NvramDir);
+    }
+
+    [Fact]
+    public void VPX_108_always_uses_the_registered_VPinMAME()
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, $"PinMAMEPath = {pc.PinMame109}"); // ignored: 10.8 has no plugins
+        var s = pc.Resolve(pc.Wheel, V108);
+        Assert.False(s.UsesPlugin);
+        Assert.Null(s.IniPath);
+        Assert.Equal(pc.RegisteredNvram, s.NvramDir);
+        Assert.False(VpxSetups.Resolve(pc.Wheel, null, pc.Reg, pc.AppData).Certain); // exe version unreadable
+    }
+
+    [Fact]
+    public void A_table_with_its_own_pinmame_roms_folder_uses_its_own_nvram_with_the_plugin()
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, $"PinMAMEPath = {pc.PinMame109}");
+        var own = pc.Table(pc.Tables109, "Own");
+        var plain = pc.Table(pc.Tables109, "Plain");
+        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "roms"));
+        var s = pc.Resolve(pc.Wheel);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "nvram"), s.NvramFor(own));
+        Assert.Equal(Path.Combine(pc.PinMame109, "nvram"), s.NvramFor(plain));
+        Assert.Equal(pc.RegisteredNvram, pc.Resolve(pc.Wheel, V108).NvramFor(own)); // VPinMAME has no table-own folder
+    }
+
+    [Fact]
+    public void Registered_nvram_follows_nvram_directory_then_the_dll_folder_then_the_rom_path()
+    {
+        Assert.Equal(@"C:\VPM\nvram", new PinMameRegistration(@"C:\VPM").NvramDir);
+        Assert.Equal(@"D:\nv", new PinMameRegistration(@"C:\VPM", @"D:\nv\").NvramDir);
+        Assert.Equal(@"C:\VPM\mynv", new PinMameRegistration(@"C:\VPM", "mynv").NvramDir);
+        Assert.Equal(@"C:\PM\nvram", new PinMameRegistration(null, null, @"C:\PM\roms").NvramDir);
+        Assert.Null(new PinMameRegistration(null).NvramDir);
+    }
+
+    // ---------------- table from LastTable ----------------
+
+    [Fact]
+    public void LastTable_is_read_from_the_settings_file()
+    {
+        var pc = new Pc();
+        var table = pc.Table(pc.Tables109);
+        var ini = Path.Combine(pc.Prefs, "VPinballX.ini");
+        Directory.CreateDirectory(pc.Prefs);
+        File.WriteAllText(ini, $"[Version]\r\nVPinball = 10907145\r\n[frontend]\r\n  LastTable  =  {table}  \r\n", new System.Text.UTF8Encoding(true));
+        Assert.Equal(table, VpxSetups.LastTable(ini));
+        Assert.Null(VpxSetups.LastTable(Path.Combine(pc.Root, "missing.ini")));
+    }
+
+    [Fact]
+    public void LastTable_is_taken_only_when_the_game_wrote_that_tables_rom()
+    {
+        var pc = new Pc();
+        var table = pc.Table(pc.Tables109);
+        var nv = Path.Combine(pc.PinMame109, "nvram");
+        Assert.Equal(table, SessionWatcher.TableFromLastTable(table, ["afm_113b"], [Path.Combine(nv, "afm_113b.nv")], out _));
+        // browsed the wheel to another table after playing: LastTable names a table that wrote nothing
+        Assert.Null(SessionWatcher.TableFromLastTable(table, ["afm_113b"], [Path.Combine(nv, "tz_92.nv")], out var why));
+        Assert.Contains("did not write tz_92", why);
+        Assert.Null(SessionWatcher.TableFromLastTable(table, [], [Path.Combine(nv, "afm_113b.nv")], out _));
+        Assert.Null(SessionWatcher.TableFromLastTable(Path.Combine(pc.Root, "gone.vpx"), ["afm_113b"], [Path.Combine(nv, "afm_113b.nv")], out _));
+    }
+
+    // ---------------- inventory, sessions and competitions ----------------
+
+    /// <summary>The cabinet: the same ROM's file exists in both the 10.8 (registered) and the 10.9 NVRAM folders.</summary>
+    static (Pc Pc, Installations Inst, string Table108, string Table109) Cabinet(Func<Pc, string> pinmame)
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, pinmame(pc));
+        var tables108 = Directory.CreateDirectory(Path.Combine(pc.Root, "VisualPinball", "Tables")).FullName;
+        var t108 = pc.Table(tables108, "AFM", pc.RegisteredNvram);
+        var t109 = pc.Table(pc.Tables109, "AFM", Path.Combine(pc.PinMame109, "nvram"));
+        var inst = new Installations([], [tables108, pc.Tables109], [pc.RegisteredNvram], [], SetupList: [pc.Resolve(pc.Wheel)], Registration: pc.Reg);
+        return (pc, inst, t108, t109);
+    }
+
+    [Fact]
+    public void Each_tables_nvram_comes_from_the_vpx_setup_that_lists_it()
+    {
+        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+
+        var a = Inventory.Describe(t108, inst, TestData.Maps, new LocalState());
+        var b = Inventory.Describe(t109, inst, TestData.Maps, new LocalState());
+        Assert.Equal(Path.Combine(pc.RegisteredNvram, "afm_113b.nv"), a.NvPath);
+        Assert.Equal(Path.Combine(pc.PinMame109, "nvram", "afm_113b.nv"), b.NvPath);
+        Assert.True(a.Eligible, a.Problem);
+        Assert.True(b.Eligible, b.Problem);
+    }
+
+    [Fact]
+    public void A_table_whose_setup_cannot_tell_its_folder_is_not_eligible()
+    {
+        var (_, inst, t108, t109) = Cabinet(_ => "PinMAMEPath = relative\\pm");
+        Assert.Empty(Inventory.NvramDirsFor(t109, inst));
+        var b = Inventory.Describe(t109, inst, TestData.Maps, new LocalState());
+        Assert.Equal(NvState.NoNvramFolder, b.NvState);
+        Assert.False(b.Eligible);
+        Assert.True(Inventory.Describe(t108, inst, TestData.Maps, new LocalState()).Eligible); // 10.8 unaffected
+    }
+
+    [Fact]
+    public void A_session_watches_its_own_setups_folder_and_falls_back_to_all_when_unknown()
+    {
+        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var setup = inst.Setups[0];
+        var own = pc.Table(pc.Tables109, "Own");
+        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "roms"));
+        var ownNv = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "nvram")).FullName;
+        var tables = new[] { t108, t109, own }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        IReadOnlyList<string> registered = [pc.RegisteredNvram], all = [pc.RegisteredNvram, Path.Combine(pc.PinMame109, "nvram")];
+
+        Assert.Equal([Path.Combine(pc.PinMame109, "nvram")], SessionWatcher.SessionDirs(setup, t109, inst, tables, registered, all));
+        Assert.Equal([ownNv], SessionWatcher.SessionDirs(setup, own, inst, tables, registered, all));
+        // started on the wheel: the setup's folder and its tables' own folders, never the 10.8 one
+        Assert.Equal([Path.Combine(pc.PinMame109, "nvram"), ownNv], SessionWatcher.SessionDirs(setup, null, inst, tables, registered, all));
+        // 10.8: as before
+        Assert.Equal(registered, SessionWatcher.SessionDirs(pc.Resolve(new VpxLaunch(pc.Exe), V108), null, inst, tables, registered, all));
+        // unknown: everything
+        Assert.Equal(all, SessionWatcher.SessionDirs(null, null, inst, tables, registered, all));
+        Assert.Equal(all, SessionWatcher.SessionDirs(setup with { Problem = "?" }, null, inst, tables, registered, all));
+    }
+
+    [Fact]
+    public void A_competition_file_is_prepared_only_while_its_folder_is_certain()
+    {
+        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var real = Path.Combine(pc.PinMame109, "nvram");
+        var tables = new[] { t108, t109 }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        var now = DateTime.UtcNow;
+        LocalCompetition Comp(string nv) => new("7", "afm_113b", nv, "AFM", now, now.AddDays(1));
+
+        Assert.Null(SessionWatcher.TargetProblem(Comp(Path.Combine(real, "afm_113b.nv")), tables, inst));
+        Assert.Null(SessionWatcher.TargetProblem(Comp(Path.Combine(pc.RegisteredNvram, "afm_113b.nv")), tables, inst));
+        Assert.NotNull(SessionWatcher.TargetProblem(Comp(Path.Combine(pc.Root, "elsewhere", "afm_113b.nv")), tables, inst));
+
+        // the 10.9 settings now point elsewhere: the file the competition was mapped to is no longer this table's
+        var moved = Path.Combine(pc.Root, "PinMAME moved");
+        File.WriteAllText(Path.Combine(pc.Prefs, "VPinballX.ini"), $"[Frontend]\r\nTableFolders = {pc.Tables109}\r\n[Plugin.PinMAME]\r\nPinMAMEPath = {moved}\r\n");
+        var refreshed = inst with { SetupList = [pc.Resolve(pc.Wheel)] };
+        Assert.Contains("now uses", SessionWatcher.TargetProblem(Comp(Path.Combine(real, "afm_113b.nv")), tables, refreshed));
+        // or can't be told at all
+        File.WriteAllText(Path.Combine(pc.Prefs, "VPinballX.ini"), $"[Frontend]\r\nTableFolders = {pc.Tables109}\r\n[Plugin.PinMAME]\r\nPinMAMEPath = rel\r\n");
+        refreshed = inst with { SetupList = [pc.Resolve(pc.Wheel)] };
+        Assert.Contains("for certain", SessionWatcher.TargetProblem(Comp(Path.Combine(real, "afm_113b.nv")), tables, refreshed));
+    }
+
+    [Fact]
+    public void Copies_of_a_table_in_both_installs_are_one_table_to_the_server_and_its_competition_covers_both_files()
+    {
+        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var tables = new[] { t109, t108 }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        Assert.True(tables.All(t => t.Eligible));
+
+        var row = Assert.Single(Sync.AgentSync.Inventory(tables));
+        Assert.Equal(("AFM", "afm_113b", true), (row.Table, row.RomId, row.Eligible));
+        Assert.Single(Sync.AgentSync.Files(tables));
+
+        var now = DateTime.UtcNow;
+        var comps = Sync.AgentSync.Map([new Contracts.AgentCompetition(5, "afm", "Attack from Mars", ["afm_113b"], now, now.AddDays(1), "running")], tables);
+        Assert.Equal(
+            new[] { Path.Combine(pc.RegisteredNvram, "afm_113b.nv"), Path.Combine(pc.PinMame109, "nvram", "afm_113b.nv") }.Order(),
+            comps.Select(c => c.NvPath).Order());
+    }
+
+    [Fact]
+    public void The_shared_row_is_eligible_when_any_copy_is_and_describes_the_108_copy()
+    {
+        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        File.Delete(Path.Combine(pc.PinMame109, "nvram", "afm_113b.nv")); // never played on 10.9 yet
+        var tables = new[] { t109, t108 }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        Assert.False(tables[0].Eligible);
+
+        Assert.True(Assert.Single(Sync.AgentSync.Inventory(tables)).Eligible);
+        var shared = Assert.Single(Inventory.SharedByName(tables));
+        Assert.Equal(t108, shared[0].TablePath); // the copy the server knew before 10.9: views and fixes go there
+    }
+
+    [Fact]
+    public void A_table_without_a_rom_counts_only_outside_the_109_folders()
+    {
+        var (pc, inst, _, _) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        string NoRom(string folder, string name)
+        {
+            var vpx = Path.Combine(Directory.CreateDirectory(Path.Combine(folder, name)).FullName, name + ".vpx");
+            File.WriteAllText(vpx, "");
+            File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Sub Table1_Init : End Sub");
+            return vpx;
+        }
+        var placeholder = Inventory.Describe(NoRom(pc.Tables109, "Pinball FX - Medieval Madness"), inst, TestData.Maps, new LocalState());
+        var em = Inventory.Describe(NoRom(Path.Combine(pc.Root, "VisualPinball", "Tables"), "Some EM"), inst, TestData.Maps, new LocalState());
+        Assert.True(placeholder.InVpxSetupFolder);
+        Assert.Equal(["Some EM"], Sync.AgentSync.Files([placeholder, em]).Select(f => f.Table));
+    }
+
+    [Fact]
+    public void The_coordinator_leaves_a_refused_target_untouched_and_prepares_it_once_allowed()
+    {
+        var nvDir = TestData.TempDir();
+        var nv = Path.Combine(nvDir, "afm_113b.nv");
+        var original = TestData.Nv("afm_113b");
+        File.WriteAllBytes(nv, original);
+        var now = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        var comps = new List<LocalCompetition> { new("9", "afm_113b", nv, "AFM", now, now.AddDays(1)) };
+        string? refuse = "folder not certain";
+        var c = new NvramCoordinator(TestData.TempDir(), TestData.Maps, _ => true, () => now) { TargetCheck = _ => refuse };
+
+        c.Tick(comps);
+        Assert.Empty(c.LoadEntries());
+        Assert.Equal(original, File.ReadAllBytes(nv));
+
+        refuse = null;
+        c.Tick(comps);
+        Assert.Equal(CompState.Ready, Assert.Single(c.LoadEntries()).State);
+        Assert.NotEqual(original, File.ReadAllBytes(nv));
+    }
+}

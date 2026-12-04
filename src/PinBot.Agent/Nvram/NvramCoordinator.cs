@@ -58,6 +58,15 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     /// <summary>Called with the path each time a live NVRAM file was replaced (swapped in or restored).</summary>
     public Action<string>? Replaced { get; set; }
 
+    /// <summary>
+    /// Why a competition's file must not be prepared now (the NVRAM folder its table's VPX uses can't be confirmed to be
+    /// that file's folder), or null to go ahead. Asked just before the player's file would be backed up and replaced;
+    /// restoring a file already prepared never waits on it (the original goes back where it came from).
+    /// </summary>
+    public Func<LocalCompetition, string?>? TargetCheck { get; set; }
+
+    readonly HashSet<string> _reportedTargets = [];
+
     const string TempSuffix = ".pinbot-tmp";
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
@@ -168,7 +177,14 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (mine.Any(e => e.Blocking || e.State == CompState.Refused)) continue;
             if (entries.Any(e => e.Blocking && e.CompetitionId != comp.Id && SamePath(e.NvPath, comp.NvPath)))
                 continue; // an earlier competition still owns this file: wait until it is restored
-            if (mayTouch(comp.NvPath)) Prepare(comp);
+            if (!mayTouch(comp.NvPath)) continue;
+            if (TargetCheck?.Invoke(comp) is { } refused)
+            {
+                // not a journal state: the next pass asks again (e.g. once the settings are fixed and PinBot restarted)
+                if (_reportedTargets.Add($"{comp.Id}|{comp.NvPath}|{refused}")) Log.Warn($"[nvram] {comp.Id} {comp.Rom}: not prepared - {refused}");
+                continue;
+            }
+            Prepare(comp);
         }
     }
 

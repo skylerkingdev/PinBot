@@ -21,8 +21,12 @@ public sealed record TableInfo(
     bool AltColor = false,
     bool AltSound = false,
     PovInfo? Pov = null,
-    ScriptChange? Change = null)
+    ScriptChange? Change = null,
+    bool InVpxSetupFolder = false)
 {
+    /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
+    public string Name => Path.GetFileNameWithoutExtension(TablePath);
+
     /// <summary>
     /// Could take part in a competition: a decoder for this exact revision, and evidence the ROM really writes this file:
     /// observed in a session, or a single script ROM corroborated by exactly one existing .nv file.
@@ -94,8 +98,10 @@ public static class Inventory
 
         // the table's view for this VPin's mode: a small .ini, read every time (not cached)
         var pov = Discovery.Pov.Read(vpxPath, inst.ViewMode);
+        bool inSetup = inst.Setups.Any(s => s.Claims(vpxPath));
         if (rom == null)
-            return new(vpxPath, null, romSource, scriptRoms, source, null, NvState.NoNvramFolder, [], false, null, facts.Meta, facts.Backglass, Pov: pov);
+            return new(vpxPath, null, romSource, scriptRoms, source, null, NvState.NoNvramFolder, [], false, null, facts.Meta, facts.Backglass, Pov: pov,
+                InVpxSetupFolder: inSetup);
 
         if (seen != null)
         {
@@ -112,8 +118,22 @@ public static class Inventory
         else if (map?.CompetitionBlocker is { } blocker) why = blocker;
         bool supported = map is { HasInitials: true, CompetitionBlocker: null };
         var (altColor, altSound) = Extras(rom, vpxPath, inst);
-        return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov);
+        return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
+            InVpxSetupFolder: inSetup);
     }
+
+    /// <summary>
+    /// The tables as the server knows them: one per name. Copies of a table in several VPX installs (10.8's folder and
+    /// 10.9's own) are one table there, so its competition covers every copy's NVRAM file (one local competition per file).
+    /// The preferred copy comes first: the one outside a VPX setup's own folders (what the server knew before 10.9). A
+    /// table without a ROM in a VPX setup's own folders (e.g. a frontend placeholder for another game) is not PinBot's.
+    /// </summary>
+    public static List<List<TableInfo>> SharedByName(IEnumerable<TableInfo> tables) =>
+        tables.Where(t => !(t.InVpxSetupFolder && t.Rom is null))
+            .OrderBy(t => t.InVpxSetupFolder) // stable: within each group the input order is kept
+            .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.ToList())
+            .ToList();
 
     /// <summary>
     /// Whether PinMAME has a colorization (altcolor\&lt;rom&gt;) or alternative sound (altsound\&lt;rom&gt;) for this ROM, in
@@ -131,9 +151,19 @@ public static class Inventory
         return (color, sound);
     }
 
-    /// <summary>Folders PinMAME may write &lt;rom&gt;.nv to for this table: a per-table pinmame\nvram folder, then global ones.</summary>
+    /// <summary>
+    /// Folders PinMAME may write &lt;rom&gt;.nv to for this table. A table in a VPX setup's own table folders (VPX 10.9's
+    /// [Frontend] TableFolders) uses exactly that setup's folder, and none at all while any setup listing it can't tell
+    /// its folder for certain. Any other table: a per-table pinmame\nvram folder, then the global ones.
+    /// </summary>
     public static IReadOnlyList<string> NvramDirsFor(string vpxPath, Installations inst)
     {
+        var owners = inst.Setups.Where(s => s.Claims(vpxPath)).ToList();
+        if (owners.Count > 0)
+        {
+            var own = owners.Select(s => s.NvramFor(vpxPath)).ToList();
+            return own.Any(d => d is null) ? [] : own.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
         var dirs = new List<string>();
         var tableDir = Path.GetDirectoryName(vpxPath);
         if (tableDir != null)

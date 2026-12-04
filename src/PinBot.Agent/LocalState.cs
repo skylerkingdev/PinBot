@@ -27,6 +27,9 @@ public sealed class LocalState
     public Dictionary<string, ObservedAssociation> Observed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<LocalCompetition> Competitions { get; set; } = [];
 
+    /// <summary>How VPX was started here (exe and settings options), as seen in sessions: each is a VPX setup to resolve.</summary>
+    public List<Discovery.VpxLaunch> VpxLaunches { get; set; } = [];
+
     /// <summary>Set by `pinbot pair`; when present, competitions come from the server and results are uploaded.</summary>
     public Sync.ServerLink? Server { get; set; }
 

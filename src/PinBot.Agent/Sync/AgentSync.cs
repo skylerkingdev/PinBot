@@ -84,17 +84,23 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
 {
     static readonly string AgentVersion = AutoUpdate.Enabled ? AutoUpdate.Version.ToString() : typeof(AgentSync).Assembly.GetName().Version?.ToString() ?? "0";
 
-    /// <summary>Each table with a ROM; a ROM this cabinet recorded as rejecting competition files is not eligible.</summary>
+    /// <summary>
+    /// Each table with a ROM, once per name (see <see cref="Inventory.SharedByName"/>): eligible when any copy is; a ROM this
+    /// cabinet recorded as rejecting competition files is not eligible.
+    /// </summary>
     public static List<InventoryTable> Inventory(IEnumerable<TableInfo> tables, LocalState? state = null) =>
-        tables.Where(t => t.Rom != null)
-            .Select(t => state != null && t.Eligible && RejectedRom.Applies(state, t.Rom, AutoUpdate.Version)
-                ? new InventoryTable(Path.GetFileNameWithoutExtension(t.TablePath), t.Rom!, false, RejectedRom.Reason)
-                : new InventoryTable(Path.GetFileNameWithoutExtension(t.TablePath), t.Rom!, t.Eligible, t.Eligible ? null : t.Problem))
+        Discovery.Inventory.SharedByName(tables.Where(t => t.Rom != null))
+            .Select(copies => copies
+                .Select(t => state != null && t.Eligible && RejectedRom.Applies(state, t.Rom, AutoUpdate.Version)
+                    ? new InventoryTable(t.Name, t.Rom!, false, RejectedRom.Reason)
+                    : new InventoryTable(t.Name, t.Rom!, t.Eligible, t.Eligible ? null : t.Problem))
+                .ToList())
+            .Select(rows => rows.FirstOrDefault(r => r.Eligible) ?? rows[0])
             .ToList();
 
-    /// <summary>Every table file as it describes itself (with or without a ROM), for table-update posts.</summary>
+    /// <summary>Every table file as it describes itself (with or without a ROM), for table-update posts: one copy per name, the preferred one.</summary>
     public static List<TableFile> Files(IEnumerable<TableInfo> tables) =>
-        tables.Select(t => new TableFile(
+        Discovery.Inventory.SharedByName(tables).Select(copies => copies[0]).Select(t => new TableFile(
                 Path.GetFileNameWithoutExtension(t.TablePath), t.Rom, t.Meta?.Name, t.Meta?.Version, t.Meta?.Authors, t.Meta?.ScriptHash,
                 t.Backglass?.Name, t.Backglass?.Author, t.Backglass?.DmdType, t.AltColor, t.AltSound, t.Pov?.Mode, t.Pov?.Settings, t.Change?.Base, t.Change?.Diff))
             .ToList();

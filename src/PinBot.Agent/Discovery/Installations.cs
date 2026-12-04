@@ -9,8 +9,21 @@ public sealed record Installations(
     IReadOnlyList<string> GlobalNvramDirs,
     IReadOnlyList<string> Notes,
     IReadOnlyDictionary<string, string>? RomAliases = null,
-    string? ViewMode = null)
+    string? ViewMode = null,
+    IReadOnlyList<VpxSetup>? SetupList = null,
+    PinMameRegistration? Registration = null)
 {
+    /// <summary>
+    /// Every VPX setup found (exe + settings file), each with the NVRAM folder it uses. A table in a setup's own table
+    /// folders uses only that setup's NVRAM folder; <see cref="GlobalNvramDirs"/> stay the candidates for all other tables.
+    /// </summary>
+    public IReadOnlyList<VpxSetup> Setups => SetupList ?? [];
+
+    /// <summary>Every NVRAM folder any table here may use: what a session falls back to watching when its own is unknown.</summary>
+    public IReadOnlyList<string> AllNvramDirs =>
+        GlobalNvramDirs.Concat(Setups.Select(s => s.NvramDir).OfType<string>().Where(Directory.Exists))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
     /// <summary>The view mode VPX plays in here ("desktop", "cabinet", "fss"): which POV of each table is shared.</summary>
     /// <summary>VPMAlias.txt: script ROM name -> real ROM name (PinMAME writes NVRAM under the real name).</summary>
     public IReadOnlyDictionary<string, string> Aliases => RomAliases ?? new Dictionary<string, string>();
@@ -38,7 +51,8 @@ public sealed record Installations(
     /// Cheap, non-recursive probing of conventional locations, the VPinMAME registry settings and
     /// VPX's own last-used table folder. Explicit overrides are used in addition, never instead.
     /// </summary>
-    public static Installations Discover(IEnumerable<string>? tableOverrides = null, IEnumerable<string>? vpxOverrides = null)
+    public static Installations Discover(IEnumerable<string>? tableOverrides = null, IEnumerable<string>? vpxOverrides = null,
+        IEnumerable<VpxLaunch>? launches = null)
     {
         var notes = new List<string>();
         var vpx = new List<string>();
@@ -75,6 +89,18 @@ public sealed record Installations(
             AddDir(Path.Combine(v, "Tables"), tables);
         }
 
+        // each VPX setup's NVRAM folder (VPX 10.9 may use its own PinMAME), and its own table folders
+        var registration = new PinMameRegistration(vpm, regNv,
+            (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Freeware\Visual PinMame\globals", "rompath", null) as string)?.Split(';')[0].Trim());
+        var setups = Discovery.VpxSetups.Discover(Dedupe(vpx), launches ?? [], registration,
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        foreach (var s in setups)
+            foreach (var t in s.TableDirs)
+            {
+                if (Directory.Exists(t)) AddDir(t, tables);
+                else notes.Add($"table folder of {s.Launch.Exe} does not exist: {t}");
+            }
+
         var lastDir = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Visual Pinball\VP10\RecentDir", "LoadDir", null) as string
                       ?? IniValue(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VPinballX", "VPinballX.ini"), "LoadDir");
         if (!string.IsNullOrWhiteSpace(lastDir)) AddDir(lastDir.Trim(), tables);
@@ -101,7 +127,7 @@ public sealed record Installations(
         if (distinctNvram.Count > 1) notes.Add($"{distinctNvram.Count} global NVRAM folders exist; the active one per ROM is confirmed by observing a session");
         var mode = Pov.FindMode(vpx);
         notes.Add($"VPX view mode: {mode ?? "unknown (no VPinballX.ini found)"}");
-        return new(Dedupe(vpx), Dedupe(tables), Dedupe(nvram), notes, aliases, mode);
+        return new(Dedupe(vpx), Dedupe(tables), Dedupe(nvram), notes, aliases, mode, setups, registration);
     }
 
     static readonly string[] ConventionalVpxDirs =

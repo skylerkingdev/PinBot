@@ -19,7 +19,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             foreach (var d in vpxDirs.Where(d => !s.VpxDirs.Contains(d, StringComparer.OrdinalIgnoreCase))) s.VpxDirs.Add(d);
         });
 
-        var inst = Installations.Discover(state.TableDirs, state.VpxDirs);
+        var inst = Installations.Discover(state.TableDirs, state.VpxDirs, state.VpxLaunches);
         Log.Info($"memory maps: {maps.RomCount} ROM names indexed ({MemoryMaps.ParserVersion})");
         foreach (var n in inst.Notes) Log.Info("discovery: " + n);
         foreach (var d in inst.VpxDirs) Log.Info($"VPX:    {d}");
@@ -33,6 +33,9 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
 
     public void PrintInventory(Installations inst, List<TableInfo> tables)
     {
+        PrintSetups(inst);
+        // a table without a ROM in a VPX setup's own folders (a frontend placeholder for another game) is not PinBot's
+        tables = tables.Where(t => !(t.InVpxSetupFolder && t.Rom is null)).ToList();
         Log.Out();
         Log.Out($"{"TABLE",-44} {"ROM",-12} {"SOURCE",-9} {"NVRAM",-13} STATUS");
         foreach (var t in tables)
@@ -48,6 +51,29 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
                 + $"{tables.Count(t => t.Rom == null)} without a determinable ROM, {tables.Count(t => t.NvState == NvState.Ambiguous)} ambiguous NVRAM");
         foreach (var t in tables.Where(t => t.NvState == NvState.Ambiguous))
             Log.Warn($"ambiguous NVRAM for {Path.GetFileName(t.TablePath)}: {string.Join(" | ", t.NvCandidates)} (play it once while 'watch' runs to confirm)");
+    }
+
+    /// <summary>
+    /// Every VPX setup found and the NVRAM folder its games write. Exes sharing one setup (same settings, same folder) are
+    /// listed on one line.
+    /// </summary>
+    static void PrintSetups(Installations inst)
+    {
+        Log.Out();
+        Log.Out("VPX SETUPS");
+        if (inst.Setups.Count == 0) Log.Out("  none found (a VPX started by a frontend is added once PinBot sees it running)");
+        var groups = inst.Setups.GroupBy(s => (s.Version?.Major, s.Version?.Minor, s.UsesPlugin, s.IniPath, s.NvramDir, s.Problem,
+            s.Launch.PrefPath, s.Launch.Ini, Dir: Path.GetDirectoryName(s.Launch.Exe)));
+        foreach (var g in groups)
+        {
+            var s = g.First();
+            var others = g.Skip(1).Select(x => Path.GetFileName(x.Launch.Exe)).ToList();
+            Log.Out($"  VPX {s.VersionText,-8} {s.Launch}{(others.Count > 0 ? $"  (also {string.Join(", ", others)})" : "")}");
+            if (s.IniPath != null) Log.Out($"           settings {s.IniPath}{(File.Exists(s.IniPath) ? "" : " (not created yet: VPX defaults)")}");
+            if (s.Problem != null) Log.Warn($"           NVRAM    unknown: {s.Problem} (competitions refused for its tables)");
+            else Log.Out($"           NVRAM    {s.NvramDir}{(Directory.Exists(s.NvramDir) ? "" : " (missing)")}   [{s.NvramSource}]");
+            if (s.TableDirs.Count > 0) Log.Out($"           tables   {string.Join("; ", s.TableDirs)}");
+        }
     }
 
     public int Read(string path, string? rom)
