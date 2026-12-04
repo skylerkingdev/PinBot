@@ -950,7 +950,7 @@ public sealed partial class SessionWatcher(
         foreach (var o in outcomes.Where(o => o.Diff?.SuspectedReset == true)) DetectRejection(s, o);
         LearnAssociation(s, changed);
         if (s.TablePath != null) _tablesToRead[s.TablePath] = 0; // a first play can make a table eligible
-        Print(s, exited, changed, outcomes, sessionProblems, verdicts);
+        Print(s, exited, changed, outcomes, sessionProblems, verdicts, vpxStillOpen: gameEndedUtc is not null);
         QueueResults(s, exited, outcomes, sessionProblems, verdicts);
         AppendJournal(s, exited, outcomes, sessionProblems, verdicts);
         s.ExitedUtc = exited;

@@ -8,12 +8,14 @@ namespace PinBot.Agent.Sessions;
 public sealed partial class SessionWatcher
 {
     static void Print(Session s, DateTime exited, IReadOnlyList<string> changed, List<RomOutcome> outcomes, List<string> sessionProblems,
-        Dictionary<string, (string Id, bool Counts, string Text)?> verdicts)
+        Dictionary<string, (string Id, bool Counts, string Text)?> verdicts, bool vpxStillOpen = false)
     {
         Log.Out();
         Log.Out($"=== Session {s.Id}  {s.Exe} pid {s.Pid}");
         Log.Out($"    table    {s.TablePath ?? "(unknown)"}");
-        Log.Out($"    started  {s.StartedUtc:yyyy-MM-dd HH:mm:ss}Z{(s.StartObserved ? "" : " (before agent start)")}   exited {exited:yyyy-MM-dd HH:mm:ss}Z   ({exited - s.StartedUtc:hh\\:mm\\:ss})");
+        // a game on the VPX 10.9 wheel ends with VPX still open
+        var end = vpxStillOpen ? "ended " : "exited";
+        Log.Out($"    started  {s.StartedUtc:yyyy-MM-dd HH:mm:ss}Z{(s.StartObserved ? "" : " (before agent start)")}   {end} {exited:yyyy-MM-dd HH:mm:ss}Z   ({exited - s.StartedUtc:hh\\:mm\\:ss})");
         if (changed.Count == 0)
         {
             Log.Out("    no NVRAM file changed (no game finished, a non-ROM table, or NVRAM is outside the watched folders)");

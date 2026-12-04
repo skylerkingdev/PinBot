@@ -123,7 +123,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         if (comps.Count == 0 && entries.Count == 0) Log.Out("no competitions");
         foreach (var c in comps.OrderBy(c => c.StartsUtc))
         {
-            var e = entries.LastOrDefault(x => x.CompetitionId == c.Id);
+            // one competition is prepared in each NVRAM file a table of that ROM uses here (VPX 10.8 and 10.9 keep their own)
+            var e = entries.LastOrDefault(x => x.CompetitionId == c.Id && string.Equals(x.NvPath, c.NvPath, StringComparison.OrdinalIgnoreCase));
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
             var nv = e is null
@@ -138,6 +139,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
                 };
             Log.Out($"{c.Id,-28} {c.Table} ({c.Rom})");
             Log.Out($"{"",-28} {timing}; {nv}");
+            Log.Out($"{"",-28} file: {c.NvPath}");
             if (e?.Problem is { } p) Log.Warn($"{"",-28} {p}");
             if (e != null) Log.Out($"{"",-28} journal: {e.Dir}");
         }
