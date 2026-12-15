@@ -3,7 +3,7 @@
 ## Pinball Memory Maps
 
 This program makes use of content from the Pinball Memory Maps project
-(https://github.com/tomlogic/pinball-memory-maps), pinned at commit `62075eb`.
+(https://github.com/tomlogic/pinball-memory-maps), pinned at commit `5d0cd80`.
 
 The maps are made available under the Open Database License (ODbL) v1.0; individual
 contents are licensed under the Database Contents License (DbCL) v1.0. See
