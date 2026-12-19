@@ -1,7 +1,7 @@
 # Every push to master that changes what ships (server, agent, deploy files, maps, the setup guides in the package)
 # becomes a signed release, once the same checks as CI pass:
 #   1. pinbot.exe, signed for auto-update with the release key (the secret UPDATE_SIGNING_KEY in the protected
-#      "release" environment; optional Windows signing is off, docs/CODE-SIGNING.md);
+#      "release" environment; docs/CODE-SIGNING.md);
 #   2. the server image (with that pinbot.exe inside) and the updater image, for amd64 and arm64, on ghcr.io;
 #   3. a GitHub Release whose server-release.json names both images by digest, signed with the same key; only then
 #      do the images' `latest` tags (what a brand-new server starts from) move to this release.
@@ -48,7 +48,7 @@ jobs:
     needs: test
     runs-on: windows-latest
     environment: release
-    timeout-minutes: 200 # with Windows signing on, most of it waits for the release to be approved in SignPath
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
       public-key: ${{ steps.version.outputs.public-key }}
@@ -64,59 +64,20 @@ jobs:
 
       - id: version
         shell: pwsh
-        env:
-          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
         run: |
           "version=$((Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss'))" >> $env:GITHUB_OUTPUT
           $key = (Get-Content keys\update-signing.pub -Raw).Trim()
           if (-not $key) { throw 'keys/update-signing.pub is missing or empty' }
           "public-key=$key" >> $env:GITHUB_OUTPUT
-          "signpath=$env:HAS_SIGNPATH" >> $env:GITHUB_OUTPUT
 
-      # pinbot.exe only, with the public key built in: the update manifest (SHA-256 and size) must describe the
-      # final file (Authenticode-signed when Windows signing is on), so it is written after that. No secret is present while this compiles.
+      # pinbot.exe only, with the public key built in. No secret is present while this compiles: the update manifest
+      # is written and signed in its own step below.
       - name: Build pinbot.exe
         shell: pwsh
         run: ./publish.ps1 -Version ${{ steps.version.outputs.version }} -PublicKeyFile keys\update-signing.pub -SkipTests -SkipManifest
 
-      - id: unsigned
-        if: steps.version.outputs.signpath == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: agent-unsigned
-          path: dist/pinbot.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      # Optional Windows signing (off unless the release environment has a SignPath token; docs/CODE-SIGNING.md): the job
-      # waits here until a maintainer approves the release in SignPath
-      - id: authenticode
-        if: steps.version.outputs.signpath == 'true'
-        uses: signpath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092 # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: PinBot
-          signing-policy-slug: release-signing
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 10800
-          output-artifact-directory: dist/signed
-
-      - name: Use the signed pinbot.exe
-        shell: pwsh
-        run: |
-          if ('${{ steps.version.outputs.signpath }}' -ne 'true') {
-            Write-Host 'Windows signing is off (no SIGNPATH_API_TOKEN): pinbot.exe is signed for auto-update only'
-            exit 0
-          }
-          $s = Get-AuthenticodeSignature dist\signed\pinbot.exe
-          if ($s.Status -ne 'Valid') { throw "pinbot.exe from SignPath is not validly signed: $($s.Status) $($s.StatusMessage)" }
-          Write-Host "Authenticode: $($s.SignerCertificate.Subject)"
-          Move-Item dist\signed\pinbot.exe dist\pinbot.exe -Force
-
-      # after Authenticode: VPins check this SHA-256 and size against the file they download. The signing tool was built
-      # by publish.ps1 above; the key exists only for this step and must match the committed public key.
+      # VPins check this SHA-256 and size against the file they download. The signing tool was built by publish.ps1
+      # above; the key exists only for this step and must match the committed public key.
       - name: Sign the update manifest
         shell: pwsh
         env:

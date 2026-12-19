@@ -41,26 +41,3 @@ being played, which competitions it is ready for, and its version. It downloads 
 Unpairing or uninstalling ([VPIN.md](VPIN.md)) stops it.
 
 The server then posts competitions and results to your Discord server; see [SERVER.md](SERVER.md).
-
-## Windows signing (optional, maintainers)
-
-The release workflow can also Authenticode-sign `pinbot.exe` through [SignPath](https://about.signpath.io), before
-the update manifest is written. It is off: it runs only when the `release` environment has the secrets
-`SIGNPATH_API_TOKEN` (a SignPath CI user with submitter rights) and `SIGNPATH_ORGANIZATION_ID`, with project slug
-`PinBot` and signing policy slug `release-signing`. A maintainer then approves each release in SignPath.
-
-Artifact configuration (the workflow uploads `pinbot.exe` with `actions/upload-artifact`, which zips it):
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
-  <zip-file>
-    <pe-file path="pinbot.exe" product-name="PinBot" product-version="0.0.1">
-      <authenticode-sign />
-    </pe-file>
-  </zip-file>
-</artifact-configuration>
-```
-
-`product-version` is the agent's `<Version>` (`src/PinBot.Agent/PinBot.Agent.csproj`), the same in every build; the
-release number is separate. Change both together.
