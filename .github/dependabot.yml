@@ -19,6 +19,10 @@ updates:
       # the docker CLI copied into the updater: a new major must be tried against Synology's Docker first
       - dependency-name: docker
         update-types: [version-update:semver-major]
+      # the .NET images: PinBot is built for one .NET major, and its programs do not start on an image of another.
+      # A new major comes with the projects' own move to it (TargetFramework, the workflows' dotnet-version).
+      - dependency-name: dotnet/*
+        update-types: [version-update:semver-major]
     groups:
       base-images:
         patterns: ['*']
