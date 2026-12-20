@@ -1,7 +1,7 @@
 # Library: design
 
 Status (2026-12-20): design only, nothing built. Reviewed against the code once; the review's findings are worked in,
-and two points wait for a decision ([Open decisions](#open-decisions)). It comes after the Multiball Launcher
+and its open decisions are settled. It comes after the Multiball Launcher
 refinements in that repository's `docs/TABLES-AND-PLAYLISTS.md`; only playlists depend on them.
 
 A community's curator keeps their VPin's table collection, and the VPins of members who follow it get the same
@@ -22,9 +22,11 @@ a small group of friends who play one curated collection.
   only to its own paired VPins that follow the library. For communities that turn Library on, this replaces PinBot's
   "nothing is hosted" rule: the admin who turns it on is responsible for what their server keeps and sends. README,
   SECURITY.md, SERVER.md, DEPLOY-NAS.md and TABLE-UPDATES.md say so.
-- **A compromised server cannot push code.** A `.vpx` and a `.vbs` are programs. The curator's VPin signs the library,
-  each follower keeps the curator's key **on the VPin**, and no Discord command or server answer can set or replace
-  that key.
+- **Followers trust their community's server for the library.** A `.vpx` and a `.vbs` are programs, and a VPin takes
+  the curator's key from the server when it starts following. The curator's signature protects the files on their
+  way and on the server's disk, but a server that is itself taken over could make followers install its own tables.
+  This is a deliberate choice for simplicity (see [Trust](#trust)), it applies only to VPins that follow a library,
+  and SECURITY.md says so. PinBot's own updates are unaffected: they still need the release key.
 - **No assumed layout.** The library is the curator's folder tree, whatever its shape, placed under each follower's
   own tables folder; ROMs go wherever that follower's PinMAME looks for them. VPX 10.8, 10.9 and custom layouts all
   work.
@@ -36,12 +38,14 @@ a small group of friends who play one curated collection.
 |---|---|---|
 | Admin | `/pinbot-admin library curator:<VPin>` | Turns Library on with that VPin as the curator's. Answers with the setup step when the server has no library folder yet |
 | Admin | `/pinbot-admin library off` | Turns it off everywhere; tables already copied stay where they are |
-| Member | `/pinbot library follow` | Asks that member's VPin to follow; the VPin confirms it (see [Trust](#trust)) |
+| Member | `/pinbot library follow mode:<auto\|manual>` | That member's VPin follows the library |
 | Member | `/pinbot library unfollow` | Stops following. The tables stay and become the member's own |
 | Member | `/pinbot library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library" |
 
-Following is automatic: changes install by themselves when no table is running, followed by a short DM ("Added 2
-tables, updated 1").
+- **Automatic** (the default): changes install by themselves when no table is running, followed by a short DM
+  ("Added 2 tables, updated 1").
+- **Manual:** a DM for each batch of changes, with **Install** and **Not now**, through the same offers as a
+  member's own tables.
 
 ## What is in the library
 
@@ -80,10 +84,10 @@ folder in a table's folder: on VPX 10.9 that would move the table's NVRAM.
 - **A follower keeps the curator's public key and the highest number it has installed, on the VPin.** It installs
   only from a list signed by that key with a higher number, and only files whose size and hash match. A server can't
   replay an older list to bring back or remove tables.
-- **Following is confirmed on the VPin**, once: PinBot's window shows "Follow <curator>'s library? Key 4F2A-91C3" and
-  waits for a key press. The curator's `/pinbot library` shows the same short key to compare. A new curator key (the
-  curator's VPin was reinstalled, or the admin picked another) is confirmed the same way. So a compromised server
-  can neither make a VPin follow nor change whose library it follows.
+- **The key comes from the server**, when a VPin starts following and when the curator's key changes (the curator's
+  VPin was reinstalled, or the admin picked another); a key change sends the member a DM saying so. Nothing is
+  confirmed on the VPin. Decided 2026-12-20 for simplicity: confirming on each VPin was the alternative that would
+  also hold against a taken-over server.
 - Places are checked on the follower: relative, no `..`, drive or stream names, not through a link out of the folder,
   and an extension allowed for the part. Anything else refuses the whole list.
 - The server accepts uploads only from the curator's VPin and checks each file's hash and the list's signature, so it
@@ -168,7 +172,7 @@ the library placed. The server stores those as the table's known state and start
    hosted and nothing is written to any VPin; it proves signing, trust, folders and adoption.
 2. **Files.** The server's library folder and limits, uploads, downloads, installing whole tables, backups, moves and
    removals.
-3. **Members' own tables** and their offers; the competition guards.
+3. **Members' own tables** and their offers; manual mode; the competition guards.
 4. Playlist files, once Multiball shows them.
 
 Each step is tested with fakes (replayed and older lists, bad places, a list that lost much, adoption, a table
@@ -176,8 +180,6 @@ starting mid-download), then between two real VPins.
 
 ## Left out
 
-- **A manual mode** (approve every change). Members' own tables are already asked about; add it only if someone wants
-  it.
 - **Removing tables on unfollow**, a library channel, and showing VPX or VPinMAME version differences.
 - **Keeping earlier lists on the server.**
 
@@ -185,13 +187,6 @@ starting mid-download), then between two real VPins.
 device, resuming and moves, and needs no server storage. It lacks ROM placement for different layouts, the
 member's-own rule, the competition guards and Discord, and is one more program to keep running on every cabinet. It
 remains the fallback if step 2 proves too much to maintain.
-
-## Open decisions
-
-- **Confirming a follow on the VPin** (a key press in PinBot's window) is what keeps a compromised server from making
-  a VPin follow it. The simpler alternative trusts the server the first time a VPin follows, and for a new curator
-  key.
-- **Manual mode** was agreed earlier and is left out above.
 
 ## To check before step 2
 
