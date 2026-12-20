@@ -339,3 +339,30 @@ ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS target text;
 ALTER TABLE setup_install DROP CONSTRAINT IF EXISTS setup_install_kind_check;
 ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix'));
 ALTER TABLE member_pref ADD COLUMN IF NOT EXISTS share_fixes text NOT NULL DEFAULT 'ask' CHECK (share_fixes IN ('ask', 'always', 'never'));
+
+-- v25: Library, step 1 (docs/LIBRARY.md). Off until a manager picks the curator's VPin (setting library_curator).
+-- library_list: the one current list, as the curator's VPin signed it (list is the exact signed text). library_follow:
+-- the VPins that follow, and how each last compared its own tables with the list. No table files are kept here.
+CREATE TABLE IF NOT EXISTS library_list (
+    id               int PRIMARY KEY CHECK (id = 1),
+    cabinet_id       text NOT NULL REFERENCES cabinet (id),
+    public_key       text NOT NULL,
+    number           bigint NOT NULL,
+    list             text NOT NULL,
+    signature        text NOT NULL,
+    tables           int NOT NULL,
+    published_at_utc timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS library_follow (
+    cabinet_id      text PRIMARY KEY REFERENCES cabinet (id),
+    mode            text NOT NULL CHECK (mode IN ('auto', 'manual')),
+    followed_by     text NOT NULL,
+    followed_at_utc timestamptz NOT NULL,
+    -- the VPin's last comparison: the list it compared with, and its tables to get, with other content, and the same
+    reported_number bigint,
+    to_get          int,
+    differ          int,
+    same            int,
+    problem         text,
+    reported_at_utc timestamptz
+);

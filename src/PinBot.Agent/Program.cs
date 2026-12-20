@@ -21,6 +21,7 @@ const string Usage = """
       pinbot notice                                third-party licences
 
     --tables / --vpx are remembered (only needed when discovery fails).
+    --library DIR (with scan) chooses the table folder a community's library uses, when this VPin has several.
     --maps DIR overrides the built-in memory maps (Pinball Memory Maps, ODbL 1.0 / DbCL 1.0; see 'pinbot notice').
     Program, logs, state and NVRAM backups: %LOCALAPPDATA%\PinBot (override with PINBOT_HOME).
     NVRAM is only changed for a competition: original backed up and verified first, restored byte-for-byte after.
@@ -112,6 +113,8 @@ try
             using var stopRequests = Setup.ListenForStop(cts);
             PinBot.Agent.Sync.AgentSync? sync = null;
             PinBot.Agent.Sync.AutoUpdate? updater = null;
+            PinBot.Agent.Library.LibraryWorker? library = null;
+            Task? libraryTask = null;
             var outbox = new PinBot.Agent.Sync.Outbox(Setup.OutboxDir);
             if (state.Server is { } link)
             {
@@ -123,6 +126,12 @@ try
                     updates.Timeout = TimeSpan.FromMinutes(5); // the exe is ~35 MB
                     updater = new PinBot.Agent.Sync.AutoUpdate(updates);
                 }
+                // the Library (docs/LIBRARY.md): its own task and connection; it does nothing until the server names this
+                // VPin the curator's or a follower, and nothing it does can hold up the loop below
+                var libraryHttp = link.CreateClient();
+                libraryHttp.Timeout = TimeSpan.FromMinutes(2);
+                var worker = library = new PinBot.Agent.Library.LibraryWorker(libraryHttp, inst.TableDirs);
+                libraryTask = Task.Run(() => worker.RunAsync(cts.Token));
             }
             else Log.Info("not paired with a server: high scores are read, competitions start once paired (run pinbot)");
             Log.Info(PinBot.Agent.Sync.AutoUpdate.Enabled
@@ -132,8 +141,9 @@ try
             SessionWatcher? running = null;
             var coordinator = new PinBot.Agent.Nvram.NvramCoordinator(Path.Combine(LocalState.Dir, "nvram"), maps,
                 nv => running?.MayTouch(nv) ?? !SessionWatcher.VpxRunning(), () => DateTime.UtcNow);
-            running = new SessionWatcher(maps, inst, tables, state, coordinator, sync, sync is null ? null : outbox, updater, PinBot.Agent.Discovery.TableScriptCache.Default);
+            running = new SessionWatcher(maps, inst, tables, state, coordinator, sync, sync is null ? null : outbox, updater, PinBot.Agent.Discovery.TableScriptCache.Default, library);
             await running.RunAsync(cts.Token);
+            if (libraryTask is not null) await libraryTask;
             Log.Info("stopped");
             return 0;
         }

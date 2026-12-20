@@ -19,6 +19,15 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             foreach (var d in vpxDirs.Where(d => !s.VpxDirs.Contains(d, StringComparer.OrdinalIgnoreCase))) s.VpxDirs.Add(d);
         });
 
+        // the folder a community's library uses (docs/LIBRARY.md): asked for only when this VPin has several table folders
+        if (Opt("library") is { } libraryDir)
+        {
+            var store = PinBot.Agent.Library.LibraryStore.Load();
+            store.Folder = Path.GetFullPath(libraryDir).TrimEnd('\\');
+            store.Save();
+            Log.Info($"library folder: {store.Folder}{(Directory.Exists(store.Folder) ? "" : " (does not exist)")}");
+        }
+
         var inst = Installations.Discover(state.TableDirs, state.VpxDirs, state.VpxLaunches);
         Log.Info($"memory maps: {maps.RomCount} ROM names indexed ({MemoryMaps.ParserVersion})");
         foreach (var n in inst.Notes) Log.Info("discovery: " + n);
@@ -297,6 +306,10 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var waiting = Directory.Exists(outbox) ? Directory.GetFiles(outbox, "*.json").Length : 0;
         Log.Out($"to upload:  {(waiting == 0 ? "nothing" : $"{waiting} result(s) waiting for the server")}");
         Log.Out($"files:      {LocalState.Dir}  (logs in {Log.LogDir})");
+        if (File.Exists(PinBot.Agent.Library.LibraryStore.FilePath) && PinBot.Agent.Library.LibraryStore.Load() is { Folder: { } libraryFolder } lib)
+            Log.Out($"library:    {libraryFolder}" +
+                    (lib.PublicKey is { } own ? $"  (curator key {PinBot.Contracts.UpdateSigning.ShortKey(own)}, list {lib.Number})" : "") +
+                    (lib.CuratorKey is { } theirs ? $"  (following; curator key {PinBot.Contracts.UpdateSigning.ShortKey(theirs)}, list {lib.SeenNumber})" : ""));
         foreach (var (rom, r) in state.RejectedRoms.Where(kv => RejectedRom.Applies(state, kv.Key, PinBot.Agent.Sync.AutoUpdate.Version)))
             Log.Warn($"not offered: {rom} reset its high scores on a competition file {r.AtUtc.ToLocalTime():yyyy-MM-dd HH:mm} (the files to fix it are in {r.Evidence}). {Setup.ReportHint}");
         Log.Out();

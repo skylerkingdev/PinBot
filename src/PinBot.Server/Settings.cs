@@ -27,6 +27,10 @@ public static class Settings
     /// <summary>The release last announced in the info channel, and the newest skipped release announced.</summary>
     public const string ReleaseAnnounced = "release_announced";
     public const string ReleaseSkipAnnounced = "release_skip_announced";
+    /// <summary>The curator's VPin (docs/LIBRARY.md), set with /pinbot-admin library; unset or empty: Library is off.</summary>
+    public const string LibraryCurator = "library_curator";
+    /// <summary>Why the curator's VPin held its last list back (e.g. many tables gone); empty: nothing held.</summary>
+    public const string LibraryHold = "library_hold";
 
     public static Task<string?> GetAsync(NpgsqlConnection conn, string key) =>
         conn.ExecuteScalarAsync<string?>("SELECT value FROM setting WHERE key = @key", new { key });

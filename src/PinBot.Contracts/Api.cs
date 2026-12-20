@@ -46,8 +46,15 @@ public sealed record AgentCompetition(
 /// <param name="Version">changes whenever a competition starts or ends; pass it back as known= to wait for the next change</param>
 /// <param name="LatestRelease">the signed release the server offers (0: none), so cabinets check for updates only when there is one</param>
 /// <param name="Setups">installs waiting for this cabinet (shared POVs): fetch them from agent/setups when no table runs</param>
+/// <param name="Library">the number of the library's current list (docs/LIBRARY.md); 0: off, or none published yet</param>
+/// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
-    int Setups = 0);
+    int Setups = 0, long Library = 0, string? LibraryRole = null);
+
+public static class LibraryVPin
+{
+    public const string Curator = "curator", Follower = "follower";
+}
 
 /// <summary>Something a member chose to install on this VPin from another member's share. Kind "pov": <paramref name="Content"/>
 /// is the view keys for <paramref name="Mode"/> ("" puts the table's own view back).

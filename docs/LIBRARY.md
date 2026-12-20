@@ -1,6 +1,9 @@
 # Library: design
 
-Status (2026-12-20): design only, nothing built. Reviewed against the code once; the review's findings are worked in,
+Status (2026-12-20): build step 1, "the list only", is built on the branch `library` and not released. Steps 2 to 4
+are design only. What step 1 does differently from this design is listed under "Build order". Its agent tests pass;
+its server tests are written but have not been run yet (they need PostgreSQL), and it has not run between two real
+VPins. The design was reviewed against the code once; the review's findings are worked in,
 and its open decisions are settled. It comes after the Multiball Launcher
 refinements in that repository's `docs/TABLES-AND-PLAYLISTS.md`; only playlists depend on them.
 
@@ -177,6 +180,27 @@ the library placed. The server stores those as the table's known state and start
 
 Each step is tested with fakes (replayed and older lists, bad places, a list that lost much, adoption, a table
 starting mid-download), then between two real VPins.
+
+### Step 1 as built
+
+Built as designed, except:
+
+- **Commands.** Discord does not allow `/pinbot library` to be both a command and a group of commands. So it is one
+  command: `/pinbot library` shows the state, and `/pinbot library follow:<auto|manual|stop>` follows or stops.
+  The manager's is `/pinbot-admin library`, with `curator:<VPin>` or `off:True`.
+- **Following** covers every VPin the member paired, except the curator's own.
+- **What is listed.** Each table's `.vpx`, its `.directb2s` and `.vbs` beside it, and its `.ini`. The `.ini` is
+  listed but never makes a table "differ", because it is the follower's own. ROMs, colour files and playlists are
+  not listed yet: they come with step 2 and 4. A follower refuses a list with a kind of file it does not know.
+- **The library folder** is chosen by itself when the VPin has one table folder. With several, nothing is listed
+  until one is named with `pinbot scan --library "<folder>"`. There is no question in Discord yet.
+- **A list that lost much** is not published, and `/pinbot library` says why. There is no direct message and no way
+  to confirm it yet: the list goes out again once the tables are back or fewer than a fifth are gone.
+- **A changed curator key** is taken from the server and written to the VPin's log. Members are not told in a
+  direct message yet.
+- **The list number** goes up each time a listed file changes. VPX may rewrite a table's `.ini` after a play, which
+  then makes a new list. Check this with the first point under "To check before step 2".
+- **Turning Library off** removes the list from the server and keeps who follows.
 
 ## Left out
 

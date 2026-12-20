@@ -118,6 +118,10 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     /// <summary>How many shared setups (POVs) wait to be installed here, as of the last answer from the server.</summary>
     public int PendingSetups { get; private set; }
 
+    /// <summary>The library's current list number and this VPin's part in it (null: none), as of the last answer from the server.</summary>
+    public long LibraryNumber { get; private set; }
+    public string? LibraryRole { get; private set; }
+
     public async Task<List<SetupInstall>> GetSetupsAsync(CancellationToken ct = default) =>
         await http.GetFromJsonAsync<List<SetupInstall>>("api/v1/agent/setups", ct) ?? [];
 
@@ -134,6 +138,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
                    ?? throw new InvalidDataException("empty competitions response");
         LatestRelease = resp.LatestRelease;
         PendingSetups = resp.Setups;
+        (LibraryNumber, LibraryRole) = (resp.Library, resp.LibraryRole);
         var skew = DateTime.UtcNow - resp.ServerTimeUtc;
         if (Math.Abs(skew.TotalMinutes) > 2)
             Log.Warn($"this PC's clock differs from the server's by {skew.TotalMinutes:0} min; deadlines are judged by the server clock");
@@ -150,6 +155,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
         PendingSetups = resp.Setups;
+        (LibraryNumber, LibraryRole) = (resp.Library, resp.LibraryRole);
         return (Map(resp.Competitions, tables), resp.Version, resp.LatestRelease);
     }
 

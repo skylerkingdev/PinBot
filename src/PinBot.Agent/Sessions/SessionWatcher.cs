@@ -18,7 +18,7 @@ namespace PinBot.Agent.Sessions;
 public sealed partial class SessionWatcher(
     MemoryMaps maps, Installations inst, IReadOnlyList<TableInfo> initialTables, LocalState state,
     Nvram.NvramCoordinator? nvram = null, Sync.AgentSync? sync = null, Sync.Outbox? outbox = null, Sync.AutoUpdate? updater = null,
-    Discovery.TableScriptCache? scriptCache = null)
+    Discovery.TableScriptCache? scriptCache = null, Library.LibraryWorker? library = null)
 {
     /// <summary>The cabinet's tables; replaced as a whole when one is added, changed or played for the first time.</summary>
     volatile IReadOnlyList<TableInfo> _tables = initialTables;
@@ -52,6 +52,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {tables.Count(t => t.Eligible)} eligible tables");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
+            library?.Notify(sync.LibraryNumber, sync.LibraryRole);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
             if (sync.LatestRelease > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) _updatePending = true;
             if (sync.PendingSetups > 0) _setupsPending = true;
@@ -384,6 +385,7 @@ public sealed partial class SessionWatcher(
             {
                 var (comps, version, release) = await sync.WaitForCompetitionsAsync(_tables, known, ct);
                 _liveConnection = true;
+                library?.Notify(sync.LibraryNumber, sync.LibraryRole); // the library works in its own task; this only tells it
                 if (version != known) ApplyCompetitions(comps);
                 known = version;
                 if (release > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) { _updatePending = true; Wake(); }
@@ -450,6 +452,7 @@ public sealed partial class SessionWatcher(
 
     public void TableFileChanged(string vpxPath)
     {
+        library?.FolderChanged(); // a hint only; without a part in the library it does nothing
         _tablesToRead[vpxPath] = 0;
         Wake();
     }
@@ -624,6 +627,8 @@ public sealed partial class SessionWatcher(
                     trimmed = false;
                 }
                 await SyncPlayingAsync(ct);
+                // the library works in its own task, and only while no table runs
+                library?.SetIdle(!Playing && Quiet, _active.Count);
 
                 // event-driven, also while a table runs: competition files of other tables, and the card's readiness
                 TickIfDue();

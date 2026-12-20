@@ -38,6 +38,9 @@ if (builder.Configuration["PinBot:Vps:Url"] is not "")
         builder.Configuration["PinBot:Vps:Url"] ?? PinBot.Server.Vps.HttpVpsSource.DefaultUrl));
 builder.Services.AddSingleton<PinBot.Server.Vps.VpsCatalog>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PinBot.Server.Vps.VpsCatalog>());
+// the Library (docs/LIBRARY.md): always registered, idle until a manager picks the curator's VPin
+builder.Services.AddSingleton<PinBot.Server.Library.LibraryService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PinBot.Server.Library.LibraryService>());
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
