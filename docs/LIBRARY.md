@@ -1,169 +1,200 @@
 # Library: design
 
-Status (2026-12-20): design only, nothing built. Comes after the Multiball Launcher refinements in that repository's
-`docs/TABLES-AND-PLAYLISTS.md`, which it relies on (scan when the wheel comes back, follow moved tables, playlist
-files in the tables folder).
+Status (2026-12-20): design only, nothing built. Reviewed against the code once; the review's findings are worked in,
+and two points wait for a decision ([Open decisions](#open-decisions)). It comes after the Multiball Launcher
+refinements in that repository's `docs/TABLES-AND-PLAYLISTS.md`; only playlists depend on them.
 
 A community's curator keeps their VPin's table collection, and the VPins of members who follow it get the same
-tables, with the same backglasses, ROMs, script fixes, views and playlists, and keep them up to date by themselves.
-Made for a small group of friends who play one curated collection.
+tables, with the same backglasses, ROMs, script fixes and playlists, and keep them up to date by themselves. Made for
+a small group of friends who play one curated collection.
 
 ## Rules
 
-- **Off unless an admin turns it on.** Until an admin picks the curator's VPin, nothing of it runs: no background
-  work on the server, no library addresses, no scanning or downloading on any VPin. A community that never turns it
-  on never notices it.
-- **Walled off from competitions.** Its own background loop, its own tables, its own endpoints; every pass in its
-  own `try/catch`, like the VPS catalog (`Vps/VpsCatalog.cs`). Nothing it does, or fails to do, can stop or change
+- **Off unless an admin turns it on.** Until an admin picks the curator's VPin, nothing of it does anything: the
+  server's library service waits without working, its addresses answer 404, and no VPin scans, hashes or downloads.
+- **Walled off from competitions.** Its own background service, tables and endpoints, every pass in its own
+  `try/catch`, like the VPS catalog (`Vps/VpsCatalog.cs`). Its files live in a folder of their own with a size limit,
+  so they can never fill the disk the database is on. Nothing it does, or fails to do, can stop or change
   competitions, results or leaderboards.
-- **Separate from sharing.** It has its own commands and never posts in the updates or setups channels.
-  The one link: what the library installs is never taken for a member's own change (see
-  [PinBot's own change detection](#pinbots-own-change-detection)).
-- **The community hosts its own files.** The table files are kept by the community's own server, on its own storage,
-  and served only to its own paired VPins that follow the library. This replaces PinBot's "nothing is hosted" rule
-  for communities that turn Library on: the admin who turns it on is responsible for what their server keeps and
-  sends. README, SECURITY.md and TABLE-UPDATES.md say so.
-- **A compromised server still cannot push code.** A `.vpx` and a `.vbs` are programs. The curator's VPin signs the
-  library and every follower checks that signature, so a compromised server or network can withhold updates but
-  cannot slip in a file.
+- **Separate from sharing.** It has its own commands and never posts in the updates or setups channels. What the
+  library installs is never taken for a member's own change.
+- **The community hosts its own files.** They are kept by the community's own server, on its own storage, and served
+  only to its own paired VPins that follow the library. For communities that turn Library on, this replaces PinBot's
+  "nothing is hosted" rule: the admin who turns it on is responsible for what their server keeps and sends. README,
+  SECURITY.md, SERVER.md, DEPLOY-NAS.md and TABLE-UPDATES.md say so.
+- **A compromised server cannot push code.** A `.vpx` and a `.vbs` are programs. The curator's VPin signs the library,
+  each follower keeps the curator's key **on the VPin**, and no Discord command or server answer can set or replace
+  that key.
 - **No assumed layout.** The library is the curator's folder tree, whatever its shape, placed under each follower's
-  own tables folder; PinMAME's files go wherever that follower's PinMAME looks for them. VPX 10.8, 10.9 and custom
-  layouts all work.
-- **Hobby software:** every piece reuses what PinBot already has where it can, and adds no failure point that isn't
-  needed.
+  own tables folder; ROMs go wherever that follower's PinMAME looks for them. VPX 10.8, 10.9 and custom layouts all
+  work.
+- **Hobby software:** it reuses what PinBot has, and leaves out what isn't needed.
 
 ## Roles and commands
 
 | Who | Command | What it does |
 |---|---|---|
-| Admin | `/pinbot-admin library curator:<VPin>` | Turns Library on with that VPin as the curator's |
+| Admin | `/pinbot-admin library curator:<VPin>` | Turns Library on with that VPin as the curator's. Answers with the setup step when the server has no library folder yet |
 | Admin | `/pinbot-admin library off` | Turns it off everywhere; tables already copied stay where they are |
-| Member | `/pinbot library follow mode:<auto\|manual>` | That member's VPin follows the library (one VPin each, chosen like `/pinbot pair` does) |
-| Member | `/pinbot library unfollow` | Stops following; asks once: **Keep the tables** (default) or **Remove them** (backed up first) |
-| Member | `/pinbot library` | Mode, whether the VPin is up to date, and what is waiting |
+| Member | `/pinbot library follow` | Asks that member's VPin to follow; the VPin confirms it (see [Trust](#trust)) |
+| Member | `/pinbot library unfollow` | Stops following. The tables stay and become the member's own |
+| Member | `/pinbot library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library" |
 
-- **Automatic** (the default): changes install by themselves when no table is running, followed by an optional short
-  DM ("Added 2 tables, updated 1").
-- **Manual:** a DM for each batch of changes, with **Install** and **Not now**.
-- `/pinbot status` gains a line per following VPin: up to date, N changes waiting, not enough disk space, or an older
-  VPX or VPinMAME than the curator's (shown, never enforced).
-- No channel of its own: the DMs and `/pinbot library` are enough, and a channel is one more setting to keep.
+Following is automatic: changes install by themselves when no table is running, followed by a short DM ("Added 2
+tables, updated 1").
 
 ## What is in the library
 
-The curator's VPin already lists its tables (`Discovery/Inventory.cs`). Every table in its tables folders is in the
-library, except one in a folder whose name starts with `_`, or a folder that holds a file named `nosync`; that folder
-and everything under it stay out. Renaming a folder to or from `_` takes a table out of, or back into, the library.
+**One library folder per VPin.** The agent knows several table folders (`Installations.TableDirs`, which can include
+the folder VPX last opened). The library uses exactly one: found by itself when there is only one candidate, otherwise
+the owner is asked once. On the curator's VPin it is what gets published; on a follower's it is where tables go.
 
-For each table:
+Every table under the curator's library folder is in the library, except in a folder whose name starts with `_`, or
+that holds a file named `nosync`; that folder and everything under it stay out.
 
-| Role | Files | Placed on a follower's VPin |
+| Part of a table | Files | On a follower's VPin |
 |---|---|---|
-| table | the `.vpx` | at the same path under the follower's tables folder |
-| sidecars | files next to it with the same base name: `.directb2s`, `.vbs`, `.ini` | next to the table |
-| ROM | the table's ROM `.zip` | where the follower's PinMAME looks for ROMs for that table |
-| colour and sound | altcolor, altsound and serum files for that ROM | where the follower's PinMAME looks for them |
+| table | the `.vpx` | the same path under the follower's library folder |
+| sidecars | next to it, same base name: `.directb2s`, `.vbs` | next to the table |
+| view and options | its `.ini` | placed **only if the follower has none**, and never changed afterwards (VPX writes this file itself; it holds that cabinet's view and the table's difficulty options) |
+| ROM | the ROM `.zip` the table uses, as the agent resolves it (script, aliases) | where the follower's PinMAME looks for that table's ROMs; never over a ROM the library didn't place |
+| colour | altcolor and serum files for that ROM | where the follower's PinMAME looks for them |
 
-Also in the library: playlist files (`*.multiball-playlist.json`) in the tables folders, which Multiball shows as
+Also in the library: playlist files (`*.multiball-playlist.json`) in the library folder, which Multiball shows as
 playlists.
 
-Never in it: NVRAM and anything else PinMAME writes, `VPinballX.ini`, Multiball's pictures and data (they live in
-Multiball's own folder), and every file not listed above.
+Never in it: NVRAM and anything else PinMAME writes, `VPinballX.ini`, alt sound (gigabytes; perhaps later),
+Multiball's pictures and data, and every file not listed above.
 
-**Where PinMAME looks.** The agent already works out each VPX setup's NVRAM folder, and that a table-local
-`pinmame\roms` folder wins over the global ROM folder (`Discovery/VpxSetups.cs`). It gains the same for ROM, altcolor,
-altsound and serum folders: the table's own `pinmame` folder if there is one, else the folders PinMAME is set to use.
+The agent already works out each VPX setup's NVRAM folder and that a table-local `pinmame\roms` wins over the global
+ROM folder (`Discovery/VpxSetups.cs`); it gains the same for ROM and colour folders. It never creates a `pinmame`
+folder in a table's folder: on VPX 10.9 that would move the table's NVRAM.
 
-## The list and its signature
+## Trust
 
-The curator's VPin turns its tables into a **library list**: for every file, its path relative to the tables folder
-(or its role, for PinMAME's files), its size and its SHA-256, grouped by table. A table's files always change
-together.
+- The curator's VPin creates a **curator key** by itself the first time it is picked: ECDSA P-256, with the code that
+  signs releases (`UpdateSigning`), kept on that VPin with Windows DPAPI.
+- The **library list** names every file: its place (relative to the library folder, or its role for PinMAME's files),
+  size and SHA-256, grouped by table. The curator signs the whole list together with a number that only goes up:
+  `pinbot-library|<number>|<SHA-256 of the list>`.
+- **A follower keeps the curator's public key and the highest number it has installed, on the VPin.** It installs
+  only from a list signed by that key with a higher number, and only files whose size and hash match. A server can't
+  replay an older list to bring back or remove tables.
+- **Following is confirmed on the VPin**, once: PinBot's window shows "Follow <curator>'s library? Key 4F2A-91C3" and
+  waits for a key press. The curator's `/pinbot library` shows the same short key to compare. A new curator key (the
+  curator's VPin was reinstalled, or the admin picked another) is confirmed the same way. So a compromised server
+  can neither make a VPin follow nor change whose library it follows.
+- Places are checked on the follower: relative, no `..`, drive or stream names, not through a link out of the folder,
+  and an extension allowed for the part. Anything else refuses the whole list.
+- The server accepts uploads only from the curator's VPin and checks each file's hash and the list's signature, so it
+  never stores what the list doesn't name.
 
-- It is signed with a **curator key**: an ECDSA P-256 key the curator's VPin creates by itself the first time it
-  is picked, with the code that already signs releases (`UpdateSigning.NewKey`, a new payload with its own
-  `pinbot-library|` prefix). The private key never leaves that VPin and is stored with Windows DPAPI, like the
-  VPin's credential.
-- A follower's VPin keeps the curator's public key from when it started following, and installs only files listed
-  in a list that key signed, with matching size and hash.
-- **If the curator's key changes** (the VPin was reinstalled, or the admin picked another one), followers stop
-  installing and their members get a DM: "The library's curator VPin changed: keep following?" One click accepts
-  the new key.
-- Paths are checked on the follower: relative, inside the tables folder or a PinMAME folder, with an allowed
-  extension for their role. Anything else refuses the whole list.
+## Publishing (curator's VPin)
 
-## How files travel
+- When the library folder changes (the agent's file watchers as a hint, then a scan of the folder; also at start and
+  when idle), the VPin builds a new list after the 45-second wait table updates use. Hashes are cached by size and
+  modification time, like the script cache; the first time, the whole collection is read once, at low priority.
+- **It refuses to publish a list that suddenly lost much**: when the library folder can't be reached, or more than a
+  fifth of the tables are gone, the curator gets a DM ("42 tables would be removed from everyone: publish?") and
+  nothing changes until they confirm. An unplugged drive must never empty everyone's cabinet.
+- It uploads the files the server doesn't have, in parts under the 30 MB request limit, continuing where it stopped,
+  then publishes the signed list.
+- The curator's own table updates, POVs and script fixes keep going through sharing as today.
 
-- **Curator to server.** When the curator's tables change (the agent's existing file watchers, then the same
-  45-second wait as table updates), its VPin builds a new list, uploads every file whose hash the server doesn't
-  have, then publishes the signed list. Hashes are cached by size and modification time, like the script cache
-  (`TableScriptCache.cs`), so only changed files are read again; the first time, the whole collection is read once,
-  at low priority. Uploads go in parts (requests are capped near 30 MB) and continue where they stopped.
-- **Server storage.** Files are kept by hash in a new `library` volume on the server's host (`./data/library` in
-  `deploy/docker-compose.yml`). A renamed table or a file shared by two tables is kept once. The server keeps the
-  files of the current list and the previous one, so the last change can be undone, and deletes the rest.
-- **Server to followers.** The long-poll answer (`AgentCompetitionsResponse`) gains the library list's number, as
-  `Setups` was added: 0 means Library is off or the VPin doesn't follow, and the agent does nothing. When it changes,
-  the VPin fetches the list and downloads what it is missing, with range requests so a dropped 500 MB download
-  continues where it stopped. All library addresses sit under `/api/v1/agent/`, which Tailscale already forwards, and
-  require the VPin's credential.
+## Server
 
-## Installing on a follower's VPin
+- Files are kept by hash in the folder named by `PinBot__Library__Dir`: a new volume in `deploy/docker-compose.yml`,
+  writable by the server's unprivileged user. Servers already running get it by adding that volume once
+  (DEPLOY-NAS.md); the updater does not change a server's compose file. Without it, the curator command explains the
+  step and Library stays off.
+- A size limit (a setting, with a default) and a floor of free disk space; an upload that would pass either is
+  refused and the curator is told.
+- Only the files of the current list are kept. Undo is the curator publishing again; each VPin keeps its own backups.
+- The long-poll answer (`AgentCompetitionsResponse`) gains the library's number and this VPin's role, as `Setups` was
+  added; 0 means off or not following. Read from memory, not the database, on each poll.
+- `LibraryService` is registered always and waits, like `VpsCatalog`, until a curator is set.
+- Tables: `library_list` (the current signed list), `library_follow` (which VPins follow, and what each last
+  reported). Offers reuse `setup_install` with a new kind, for its DM, expiry and Undo.
+- Endpoints under `/api/v1/agent/library/...` (list, upload in parts, download with ranges, report), which Tailscale
+  already forwards; they require the VPin's credential and answer 404 while Library is off.
 
-- Downloads go to a staging folder in PinBot's own folder and are checked (size, hash, signature) before anything is
-  touched. Disk space is checked first; too little is reported, not filled up.
-- A table's changes are installed together, when no table is running (`SessionWatcher.NoTableRunning` and the quiet
-  period, as for POV installs). Competitions don't hold them: a fix found during a competition reaches everyone at
-  once. (PinBot treats each ROM revision as its own game, so a table update that changes the ROM revision moves that
-  VPin to the new game.)
-- Every file replaced or removed is copied to `library-backups` first.
-- **A table that moved** (same hashes, new path) is moved on the follower's VPin, never downloaded again. Multiball
-  follows the move and keeps its plays and playlists.
-- **A table taken out of the library** is removed from followers' VPins (backed up).
-- The VPin keeps a record of every file the library placed and its hash. **It only ever changes or removes files it
-  placed**; a member's own tables and files are never touched.
+## Installing (follower's VPin)
 
-### Files a member changed
+- Library work runs in a task of its own with its own connection, **only while no table is running**; it stops when
+  a table starts and continues afterwards where it stopped. PinBot still uses no disk or network during a game.
+- **A file the VPin already has is adopted**: same place and same hash means nothing is downloaded. Most of a
+  friend's first sync is this.
+- Downloads are written next to their destination as `*.pinbot-tmp` (the same drive, so the swap is a rename),
+  checked, then all of a table's files are swapped in together. Disk space is checked first.
+- Replaced and removed files go to a `library-backups` folder on the same drive, kept for a limited time and size.
+- **A table that moved** (same hashes, new place) is moved, never downloaded again.
+- **A table taken out of the library** is removed from followers' VPins (to the backups). ROM and colour files are
+  never removed: other tables may use them.
+- The VPin records every file it placed or adopted, with its hash, and **only ever changes or removes those**.
 
-A file follows the curator until the member changes it. Then it is theirs:
+### A table the member changed
 
-- The VPin notices that a placed file's hash differs from what it placed (a POV set in VPX, a script edited) and
-  marks it as the member's own.
-- A later change to that file in the library is never installed by itself, in either mode: the member gets a DM
-  offering it, with **Install** and **Not now**, and Undo after installing, the way POVs and script fixes are offered
-  today.
-- Everything else of that table keeps following the curator.
+A table follows the curator until the member changes it. Then it is theirs:
+
+- When a change to a table arrives, the VPin hashes that table's `.vpx` and sidecars (not its `.ini`, which VPX
+  writes). If any differs from what the library placed, or the file was there before with other content, the table
+  is the member's own. No watching: it is checked only then.
+- A member's own table is never changed by itself. The member gets a DM offering the curator's version, with
+  **Install** and **Not now**, and Undo afterwards, as POVs and script fixes are offered today. Installing it makes
+  the table follow the curator again, whole: a kept `.vbs` would otherwise override the new table's script.
+
+### Competitions
+
+Updates are not held during competitions, so a fix found in one reaches everyone at once. Two narrow guards:
+
+- A ROM `.zip` is not replaced while its NVRAM is prepared for a competition on that VPin (`nvram.Owner`); it follows
+  when the competition ends. Swapping it could reset the competition's scores.
+- When a table is replaced or moved, what the agent remembered about that file (the ROM it was seen running) is
+  cleared or moved with it.
+
+PinBot treats each ROM revision as its own game, so an update that changes a table's ROM revision moves that VPin to
+the new game. Script fixes shared through Discord are still not installed during a competition on that game.
 
 ## PinBot's own change detection
 
-Files the library installs must not look like a member's own table update, POV or script fix, or members would be
-asked to share what they just received. As for setup installs today (`TableUpdates.RecordAsync` drops changes that
-match a recent install), the server records what the library installed on each VPin and the agent reports it, so
-those changes start no question and no post.
-
-## Server pieces
-
-- `LibraryService`, its own `BackgroundService`, started only while a curator is set (a row in the `setting` table).
-  It removes old files and expires waiting offers. Every pass is caught and retried with back-off.
-- Tables: `library_list` (published lists), `library_follow` (VPin, mode, accepted curator key), `library_placed`
-  (what each VPin reports it placed and owns), `library_offer` (offers for members' own files).
-- Endpoints under `/api/v1/agent/library/...` (list, file upload in parts, file download with ranges, report). They
-  answer 404 while Library is off.
-- Commands in `Discord/Interactions.cs`; DMs and buttons with their own `lib:` custom-id prefix.
+Each table file in the inventory gains an optional `FromLibrary` mark, set by the agent when the file matches what
+the library placed. The server stores those as the table's known state and starts no question and no post for them
+(`TableUpdates.RecordAsync`). Followers are never asked to share what they just received.
 
 ## Build order
 
-1. Server: the curator setting, the volume, lists and file storage; the curator's VPin builds, signs and uploads its
-   list.
-2. Followers in automatic mode: download, check, install whole tables, backups, moves and removals.
-3. Members' own files and their offers; manual mode.
-4. Unfollow, `/pinbot library`, status lines, the curator key change.
+1. **The list only.** The curator setting, the curator's key and signed list (the server stores only the list), the
+   library folder, following confirmed on the VPin, and `/pinbot library` showing "3 to get, 2 differ". Nothing is
+   hosted and nothing is written to any VPin; it proves signing, trust, folders and adoption.
+2. **Files.** The server's library folder and limits, uploads, downloads, installing whole tables, backups, moves and
+   removals.
+3. **Members' own tables** and their offers; the competition guards.
+4. Playlist files, once Multiball shows them.
 
-Each step is tested with fakes for the server and the files, then between two real VPins.
+Each step is tested with fakes (replayed and older lists, bad places, a list that lost much, adoption, a table
+starting mid-download), then between two real VPins.
 
-## Open questions
+## Left out
 
-- **Bandwidth.** Followers download from the server's host, over its home upload and Tailscale Funnel. Check whether
-  Funnel suits many gigabytes per member; if not, followers can use the server's tailnet address instead.
-- How many earlier lists should the server keep files for: one, or a few?
-- Whether to let an admin pick more than one curator later (one library each). Not planned.
+- **A manual mode** (approve every change). Members' own tables are already asked about; add it only if someone wants
+  it.
+- **Removing tables on unfollow**, a library channel, and showing VPX or VPinMAME version differences.
+- **Keeping earlier lists on the server.**
+
+**Considered instead: Syncthing** (curator send-only, followers receive-only). It already has keys kept on each
+device, resuming and moves, and needs no server storage. It lacks ROM placement for different layouts, the
+member's-own rule, the competition guards and Discord, and is one more program to keep running on every cabinet. It
+remains the fallback if step 2 proves too much to maintain.
+
+## Open decisions
+
+- **Confirming a follow on the VPin** (a key press in PinBot's window) is what keeps a compromised server from making
+  a VPin follow it. The simpler alternative trusts the server the first time a VPin follows, and for a new curator
+  key.
+- **Manual mode** was agreed earlier and is left out above.
+
+## To check before step 2
+
+- Whether VPX rewrites a `.vpx` on normal play (it would make every played table "the member's own").
+- Whether Tailscale Funnel suits many gigabytes per member; if not, followers use the server's tailnet address.
+- Whether a clone ROM needs its parent ROM's `.zip` beside it.
