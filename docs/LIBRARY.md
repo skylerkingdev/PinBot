@@ -168,7 +168,7 @@ the library placed. The server stores those as the table's known state and start
 ## Build order
 
 1. **The list only.** The curator setting, the curator's key and signed list (the server stores only the list), the
-   library folder, following confirmed on the VPin, and `/pinbot library` showing "3 to get, 2 differ". Nothing is
+   library folder, following, and `/pinbot library` showing "3 to get, 2 differ". Nothing is
    hosted and nothing is written to any VPin; it proves signing, trust, folders and adoption.
 2. **Files.** The server's library folder and limits, uploads, downloads, installing whole tables, backups, moves and
    removals.
