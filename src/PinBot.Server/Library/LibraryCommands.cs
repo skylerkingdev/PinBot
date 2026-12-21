@@ -168,5 +168,5 @@ public static class LibraryCommands
         (missing > 0 ? $"- {Count(missing, "table")} came without {(missing == 1 ? "its" : "their")} ROM: PinBot is not sure where this VPin keeps ROMs. Add {(missing == 1 ? "it" : "them")} yourself if {(missing == 1 ? "it is" : "they are")} missing.\n" : "")
         + (kept > 0 ? $"- {Count(kept, "table")} keep{(kept == 1 ? "s" : "")} a ROM or colour file of your own that differs from the library's. PinBot left it as it is.\n" : "");
 
-    static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
+    static string Count(int n, string noun) => Plural.Of(n, noun);
 }

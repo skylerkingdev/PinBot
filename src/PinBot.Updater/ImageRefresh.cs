@@ -1,3 +1,5 @@
+using PinBot.Contracts;
+
 namespace PinBot.Updater;
 
 /// <summary>
@@ -93,7 +95,7 @@ public sealed class ImageRefresh(Docker docker, UpdaterState state, Action<strin
         {
             await Task.Delay(Poll, ct);
             if (await docker.HealthAsync(service, ct) is not { } s) continue;
-            if (s.Restarts > 0 || s.Status is "exited" or "dead") return $"it stopped ({s.Status}, restarted {s.Restarts} times)";
+            if (s.Restarts > 0 || s.Status is "exited" or "dead") return $"it stopped ({s.Status}, restarted {Plural.Of(s.Restarts, "time")})";
             if (s.Health == "unhealthy") return "its own health check fails";
             if (s.Status != "running") { steadySince = null; continue; }
             if (s.Health == "healthy") return null;

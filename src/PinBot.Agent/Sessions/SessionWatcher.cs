@@ -66,7 +66,7 @@ public sealed partial class SessionWatcher(
             if (_refused) { _refused = _refusedTold = false; try { LocalState.Update(s => { s.ServerRefusedUtc = null; }); } catch (IOException) { } }
             _resultsWaiting = left > 0;
             _nextSync = left > 0 || !_liveConnection ? DateTime.UtcNow + RetryInterval : DateTime.MaxValue;
-            if (left > 0) Log.Warn($"[sync] {left} results still queued");
+            if (left > 0) Log.Warn($"[sync] {Plural.Of(left, "result")} still queued");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
@@ -88,7 +88,7 @@ public sealed partial class SessionWatcher(
             var backoff = TimeSpan.FromSeconds(Math.Min(MaxSyncBackoff.TotalSeconds, RetryInterval.TotalSeconds * Math.Pow(2, _syncFailures - 1)));
             _nextSync = DateTime.UtcNow + backoff;
             var queued = outbox?.Pending().Count ?? 0;
-            Log.Warn($"[sync] server unreachable ({ex.Message}); {queued} results queued; retry in {backoff.TotalMinutes:0.#} min");
+            Log.Warn($"[sync] server unreachable ({ex.Message}); {Plural.Of(queued, "result")} queued; retry in {backoff.TotalMinutes:0.#} min");
         }
     }
 
@@ -337,7 +337,7 @@ public sealed partial class SessionWatcher(
         foreach (var c in applied.Where(c => !before.Contains(c.Id)))
         {
             Log.Info($"[sync] competition {c.Id}: {c.Table} ({c.Rom}) until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}");
-            if (!File.Exists(c.NvPath)) Log.Warn($"[sync] competition {c.Id}: {c.Table} was {TableInfo.FirstGameNote}. Play it once, then your games count.");
+            if (!File.Exists(c.NvPath)) Log.Warn($"[sync] competition {c.Id}: {c.Table} has not been played on this VPin yet. {TableInfo.StartOnce}");
         }
         _tickSoon = true;
         _readinessChanged = true;
@@ -408,8 +408,8 @@ public sealed partial class SessionWatcher(
                 // shown on the leaderboard card to everyone: what it means for them; the technical reason stays in this PC's log
                 Nvram.CompState.Refused => (CompetitionStates.Refused, "this table's ROM can't be used for competitions yet"),
                 Nvram.CompState.NeedsRecovery => (CompetitionStates.Refused, "needs a check on that VPin (pinbot status)"),
-                // shown on the card: a table nobody has played there yet needs one game before games count
-                null when !File.Exists(c.NvPath) => (CompetitionStates.Waiting, "never played there: the first game creates the score file and does not count"),
+                // the card names this VPin with what to do: PinMAME writes the score file when the table is closed
+                null when !File.Exists(c.NvPath) => (CompetitionStates.Waiting, CompetitionStates.NeverPlayed),
                 _ => (CompetitionStates.Waiting, NoVpx() ? "preparing" : "waiting for Visual Pinball to be closed there"),
             };
             // a cabinet with several revisions of the game is ready once one of them is

@@ -34,6 +34,8 @@ it (`all` means every VPin):
 - **The leaderboard card**, in the challenges (or weekly) channel, pinned while the competition runs. It shows the
   standings, every participant, and which VPins are ready:
   - 🟢 **Ready on**: the competition's high-score table is in place on that VPin.
+  - 🆕 **New on**: that table has never been played on that VPin. Its owner starts the table once, waits for its
+    attract mode, then quits. Every game after that counts. Nothing played before that does.
   - ⏳ **Getting ready**: for example, that table is being played right now.
   - ⚠️ **Can't run on**: that VPin can't take part in this one; its owner opens **PinBot** from the Start menu of that VPin to see why (or runs `pinbot status`).
 - **📣 New challenge / New weekly competition**: when one starts. Nobody is pinged.

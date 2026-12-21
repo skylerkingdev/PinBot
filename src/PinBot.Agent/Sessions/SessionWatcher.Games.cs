@@ -240,7 +240,7 @@ public sealed partial class SessionWatcher
             else if (_since is { } since && (v.StartedUtc is not { } started || started < since)) _since = v.StartedUtc;
             _vpx[pid] = v;
             Log.Info($"VPX open    pid={pid}{(setup is null ? "" : $" {setup.VersionText}")}{(v.Table is null ? "" : $" table={v.Table}")}; " +
-                     $"{_before!.Bytes.Count} score files kept to compare ({_vpx.Count} VPX open)");
+                     $"{Plural.Of(_before!.Bytes.Count, "score file")} kept to compare ({_vpx.Count} VPX open)");
         }
 
         bool closed = false;
@@ -368,11 +368,11 @@ public sealed partial class SessionWatcher
         if (overwritten is null && o.Diff?.SuspectedReset == true) DetectRejection(game, o, before.Bytes.GetValueOrDefault(path));
         Learn(game);
         Print(game, o, problems, verdict);
-        // a table's first game here, during its competition: said plainly, so nobody waits for a score that can't come
+        // the first time a table was open here, during its competition: PinMAME wrote its score file only now, so nothing
+        // played until now could count. Said plainly, so nobody waits for a score that can't come.
         if (first && LocalState.Load().Competitions.FirstOrDefault(c => SamePath(c.NvPath, path) && c.IsActive(ServerTime(saved))) is { } firstGame)
         {
-            Log.Warn($"[{game.Id}] {firstGame.Table}: this was its first game on this VPin. It created the table's score file and does not count for " +
-                     "the competition. Your next game on it counts.");
+            Log.Warn($"[{game.Id}] {firstGame.Table} was new on this VPin, so these games did not count. From now on your games on it count.");
             _readinessChanged = true;
         }
         QueueResults(game, o, problems, verdict);

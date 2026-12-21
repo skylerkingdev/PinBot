@@ -289,7 +289,7 @@ async Task<(string? Failure, bool ReleaseAtFault)> SwapAsync(long version, Cance
         await Task.Delay(TimeSpan.FromSeconds(5), ct);
         if (await RunningReleaseAsync(ct) == version) return (null, false);
         if (await docker.ContainerStateAsync("server", ct) is { } s && (s.Restarts > 0 || s.Status is "exited" or "dead"))
-            return ($"the server stopped ({s.Status}, restarted {s.Restarts} times) before it was ready", true);
+            return ($"the server stopped ({s.Status}, restarted {Plural.Of(s.Restarts, "time")}) before it was ready", true);
     }
     return ("the server did not report the new release within 30 minutes", true);
 }

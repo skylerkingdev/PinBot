@@ -73,7 +73,6 @@ public sealed record Installations(
             var parent = Path.GetDirectoryName(vpm);
             if (parent != null) AddIfVpx(parent, vpx);
         }
-        else notes.Add("VPinMAME COM registration not found (VPinMAME not installed for this user, or 32/64-bit mismatch)");
 
         var regNv = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Freeware\Visual PinMame\globals", "nvram_directory", null) as string;
         if (!string.IsNullOrWhiteSpace(regNv))

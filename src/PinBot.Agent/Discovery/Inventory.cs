@@ -39,13 +39,16 @@ public sealed record TableInfo(
                             && (NvState == NvState.Resolved || NeverPlayed) && NvPath is not null && Supported && NeedsVpx is null;
 
     /// <summary>
-    /// Never played on this VPin, with its ROM installed: there is no score file yet. Its first game creates one, and
-    /// cannot count (there is nothing to compare it with, and no competition file to play on). From the next game on
-    /// it is like any table.
+    /// Never played on this VPin, with its ROM installed: there is no score file yet. PinMAME writes one when the
+    /// table is closed, so nothing played the first time it is open can count (there is nothing to compare it with,
+    /// and no competition file to play on). After that it is like any table.
     /// </summary>
     public bool NeverPlayed => NvState == NvState.NotCreatedYet && RomFound;
 
-    public const string FirstGameNote = "never played on this VPin: its first game creates the score file and does not count";
+    /// <summary>What to do with such a table, in the same words wherever PinBot says it.</summary>
+    public const string StartOnce = "Start it once, wait until it shows its attract mode, then quit. Every game after that counts.";
+
+    public const string NeverPlayedNote = "not played on this VPin yet: start it once, wait for its attract mode, then quit";
 
     public string Problem =>
         NeedsVpx is not null ? NeedsVpx :
@@ -53,7 +56,7 @@ public sealed record TableInfo(
         : !Supported ? $"unsupported ROM: {SupportNote}"
         : NvState == NvState.Ambiguous ? $"ambiguous NVRAM: {string.Join(" | ", NvCandidates)}"
         : NvState == NvState.NoNvramFolder ? "no NVRAM folder found for this ROM"
-        : NvState == NvState.NotCreatedYet && !RomFound ? "never played here (no .nv yet) and its ROM was not found: play once to enable"
+        : NvState == NvState.NotCreatedYet && !RomFound ? "not played here yet (no score file) and its ROM was not found: start it once"
         : "";
 }
 

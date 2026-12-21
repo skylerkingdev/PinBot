@@ -445,7 +445,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         store.Save();
         Interlocked.Exchange(ref _number, number);
         _held = null; // the server clears it with a published list
-        Log.Good($"[library] list {number} published: {list.Tables.Count} tables (curator key {UpdateSigning.ShortKey(store.PublicKey!)}; {cache.Reads} files read)");
+        Log.Good($"[library] list {number} published: {Plural.Of(list.Tables.Count, "table")} (curator key {UpdateSigning.ShortKey(store.PublicKey!)}; {Plural.Of(cache.Reads, "file")} read)");
         return false;
     }
 
@@ -493,7 +493,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 sent += n;
             }
         }
-        if (plan.Files.Count > 0) Log.Info($"[library] sent {plan.Files.Count} files to the server ({sent >> 20} MB)");
+        if (plan.Files.Count > 0) Log.Info($"[library] sent {Plural.Of(plan.Files.Count, "file")} to the server ({sent >> 20} MB)");
         return true;
     }
 
@@ -631,7 +631,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                         installer.Undo(files);
                         records.Undo.Remove(undo.Id);
                         records.Save();
-                        Log.Good($"[library] undone: the member's own version is back ({files.Count} files)");
+                        Log.Good($"[library] undone: the member's own version is back ({Plural.Of(files.Count, "file")})");
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = ex.Message; }
@@ -671,12 +671,12 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
         var counts = did.Counts;
         if (did.Added + did.Updated + did.Removed > 0)
-            Log.Good($"[library] list {signed.Number}: added {did.Added} tables, updated {did.Updated}, removed {did.Removed} (to the backups)");
+            Log.Good($"[library] list {signed.Number}: added {Plural.Of(did.Added, "table")}, updated {did.Updated}, removed {did.Removed} (to the backups)");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
         var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
             Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting, RomMissing: installer.RomMissing, RomKept: installer.RomKept);
         if (JsonSerializer.Serialize(report) != _reported)
-            Log.Info($"[library] list {signed.Number}: {counts.ToGet} tables to get, {counts.Differ} differ, {counts.Same} the same");
+            Log.Info($"[library] list {signed.Number}: {Plural.Of(counts.ToGet, "table")} to get, {counts.Differ} differ, {counts.Same} the same");
         await ReportOnceAsync(report, ct);
         return did.Later || again;
     }

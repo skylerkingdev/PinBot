@@ -631,7 +631,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
                 },
                 ("new", _) => new JsonObject
                 {
-                    ["content"] = $"📚 {cab}: the library changed. {r.Waiting} table{(r.Waiting == 1 ? "" : "s")} would be added, updated or removed on your VPin " +
+                    ["content"] = $"📚 {cab}: the library changed. {Plural.Of(r.Waiting, "table")} would be added, updated or removed on your VPin " +
                                   "(removed tables go to its backups). Install now?",
                     ["components"] = Buttons(("Install", 1, $"{GoButton}:{r.Id}"), ("Not now", 2, $"{NoButton}:{r.Id}")),
                 },
@@ -725,7 +725,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     internal static string Did(int added, int updated, int removed)
     {
         var parts = new List<string>();
-        if (added > 0) parts.Add($"added {added} table{(added == 1 ? "" : "s")}");
+        if (added > 0) parts.Add($"added {Plural.Of(added, "table")}");
         if (updated > 0) parts.Add($"updated {updated}");
         if (removed > 0) parts.Add($"removed {removed}");
         return string.Join(", ", parts);

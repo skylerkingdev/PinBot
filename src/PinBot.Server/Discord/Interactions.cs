@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Dapper;
 using Npgsql;
 using Org.BouncyCastle.Crypto.Parameters;
+using PinBot.Contracts;
 using Org.BouncyCastle.Crypto.Signers;
 
 namespace PinBot.Server.Discord;
@@ -364,7 +365,7 @@ public static class Interactions
         var credited = await MemberSync.ReresolveAsync(conn, now, options.UploadGrace, initials); // games they already played
         if (credited > 0) publisher.Wake();
         return Reply($"👥 Until {Ts(expires, "f")}, scores entered as **{initials}** count for **{Md(display)}**." +
-                     (credited > 0 ? $" {credited} earlier score{(credited == 1 ? "" : "s")} now count{(credited == 1 ? "s" : "")} too." : "") +
+                     (credited > 0 ? $" {Plural.Of(credited, "earlier score")} now count{(credited == 1 ? "s" : "")} too." : "") +
                      " Run it again to extend.", ephemeral: true);
     }
 
@@ -414,7 +415,7 @@ public static class Interactions
             ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
             ["embeds"] = new JsonArray(new JsonObject
             {
-                ["title"] = $"{games.Count} game{(games.Count == 1 ? "" : "s")}{(pages.Count > 1 ? $" · page {page + 1} of {pages.Count}" : "")}",
+                ["title"] = $"{Plural.Of(games.Count, "game")}{(pages.Count > 1 ? $" · page {page + 1} of {pages.Count}" : "")}",
                 ["description"] = pages[page].TrimEnd(),
                 ["footer"] = new JsonObject { ["text"] = "Start one with /pinbot start and type part of its name" },
             }),

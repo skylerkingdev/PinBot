@@ -1,6 +1,7 @@
 using PinBot.Agent.Discovery;
 using PinBot.Agent.Scoring;
 using PinBot.Agent.Sessions;
+using PinBot.Contracts;
 
 namespace PinBot.Agent;
 
@@ -9,7 +10,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
 {
     string? Opt(string name) => opts.TryGetValue(name, out var v) ? v[^1] : null;
 
-    public (Installations, List<TableInfo>, LocalState) Discover()
+    /// <param name="brief">The setup window: only what was found. The details are printed when PinBot starts watching.</param>
+    public (Installations, List<TableInfo>, LocalState) Discover(bool brief = false)
     {
         var state = LocalState.Load();
 
@@ -22,12 +24,21 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         }
 
         var inst = Installations.Discover(state.VpxLaunches);
-        Log.Info($"memory maps: {maps.RomCount} ROM names indexed ({MemoryMaps.ParserVersion})");
-        foreach (var n in inst.Notes) Log.Info("discovery: " + n);
+        if (!brief)
+        {
+            Log.Info($"memory maps: {maps.RomCount} ROM names indexed ({MemoryMaps.ParserVersion})");
+            foreach (var n in inst.Notes) Log.Info("discovery: " + n);
+        }
         foreach (var d in inst.VpxDirs) Log.Info($"VPX:    {d}");
         foreach (var d in inst.TableDirs) Log.Info($"tables: {d}");
-        foreach (var d in inst.GlobalNvramDirs) Log.Info($"nvram:  {d}");
+        if (!brief) foreach (var d in inst.GlobalNvramDirs) Log.Info($"nvram:  {d}");
         var tables = Inventory.Build(inst, maps, state, PinBot.Agent.Discovery.TableScriptCache.Default);
+        // VPinMAME is said only when it matters: a table that has no place for its scores because VPX is set to use an
+        // installed VPinMAME and there is none. A VPX 10.9 that uses each table's own pinmame folder never needs one.
+        var needVpm = tables.Count(t => t.Rom is not null && t.NvState == NvState.NoNvramFolder);
+        if (needVpm > 0 && inst.Setups.Any(s => s.Problem?.Contains(VpxSetups.NotRegistered) == true))
+            Log.Info($"{Plural.Of(needVpm, "table")} can't be in competitions yet: VPX is set to keep {(needVpm == 1 ? "its" : "their")} high scores with an " +
+                     "installed VPinMAME, and none is installed for this Windows user.");
         PinBot.Agent.Discovery.TableScriptCache.Default.Save();
         PinBot.Agent.Discovery.ScriptStore.Prune(tables.Select(t => t.Meta?.ScriptHash).OfType<string>().ToHashSet(), TimeSpan.FromDays(30));
         return (inst, tables, state);
@@ -44,12 +55,12 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         {
             var name = Path.GetFileNameWithoutExtension(t.TablePath);
             if (name.Length > 43) name = name[..40] + "...";
-            var status = t.Eligible ? (t.NeverPlayed ? $"eligible ({TableInfo.FirstGameNote})" : t.RomSource == RomSource.Observed ? "eligible" : "eligible (script + existing .nv)") : t.Problem;
+            var status = t.Eligible ? (t.NeverPlayed ? $"eligible ({TableInfo.NeverPlayedNote})" : t.RomSource == RomSource.Observed ? "eligible" : "eligible (script + existing .nv)") : t.Problem;
             Log.Out($"{name,-44} {t.Rom ?? "-",-12} {t.RomSource,-9} {(t.Rom is null ? "-" : t.NvState.ToString()),-13} {status}");
         }
         int eligible = tables.Count(t => t.Eligible);
         Log.Out();
-        Log.Out($"{tables.Count} tables: {eligible} eligible, {tables.Count(t => t.Rom != null && !t.Supported)} unsupported ROM, "
+        Log.Out($"{Plural.Of(tables.Count, "table")}: {eligible} eligible, {tables.Count(t => t.Rom != null && !t.Supported)} unsupported ROM, "
                 + $"{tables.Count(t => t.Rom == null)} without a determinable ROM, {tables.Count(t => t.NvState == NvState.Ambiguous)} ambiguous NVRAM");
         foreach (var t in tables.Where(t => t.NvState == NvState.Ambiguous))
             Log.Warn($"ambiguous NVRAM for {Path.GetFileName(t.TablePath)}: {string.Join(" | ", t.NvCandidates)} (play it once while 'watch' runs to confirm)");
@@ -144,7 +155,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
             var nv = e is null
-                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : File.Exists(c.NvPath) ? "waiting for an idle moment" : TableInfo.FirstGameNote)
+                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : File.Exists(c.NvPath) ? "waiting for an idle moment" : TableInfo.NeverPlayedNote)
                 : e.State switch
                 {
                     PinBot.Agent.Nvram.CompState.Ready => "competition NVRAM in place",
@@ -208,11 +219,11 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             return Pause(0);
         }
 
-        var (inst, tables, _) = Discover();
+        var (inst, tables, _) = Discover(brief: true);
         var eligible = tables.Count(t => t.Eligible);
         if (tables.Count == 0)
             Log.Warn("No Visual Pinball tables were found yet. Start a table in VPX 10.9 once: PinBot then finds VPX and your tables by itself.");
-        else Log.Good($"{tables.Count} tables found; {eligible} can be used in competitions.");
+        else Log.Good($"{Plural.Of(tables.Count, "table")} found; {eligible} can be used in competitions.");
 
         if (!Setup.StopRunning(TimeSpan.FromSeconds(30)))
         {
@@ -322,7 +333,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out($"autostart:  {(File.Exists(Setup.StartupShortcut) ? "yes, minimized when you log in to Windows" : "no")}");
         var outbox = Setup.OutboxDir;
         var waiting = Directory.Exists(outbox) ? Directory.GetFiles(outbox, "*.json").Length : 0;
-        Log.Out($"to upload:  {(waiting == 0 ? "nothing" : $"{waiting} result(s) waiting for the server")}");
+        Log.Out($"to upload:  {(waiting == 0 ? "nothing" : $"{Plural.Of(waiting, "result")} waiting for the server")}");
         Log.Out($"files:      {LocalState.Dir}  (logs in {Log.LogDir})");
         // from what PinBot remembers, nothing is searched or read here: every VPX it saw running is older than it needs
         var seen = state.VpxLaunches.Select(l => VpxSetups.ExeVersion(l.Exe)).OfType<Version>().ToList();
