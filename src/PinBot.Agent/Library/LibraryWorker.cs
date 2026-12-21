@@ -445,15 +445,28 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
     /// <summary>
     /// Why a new list must not be published by itself, or null: more than a fifth of the tables of the list before
-    /// are not in it.
+    /// are not at their place in it. The curator is asked either way; the words tell a move from a removal. A table
+    /// whose file name is in the new list at a place the list before did not have counts as moved: followers' VPins
+    /// move such a table too when the file is the same, and download nothing.
     /// </summary>
     internal static string? LostMuch(IReadOnlyCollection<string> published, IReadOnlyCollection<string> now)
     {
         if (published.Count == 0) return null;
-        var gone = published.Except(now, StringComparer.OrdinalIgnoreCase).Count();
-        return gone * 5 > published.Count
-            ? $"{gone} of {published.Count} tables would be removed from everyone: the list was not published"
-            : null;
+        static string Name(string place) => place[(place.LastIndexOfAny(['/', '\\']) + 1)..];
+        var gone = published.Except(now, StringComparer.OrdinalIgnoreCase).ToList();
+        if (gone.Count * 5 <= published.Count) return null;
+        // each new place stands for one moved table at most
+        var fresh = now.Except(published, StringComparer.OrdinalIgnoreCase).GroupBy(Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        int moved = 0;
+        foreach (var name in gone.Select(Name))
+            if (fresh.TryGetValue(name, out var left) && left > 0) { fresh[name] = left - 1; moved++; }
+        int removed = gone.Count - moved;
+        return removed == 0
+            ? $"{moved} of {published.Count} tables are in a new place in the library folder (moved, none taken out): the list was not published"
+            : moved == 0
+                ? $"{removed} of {published.Count} tables would be removed from everyone: the list was not published"
+                : $"{removed} of {published.Count} tables would be removed from everyone, and {moved} are in a new place: the list was not published";
     }
 
     /// <summary>

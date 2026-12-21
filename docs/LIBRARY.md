@@ -345,6 +345,9 @@ When PinBot can't tell:
 
 ## Open points
 
+- **A held list says what kind of change it is.** Tables whose file name is in the new list at a new place are
+  called moved ("160 of 160 tables are in a new place"), not removed. The curator is still asked: PinBot compares
+  names here, not contents. Followers' VPins move such tables too and download nothing.
 - **The ROM hold goes by the `.zip` name.** A clone ROM needs its parent's `.zip`, which has another name. A
   parent `.zip` could be replaced while a competition uses the clone. The library does not know parents.
 - **Every change in the library wakes every VPin's waiting request**, also VPins with no part in the library.

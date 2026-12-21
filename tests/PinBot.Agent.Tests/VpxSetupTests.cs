@@ -275,6 +275,72 @@ public class VpxSetupTests
         Assert.True(Inventory.Describe(t108, inst, TestData.Maps, new LocalState()).Eligible); // 10.8 unaffected
     }
 
+    /// <summary>
+    /// VPX 10.9 as it installs: settings in %APPDATA%, PinMAMEPath empty, each table in a folder of its own with its own
+    /// pinmame folder, and a PC that never had VPinMAME (nothing registered, no shared PinMAME folder anywhere).
+    /// </summary>
+    [Fact]
+    public void A_table_with_its_own_pinmame_folder_needs_no_shared_PinMAME_and_no_registered_VPinMAME()
+    {
+        var pc = new Pc();
+        var none = new PinMameRegistration(null);
+        var ini = pc.WriteIni(Path.Combine(pc.AppData, "VPinballX", "10.9"), "Enable = \r\nPinMAMEPath = ");
+        var setup = VpxSetups.Resolve(new VpxLaunch(pc.Exe), V109, none, pc.AppData); // no -PrefPath, no -Ini
+        Assert.Equal(ini, setup.IniPath);
+        Assert.True(setup.UsesPlugin);
+        Assert.Contains("not registered", setup.Problem); // still true, for a table without its own folder
+
+        // played before (its own nvram folder has the file), never played (no nvram folder yet), and one with no pinmame folder
+        var played = pc.Table(pc.Tables109, "Played");
+        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "roms"));
+        var playedNv = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "nvram")).FullName;
+        File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(playedNv, "afm_113b.nv"));
+        var fresh = pc.Table(pc.Tables109, "Fresh");
+        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fresh)!, "pinmame", "roms"));
+        var freshNv = Path.Combine(Path.GetDirectoryName(fresh)!, "pinmame", "nvram");
+        var bare = pc.Table(pc.Tables109, "Bare");
+        var inst = new Installations([], [pc.Tables109], [], [], SetupList: [setup], Registration: none);
+        Assert.Empty(inst.AllNvramDirs);
+
+        Assert.Equal(playedNv, setup.NvramFor(played));
+        Assert.Null(setup.NvramFor(bare));
+        var a = Inventory.Describe(played, inst, TestData.Maps, new LocalState());
+        Assert.Equal((Path.Combine(playedNv, "afm_113b.nv"), NvState.Resolved), (a.NvPath, a.NvState));
+        Assert.True(a.Eligible, a.Problem); // competitions included
+        var b = Inventory.Describe(fresh, inst, TestData.Maps, new LocalState());
+        Assert.Equal((Path.Combine(freshNv, "afm_113b.nv"), NvState.NotCreatedYet), (b.NvPath, b.NvState)); // play once, as on any VPin
+        var c = Inventory.Describe(bare, inst, TestData.Maps, new LocalState());
+        Assert.Equal(NvState.NoNvramFolder, c.NvState);
+        Assert.False(c.Eligible);
+
+        // a game of such a table is read from its own folder, and only from there
+        var tables = new[] { a, b, c };
+        Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, played, inst, tables, [], [playedNv]));
+        Assert.Equal([freshNv], SessionWatcher.SessionDirs(setup, fresh, inst, tables, [], [playedNv]));
+        // and its ROM and colour files, for the library, are its own too
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "roms"), PinBot.Agent.Library.PinMameFolders.For(played, inst)?.RomsDir);
+        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, inst));
+
+        // the same tables in a folder VPX's settings do not name (no TableFolders): still their own folder alone
+        var loose = new Installations([], [pc.Tables109], [], [], SetupList: [setup with { TableDirs = [] }], Registration: none);
+        Assert.Equal([playedNv], Inventory.NvramDirsFor(played, loose));
+        Assert.True(Inventory.Describe(played, loose, TestData.Maps, new LocalState()).Eligible);
+        Assert.Empty(Inventory.NvramDirsFor(bare, loose));
+        // but not while a VPX that uses the registered VPinMAME is here too: that one would write elsewhere
+        var mixed = new Installations([], [pc.Tables109], [pc.RegisteredNvram], [], Registration: pc.Reg,
+            SetupList: [setup with { TableDirs = [] }, pc.Resolve(new VpxLaunch(pc.Exe), V108)]);
+        Assert.Equal([playedNv, pc.RegisteredNvram], Inventory.NvramDirsFor(played, mixed));
+
+        // a relative PinMAMEPath is the same kind of problem: only tables without their own folder are affected
+        pc.WriteIni(Path.Combine(pc.AppData, "VPinballX", "10.9"), "PinMAMEPath = relative\\pm");
+        var relative = VpxSetups.Resolve(new VpxLaunch(pc.Exe), V109, none, pc.AppData);
+        Assert.False(relative.Certain);
+        Assert.Equal(playedNv, relative.NvramFor(played));
+        Assert.Null(relative.NvramFor(bare));
+        // a settings file that can't tell whether the plugin is on at all says nothing about any table
+        Assert.Null((setup with { UsesPlugin = false }).NvramFor(played));
+    }
+
     [Fact]
     public void A_session_watches_its_own_setups_folder_and_falls_back_to_all_when_unknown()
     {

@@ -154,7 +154,9 @@ public static class Inventory
     /// <summary>
     /// Folders PinMAME may write &lt;rom&gt;.nv to for this table. A table in a VPX setup's own table folders (VPX 10.9's
     /// [Frontend] TableFolders) uses exactly that setup's folder, and none at all while any setup listing it can't tell
-    /// its folder for certain. Any other table: a per-table pinmame\nvram folder, then the global ones.
+    /// its folder for certain. With the PinMAME plugin a table's own pinmame folder is always certain
+    /// (<see cref="VpxSetup.NvramFor"/>): no shared PinMAME folder and no registered VPinMAME is needed for it. Any
+    /// other table: a per-table pinmame\nvram folder, then the global ones.
     /// </summary>
     public static IReadOnlyList<string> NvramDirsFor(string vpxPath, Installations inst)
     {
@@ -164,6 +166,9 @@ public static class Inventory
             var own = owners.Select(s => s.NvramFor(vpxPath)).ToList();
             return own.Any(d => d is null) ? [] : own.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
+        // no VPX here runs the registered VPinMAME, and the table has its own pinmame folder: every VPX that can start
+        // it runs PinMAME from that folder alone
+        if (inst.Setups.Count > 0 && inst.Setups.All(s => s.UsesPlugin) && VpxSetups.TableLocalNvram(vpxPath) is { } only) return [only];
         var dirs = new List<string>();
         var tableDir = Path.GetDirectoryName(vpxPath);
         if (tableDir != null)

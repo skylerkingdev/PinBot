@@ -252,6 +252,17 @@ public class LibraryListTests
         Assert.Contains("3 of 10 tables would be removed", LibraryWorker.LostMuch(ten, ten.Skip(3).ToList()));
         Assert.Contains("10 of 10", LibraryWorker.LostMuch(ten, []));                   // an unplugged drive, an emptied folder
         Assert.Contains("1 of 4", LibraryWorker.LostMuch(ten.Take(4).ToList(), ten.Take(3).ToList()));
+
+        // every table moved into a folder of its own: still asked, but not called a removal
+        var foldered = ten.Select(t => $"{Path.GetFileNameWithoutExtension(t)}/{t}").ToList();
+        var all = LibraryWorker.LostMuch(ten, foldered)!;
+        Assert.Contains("10 of 10 tables are in a new place", all);
+        Assert.DoesNotContain("removed", all);
+        // some moved, some gone: both are said
+        Assert.Contains("2 of 10 tables would be removed from everyone, and 3 are in a new place",
+            LibraryWorker.LostMuch(ten, foldered.Take(3).Concat(ten.Skip(5)).ToList()));
+        // a second copy of a table that stays is no move of one that went
+        Assert.Contains("3 of 11 tables would be removed from everyone:", LibraryWorker.LostMuch(ten.Append("a/Table 4.vpx").ToList(), ten.Skip(3).Append("a/Table 4.vpx").Append("b/Table 4.vpx").ToList()));
     }
 
     /// <summary>What a follower would get, what differs, and what it already has (adopted without a download).</summary>

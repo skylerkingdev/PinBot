@@ -673,7 +673,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
                 {
                     ["content"] = $"⚠️ **The library was not updated.** {Interactions.Md(hold)}\n" +
                                   "If a drive is unplugged or a folder was moved by mistake, put it back and nothing else is needed. " +
-                                  "If you really took these tables out, publish the new list: they are then removed from every follower's VPin (into its backups).",
+                                  "If you meant the change, publish the new list. Tables you took out are then removed from every follower's VPin (into its backups). " +
+                                  "Tables you only moved are moved there too, with no new download.",
                     ["components"] = new JsonArray(new JsonObject
                     {
                         ["type"] = 1,

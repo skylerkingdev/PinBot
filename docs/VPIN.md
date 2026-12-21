@@ -32,7 +32,7 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
 
 ### VPX 10.9
 
-PinBot works with VPX 10.8 and VPX 10.9 side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM.
+PinBot works with VPX 10.8 and VPX 10.9 side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM. A table in a folder of its own with its own `pinmame` folder (the layout VPX 10.9 recommends) needs nothing else: no shared PinMAME folder, no setting, and no installed VPinMAME.
 
 For VPX 10.9, PinBot adds a small plugin of its own to `<VPX 10.9 folder>\plugins\pinbot`. It does this when it is set up and again after each update. VPX runs only the plugins turned on in its settings file, so PinBot also adds `[Plugin.PinBot] Enable = 1` to the settings file of each VPX 10.9. It does that only when the entry is missing or blank, and only while VPX is closed. If you set it yourself, for example to `0` to turn the plugin off, PinBot leaves it as you set it. The plugin tells PinBot which table is played from VPX's built-in wheel and when each game ends. That lets PinBot do three things while the wheel stays open:
 

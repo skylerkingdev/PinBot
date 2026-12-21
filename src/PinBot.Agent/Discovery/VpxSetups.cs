@@ -92,11 +92,18 @@ public sealed record VpxSetup(
     /// <summary>Whether <paramref name="vpxPath"/> lies in one of this setup's own table folders.</summary>
     public bool Claims(string vpxPath) => TableDirs.Any(d => VpxSetups.IsUnder(vpxPath, d));
 
-    /// <summary>The NVRAM folder this setup uses for that table, or null when it is not certain.</summary>
+    /// <summary>
+    /// The NVRAM folder this setup uses for that table, or null when it is not certain. With the PinMAME plugin, a table
+    /// that has its own <c>pinmame</c> folder (with <c>roms</c>) runs from that folder alone: the plugin looks there
+    /// first and then asks for nothing else (PinMAMEPlugin.cpp, the controller's CreateObject), so its folder is certain
+    /// whatever the setup would fall back to. A <see cref="Problem"/> of a setup with the plugin is only ever about that
+    /// fallback (PinMAMEPath empty and no VPinMAME registered, or a relative PinMAMEPath): it holds for tables without
+    /// a pinmame folder of their own, and for no others.
+    /// </summary>
     public string? NvramFor(string? vpxPath)
     {
-        if (!Certain) return null;
-        return UsesPlugin && vpxPath != null && VpxSetups.TableLocalNvram(vpxPath) is { } local ? local : NvramDir;
+        if (UsesPlugin && vpxPath != null && VpxSetups.TableLocalNvram(vpxPath) is { } local) return local;
+        return Certain ? NvramDir : null;
     }
 }
 

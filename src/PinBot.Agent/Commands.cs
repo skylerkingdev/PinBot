@@ -79,7 +79,9 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var others = g.Skip(1).Select(x => Path.GetFileName(x.Launch.Exe)).ToList();
             Log.Out($"  VPX {s.VersionText,-8} {s.Launch}{(others.Count > 0 ? $"  (also {string.Join(", ", others)})" : "")}");
             if (s.IniPath != null) Log.Out($"           settings {s.IniPath}{(File.Exists(s.IniPath) ? "" : " (not created yet: VPX defaults)")}");
-            if (s.Problem != null) Log.Warn($"           NVRAM    unknown: {s.Problem} (competitions refused for its tables)");
+            if (s.Problem != null && s.UsesPlugin)
+                Log.Out($"           NVRAM    each table's own pinmame folder. For a table without one: unknown ({s.Problem}), so no competitions for that table");
+            else if (s.Problem != null) Log.Warn($"           NVRAM    unknown: {s.Problem} (competitions refused for its tables)");
             else Log.Out($"           NVRAM    {s.NvramDir}{(Directory.Exists(s.NvramDir) ? "" : " (missing)")}   [{s.NvramSource}]");
             if (s.TableDirs.Count > 0) Log.Out($"           tables   {string.Join("; ", s.TableDirs)}");
         }
