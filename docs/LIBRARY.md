@@ -44,7 +44,7 @@ a small group of friends who play one curated collection.
 | Member | `/pinbot library unfollow` | Stops following. The tables stay and become the member's own |
 | Member | `/pinbot library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library" |
 
-- **Automatic** (the default): changes install by themselves when no table is running, followed by a short DM
+- **Automatic** (the default): changes install by themselves while Visual Pinball is closed, followed by a short DM
   ("Added 2 tables, updated 1").
 - **Manual:** a DM for each batch of changes, with **Install** and **Not now**, through the same offers as a
   member's own tables.
@@ -127,7 +127,7 @@ folder in a table's folder: on VPX 10.9 that would move the table's NVRAM.
 
 ## Installing (follower's VPin)
 
-- Library work runs in a task of its own with its own connection, **only while no table is running**; it stops when
+- Library work runs in a task of its own with its own connection, **only while Visual Pinball is closed**; it stops when
   a table starts and continues afterwards where it stopped. PinBot still uses no disk or network during a game.
 - **A file the VPin already has is adopted**: same place and same hash means nothing is downloaded. Most of a
   friend's first sync is this.
@@ -245,7 +245,7 @@ Built as designed, except:
 Built as designed, except:
 
 - **Offers have a table of their own**, `library_install`, and do not go through `setup_install`. Reason: a VPin's
-  session loop reads `setup_install` and refuses kinds it does not know, and the server recreates that table's
+  watch loop reads `setup_install` and refuses kinds it does not know, and the server recreates that table's
   list of kinds at every start, so a new kind there could reach VPins and servers from before the library. The
   library's offers are only ever seen by the library's own task.
 - **One question for several tables.** When the VPin finds several tables the member changed (usual on a first
@@ -257,9 +257,9 @@ Built as designed, except:
   replaces the question. There is no Undo for it; removed and replaced files are in the backups.
 - **The ROM guard** covers more than `nvram.Owner`: a ROM `.zip` is not replaced while any competition this VPin
   knows uses that ROM (scheduled or running), or while its high-score file is still prepared or being put back.
-  The session loop tells the library's task which ROMs those are; until it has, no ROM is replaced. The held ROM
+  The watch loop tells the library's task which ROMs those are; until it has, no ROM is replaced. The held ROM
   is looked at again every 10 minutes.
-- **What PinBot remembered** about a replaced, removed or moved `.vpx` is changed by the session loop, when no
+- **What PinBot remembered** about a replaced, removed or moved `.vpx` is changed by the watch loop, when no
   table runs, not by the library's task. When the new table's script still names the ROM PinBot saw the old one
   use (after `VPMAlias.txt`), what was known is kept, so the table stays in its competitions. It is forgotten
   only when the script names another ROM or can't be read, or when the table was removed; then the table must be
@@ -335,8 +335,8 @@ When PinBot can't tell:
   Discord has no certain owner: nobody is asked, and the folder is chosen on the VPin.
 - The VPin takes the answer only when it is one of the folders it named itself. A server can't point the library
   at any other folder.
-- The answer changes the note on the VPin's waiting request, so the VPin starts within seconds, the next time no
-  table is running.
+- The answer changes the note on the VPin's waiting request, so the VPin starts within seconds, the next time Visual
+  Pinball is closed.
 - `pinbot scan --library "<folder>"` on the VPin still works, for any folder. A running PinBot looks at
   `library.json` every 30 seconds and acts on a new choice without a restart. Before, it only saw the choice after
   a restart: the curator's VPin slept for an hour and a follower's did not wake at all.

@@ -20,7 +20,7 @@ if (args is ["check", var checkRom, var checkNv]) // no emulator: the build can 
     Console.WriteLine($"{checkRom}: {x.Status}, {x.Entries.Count(e => e.IsHighScore)} high scores, top {x.Entries.FirstOrDefault(e => e.IsHighScore)}");
     Console.WriteLine($"competition file: {(img.Ok ? string.Join(", ", img.Ladder.Select(l => l.ToString("N0"))) : img.Problem)}; naive: {m.BuildNaiveImage(bytes) is not null}");
     if (img.Ok) Console.WriteLine($"bytes changed: {Enumerable.Range(0, bytes.Length).Count(i => bytes[i] != img.Bytes![i])} (naive {Enumerable.Range(0, bytes.Length).Count(i => bytes[i] != m.BuildNaiveImage(bytes)![i])})");
-    Console.WriteLine($"state: {LocalState.Load().TableDirs.Count} table dirs; PinMAME roms: {PinMame.PinMame.FindVpmPath(PinMame.PinMameFileType.Roms)}");
+    Console.WriteLine($"state: {LocalState.Load().VpxLaunches.Count} VPX setups seen; PinMAME roms: {PinMame.PinMame.FindVpmPath(PinMame.PinMameFileType.Roms)}");
     return img.Ok && x.Ok ? 0 : 1;
 }
 
@@ -50,7 +50,7 @@ if (SessionWatcher.VpxRunning()) { Console.WriteLine("Close Visual Pinball first
 
 var maps = MemoryMaps.Default();
 var state = LocalState.Load();
-var inst = Installations.Discover(state.TableDirs, state.VpxDirs);
+var inst = Installations.Discover(state.VpxLaunches);
 var all = Inventory.Build(inst, maps, state);
 foreach (var wanted in only.Where(r => !all.Any(t => t.Eligible && string.Equals(t.Rom, r, StringComparison.OrdinalIgnoreCase))).Order())
 {

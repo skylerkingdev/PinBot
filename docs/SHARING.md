@@ -42,7 +42,7 @@ share tables but be asked about every camera tweak.
    - a **fix**: the same table and version, and **exactly the script** the fix was made from. If you have ever edited
      that table's script, or downloaded it from somewhere else, PinBot says "has a different script for this table"
      and installs nothing.
-3. Press **Install**. Your VPin installs it the next time no table is running, usually within seconds.
+3. Press **Install**. Your VPin installs it the next time Visual Pinball is closed, usually within seconds.
 4. You get a direct message when it's done, with an **Undo** button that puts back what you had.
 
 How each is installed:

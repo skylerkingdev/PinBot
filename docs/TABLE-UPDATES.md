@@ -292,7 +292,7 @@ Status: built, and tested between two real VPins (2026-11-05: a friend installed
 2. **"Install on <VPin>"** queues the install (`setup_install`) and wakes that VPin's waiting connection: the same
    long poll that brings competitions, so nothing new is opened on the member's network. The answer tells the
    member's VPin how many installs wait (`Setups`); it fetches them from `agent/setups`.
-3. **The VPin installs it when no table is running**, and checks everything again itself (the server is never trusted
+3. **The VPin installs it while Visual Pinball is closed**, and checks everything again itself (the server is never trusted
    to write anything but view settings): the table is still there, its view mode matches, and every line is
    `View<mode>… = number`, or the whole install is refused. It copies the table's `.ini` to PinBot's own
    `setup-backups` folder, removes that mode's `View…` lines under `[TableOverride]` (a shared POV holds only what
@@ -333,7 +333,7 @@ script silently or to everyone: each member sees the whole change and installs i
    always sees all of what they install.
 4. **"Use this fix"** checks the clicker's VPins privately: same game and version, and the **exact script** the fix
    was made from (its hash). Otherwise: "has a different script for this table", or "already has this fix".
-5. **The VPin installs it when no table is running**, and checks everything again itself (a compromised server can't
+5. **The VPin installs it while Visual Pinball is closed**, and checks everything again itself (a compromised server can't
    skip it):
    - its current script is exactly the base; the patched result is exactly the shared script (hash), or nothing is
      written;

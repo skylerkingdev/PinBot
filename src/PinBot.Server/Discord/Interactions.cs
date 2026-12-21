@@ -491,7 +491,7 @@ public static class Interactions
             var who = Md(label.Contains(name) ? label : $"{label} {name}");
             // "🟢 [SKY] VPin · ✅ up to date", "⚫ [JBJ] DESKTOP-ABC1234 · offline 30 minutes ago · ⏳ updating itself"
             var where = online ? (playing != null ? "🎮" : "🟢") : "⚫";
-            var activity = online ? (playing != null ? " · in a game" : "")
+            var activity = online ? (playing != null ? " · VPX open" : "")
                 : seen is { } ls ? $" · offline {Ts(DateTime.SpecifyKind(ls, DateTimeKind.Utc), "R")}" : " · offline";
             var release = AgentDownload.ReleaseOf(version);
             var state = version is null ? "version not reported yet"

@@ -84,7 +84,7 @@ done, members connect their VPins with `/pinbot pair`.
   set up during those 48 hours starts with the newest release straight away). It checks the release's signature,
   switches the server over, and if the new server does not start it goes back to the previous one and skips that
   release. Your info channel says when PinBot was updated and what changed. VPins update themselves from your server
-  afterwards, when no table is running. Its log: Container Manager → **Container** → `pinbot-updater-1` → **Log**.
+  afterwards, while Visual Pinball is closed. Its log: Container Manager → **Container** → `pinbot-updater-1` → **Log**.
   The database is kept in `deploy/data/postgres`; an update never changes it.
 - **The other containers stay current too.** Once a week the updater fetches the newest image of the database,
   Tailscale and the backup container, and replaces a container whose image has a newer build. It stays on the

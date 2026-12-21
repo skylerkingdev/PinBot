@@ -22,7 +22,7 @@ public sealed record Installations(
     /// <summary>Every VPX found here is older than PinBot works with: no table can take part until a newer one is found.</summary>
     public bool OnlyOldVpx => Setups.Count > 0 && Setups.All(s => s.TooOld);
 
-    /// <summary>Every NVRAM folder any table here may use: what a session falls back to watching when its own is unknown.</summary>
+    /// <summary>Every NVRAM folder any table here may use, as far as the VPX setups and the registered VPinMAME say.</summary>
     public IReadOnlyList<string> AllNvramDirs =>
         GlobalNvramDirs.Concat(Setups.Select(s => s.NvramDir).OfType<string>().Where(Directory.Exists))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -51,21 +51,19 @@ public sealed record Installations(
     }
 
     /// <summary>
-    /// Cheap, non-recursive probing of conventional locations, the VPinMAME registry settings and
-    /// VPX's own last-used table folder. Explicit overrides are used in addition, never instead.
+    /// Cheap, non-recursive probing of conventional locations, the VPinMAME registry settings, VPX's own settings
+    /// (its table folders, its last-used table folder) and every VPX seen running here. Nothing is set by hand.
     /// </summary>
-    public static Installations Discover(IEnumerable<string>? tableOverrides = null, IEnumerable<string>? vpxOverrides = null,
-        IEnumerable<VpxLaunch>? launches = null)
+    public static Installations Discover(IEnumerable<VpxLaunch>? launches = null)
     {
         var notes = new List<string>();
         var vpx = new List<string>();
         var tables = new List<string>();
         var nvram = new List<string>();
 
-        foreach (var d in vpxOverrides ?? []) AddIfVpx(d, vpx, notes, explicitly: true);
         foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady))
             foreach (var rel in ConventionalVpxDirs)
-                AddIfVpx(Path.Combine(drive.RootDirectory.FullName, rel), vpx, notes, explicitly: false);
+                AddIfVpx(Path.Combine(drive.RootDirectory.FullName, rel), vpx);
 
         // VPinMAME location from its COM registration; NVRAM dir from its global settings.
         var vpm = VPinMameDir();
@@ -73,7 +71,7 @@ public sealed record Installations(
         {
             notes.Add($"VPinMAME registered at {vpm}");
             var parent = Path.GetDirectoryName(vpm);
-            if (parent != null) AddIfVpx(parent, vpx, notes, explicitly: false);
+            if (parent != null) AddIfVpx(parent, vpx);
         }
         else notes.Add("VPinMAME COM registration not found (VPinMAME not installed for this user, or 32/64-bit mismatch)");
 
@@ -93,7 +91,7 @@ public sealed record Installations(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
         // a VPX seen running or in a shortcut is a VPX folder like any other, wherever it is (a portable one on any drive)
         foreach (var s in setups.Where(s => s.Version is not null && !s.TooOld))
-            if (Path.GetDirectoryName(s.Launch.Exe) is { } dir) AddIfVpx(dir, vpx, notes, explicitly: false);
+            if (Path.GetDirectoryName(s.Launch.Exe) is { } dir) AddIfVpx(dir, vpx);
         foreach (var v in Dedupe(vpx))
         {
             AddDir(Path.Combine(v, "VPinMAME", "nvram"), nvram);
@@ -110,11 +108,6 @@ public sealed record Installations(
         var lastDir = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Visual Pinball\VP10\RecentDir", "LoadDir", null) as string
                       ?? IniValue(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VPinballX", "VPinballX.ini"), "LoadDir");
         if (!string.IsNullOrWhiteSpace(lastDir)) AddDir(lastDir.Trim(), tables);
-        foreach (var t in tableOverrides ?? [])
-        {
-            if (!Directory.Exists(t)) notes.Add($"table folder override does not exist: {t}");
-            AddDir(t, tables);
-        }
 
         var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var aliasFiles = (vpm is null ? Array.Empty<string>() : [Path.Combine(vpm, "VPMAlias.txt")])
@@ -127,10 +120,10 @@ public sealed record Installations(
             notes.Add($"ROM aliases: {parsed.Count} from {f}");
         }
 
-        if (vpx.Count == 0) notes.Add("no VPX installation found in conventional locations; use --vpx <dir> once");
-        if (tables.Count == 0) notes.Add("no table folder found; use --tables <dir> once");
+        if (vpx.Count == 0) notes.Add("no VPX found yet: start a table in VPX 10.9 once, and PinBot finds it");
+        if (tables.Count == 0) notes.Add("no table folder found yet: start a table in VPX 10.9 once, or name your table folders in VPX's own settings");
         var distinctNvram = Dedupe(nvram);
-        if (distinctNvram.Count > 1) notes.Add($"{distinctNvram.Count} global NVRAM folders exist; the active one per ROM is confirmed by observing a session");
+        if (distinctNvram.Count > 1) notes.Add($"{distinctNvram.Count} global NVRAM folders exist; the active one per ROM is confirmed by a game");
         var mode = Pov.FindMode(setups.Where(s => !s.TooOld).Select(s => s.IniPath).OfType<string>(), vpx);
         notes.Add($"VPX view mode: {mode ?? "unknown (no VPinballX.ini found)"}");
         return new(Dedupe(vpx), Dedupe(tables), Dedupe(nvram), notes, aliases, mode, setups, registration);
@@ -143,12 +136,9 @@ public sealed record Installations(
         @"Program Files\Visual Pinball", @"Program Files (x86)\Visual Pinball",
     ];
 
-    static void AddIfVpx(string dir, List<string> vpx, List<string> notes, bool explicitly)
+    static void AddIfVpx(string dir, List<string> vpx)
     {
-        if (!Directory.Exists(dir)) { if (explicitly) notes.Add($"VPX override does not exist: {dir}"); return; }
-        bool hasExe = Directory.EnumerateFiles(dir, "VPinball*.exe").Any();
-        if (hasExe) AddDir(dir, vpx);
-        else if (explicitly) notes.Add($"VPX override has no VPinball*.exe: {dir}");
+        if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "VPinball*.exe").Any()) AddDir(dir, vpx);
     }
 
     static string? VPinMameDir()

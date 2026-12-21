@@ -139,7 +139,7 @@ public sealed class LibraryStore
 /// library folder match (<see cref="LibraryInstaller"/>).
 ///
 /// It runs in a task of its own with its own connection, does nothing at all until the server names this VPin the
-/// curator's or a follower, works only while no table runs, and keeps every failure to itself: the session loop only
+/// curator's or a follower, works only while no table runs, and keeps every failure to itself: the watch loop only
 /// ever hands it values (<see cref="Notify"/>, <see cref="SetIdle"/>, <see cref="FolderChanged"/>), none of which can
 /// block or throw.
 /// </summary>
@@ -157,11 +157,11 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
     /// <summary>
     /// Whether a ROM's <c>.zip</c> must not be replaced now. By default: while a competition on this VPin uses that ROM,
-    /// as the session loop last said (<see cref="SetHeldRoms"/>), and every ROM until it has said so once.
+    /// as the watch loop last said (<see cref="SetHeldRoms"/>), and every ROM until it has said so once.
     /// </summary>
     public Func<string, bool>? RomHeld { get; set; }
     /// <summary>
-    /// A table file was replaced or removed (no new place), or moved. By default the change is kept for the session
+    /// A table file was replaced or removed (no new place), or moved. By default the change is kept for the watch
     /// loop (<see cref="TakeTableChanges"/>), which alone changes what PinBot remembers about a table.
     /// </summary>
     public Action<string, string?>? TableChanged { get; set; }
@@ -169,12 +169,12 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     volatile IReadOnlySet<string>? _heldRoms;
     readonly System.Collections.Concurrent.ConcurrentQueue<(string From, string? To)> _tableChanges = new();
 
-    /// <summary>From the session loop: the ROMs a competition on this VPin uses now (its high-score file is prepared, or about to be).</summary>
+    /// <summary>From the watch loop: the ROMs a competition on this VPin uses now (its high-score file is prepared, or about to be).</summary>
     public void SetHeldRoms(IEnumerable<string> roms) => _heldRoms = roms.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     public bool HasTableChanges => !_tableChanges.IsEmpty;
 
-    /// <summary>For the session loop: the table files the library replaced, removed or moved since it last asked.</summary>
+    /// <summary>For the watch loop: the table files the library replaced, removed or moved since it last asked.</summary>
     public List<(string From, string? To)> TakeTableChanges()
     {
         var taken = new List<(string, string?)>();
@@ -186,7 +186,6 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     volatile string? _note;
     long _number;
     volatile bool _idle;
-    int _vpxWhenIdle;
     volatile bool _due;
     long _settleUntilTicks;
     /// <summary>While a follower's pass runs, and this long after one that changed table files, a changed table file is its own doing.</summary>
@@ -211,10 +210,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         Wake();
     }
 
-    /// <summary>Whether no table is running, and how many VPX processes there are then (each sitting on its wheel).</summary>
-    public void SetIdle(bool idle, int vpxProcesses)
+    /// <summary>Whether no VPX is open.</summary>
+    public void SetIdle(bool idle)
     {
-        Volatile.Write(ref _vpxWhenIdle, vpxProcesses);
         if (idle == _idle) return;
         _idle = idle;
         if (idle && _due) Wake();
@@ -241,7 +239,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     bool _vpxStarted;
 
     /// <summary>
-    /// Asked between files and every megabyte: no table may have started. The session loop says so within seconds; a new
+    /// Asked between files and every megabyte: no VPX may have opened. The watch loop says so within seconds; a new
     /// VPX process is also looked for here, every two seconds while library work is under way.
     /// </summary>
     bool KeepGoing(CancellationToken ct)
@@ -250,7 +248,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         if (DateTime.UtcNow - _checkedVpx > TimeSpan.FromSeconds(2))
         {
             _checkedVpx = DateTime.UtcNow;
-            _vpxStarted = Native.VpxProcessIds().Count > Volatile.Read(ref _vpxWhenIdle);
+            _vpxStarted = Native.VpxProcessIds().Count > 0;
         }
         return !_vpxStarted;
     }

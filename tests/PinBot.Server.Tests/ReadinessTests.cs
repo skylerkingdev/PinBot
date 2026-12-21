@@ -91,7 +91,7 @@ public class ReadinessTests
         Assert.Contains("**VPins**", (await AskAsync(s, Command("status")))["content"]!.GetValue<string>());
     }
 
-    /// <summary>A cabinet tells the server when a table starts and when none runs any more: shown as in a game.</summary>
+    /// <summary>A cabinet tells the server when a VPX opens and when none is open any more: shown as VPX open.</summary>
     [Fact]
     public async Task Status_shows_a_cabinet_in_a_game()
     {
@@ -102,7 +102,7 @@ public class ReadinessTests
         async Task<string> Line() => await Interactions.CabinetLinesAsync(conn, s.Clock.UtcNow, s.Service<DiscordOptions>(), "none.json");
 
         (await cab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/activity", new AgentActivity(true))).EnsureSuccessStatusCode();
-        Assert.StartsWith("🎮 VPin · in a game ·", await Line());
+        Assert.StartsWith("🎮 VPin · VPX open ·", await Line());
         (await cab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/activity", new AgentActivity(false))).EnsureSuccessStatusCode();
         Assert.StartsWith("🟢 VPin · ", await Line());
 

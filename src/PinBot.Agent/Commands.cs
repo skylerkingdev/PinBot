@@ -11,13 +11,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
 
     public (Installations, List<TableInfo>, LocalState) Discover()
     {
-        var tableDirs = (opts.GetValueOrDefault("tables") ?? []).Select(Path.GetFullPath).ToList();
-        var vpxDirs = (opts.GetValueOrDefault("vpx") ?? []).Select(Path.GetFullPath).ToList();
-        var state = tableDirs.Count + vpxDirs.Count == 0 ? LocalState.Load() : LocalState.Update(s =>
-        {
-            foreach (var d in tableDirs.Where(d => !s.TableDirs.Contains(d, StringComparer.OrdinalIgnoreCase))) s.TableDirs.Add(d);
-            foreach (var d in vpxDirs.Where(d => !s.VpxDirs.Contains(d, StringComparer.OrdinalIgnoreCase))) s.VpxDirs.Add(d);
-        });
+        var state = LocalState.Load();
 
         // the folder a community's library uses (docs/LIBRARY.md): asked for only when this VPin has several table folders
         if (Opt("library") is { } libraryDir)
@@ -27,7 +21,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             Log.Info($"library folder: {chosen}{(Directory.Exists(chosen) ? "" : " (does not exist)")}");
         }
 
-        var inst = Installations.Discover(state.TableDirs, state.VpxDirs, state.VpxLaunches);
+        var inst = Installations.Discover(state.VpxLaunches);
         Log.Info($"memory maps: {maps.RomCount} ROM names indexed ({MemoryMaps.ParserVersion})");
         foreach (var n in inst.Notes) Log.Info("discovery: " + n);
         foreach (var d in inst.VpxDirs) Log.Info($"VPX:    {d}");
@@ -216,9 +210,6 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
 
         var (inst, tables, _) = Discover();
         var eligible = tables.Count(t => t.Eligible);
-        // VPX 10.9: PinBot's plugin tells it each game played from the VPX wheel; it is turned on in VPX's settings file
-        // when that entry is unset (a VPX open now: the watcher does it once closed).
-        VpxPlugin.EnsureAll(inst.Setups);
         if (tables.Count == 0)
             Log.Warn("No Visual Pinball tables were found yet. Start a table in VPX 10.9 once: PinBot then finds VPX and your tables by itself.");
         else Log.Good($"{tables.Count} tables found; {eligible} can be used in competitions.");
@@ -354,8 +345,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
     public int UninstallAsked(TextReader input, Func<int>? uninstall = null)
     {
         Log.Out("Remove PinBot from this PC?");
-        Log.Out("Your own high scores are put back, this VPin is unpaired, PinBot no longer starts with Windows,");
-        Log.Out("and its plugin is removed from VPX.");
+        Log.Out("Your own high scores are put back, this VPin is unpaired, and PinBot no longer starts with Windows.");
         Log.Out();
         Console.Write("Type y and press Enter to remove it. Anything else leaves everything as it is: ");
         int code = 0;
@@ -377,7 +367,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
     {
         if (SessionWatcher.VpxRunning())
         {
-            Log.Error("A table is running. Close Visual Pinball first, so PinBot can put your original high scores back.");
+            Log.Error("Visual Pinball is open. Close it first, so PinBot can put your original high scores back.");
             return 1;
         }
         if (!Setup.StopRunning(TimeSpan.FromSeconds(30)))
@@ -411,14 +401,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; });
         Setup.RemoveShortcuts();
         var (inst, _, _) = Discover();
-        foreach (var folder in VpxPlugin.Targets(inst.Setups).Where(VpxPlugin.IsOurs))
-        {
-            if (VpxPlugin.Remove(folder) is { } why) Log.Warn($"PinBot's VPX plugin could not be removed from {folder} ({why}): delete that folder yourself");
-            else Log.Info($"PinBot's VPX plugin removed from {folder}");
-        }
-        foreach (var ini in VpxPlugin.SettingsFiles(inst.Setups))
-            if (VpxPlugin.RemoveSetting(ini) is { } why)
-                Log.Warn($"[{VpxPlugin.Section}] could not be removed from {ini} ({why}): it is harmless without the plugin, or delete that section yourself with VPX closed");
+        // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release
+        PluginLeftovers.Remove(inst.Setups, () => !SessionWatcher.VpxRunning());
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");
         else if (told == false) Log.Out("The server could not be told. It leaves this VPin out by itself after 30 days without contact.");
@@ -454,7 +438,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         return text;
     }
 
-    // Everything needed to understand a problem on this PC, in one file on the desktop: recent logs, sessions, journal
+    // Everything needed to understand a problem on this PC, in one file on the desktop: recent logs, journal
     // entries, diagnostics, the library's notes and the state file, without the server credential, the curator key,
     // this Windows user's folder name or the PC's name. High scores are the only game data in it.
     public int Report()
@@ -485,7 +469,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             string Rel(string path) => Path.GetRelativePath(LocalState.Dir, path);
             if (Directory.Exists(Log.LogDir))
                 foreach (var log in Directory.GetFiles(Log.LogDir, "pinbot-*.log").OrderDescending().Take(3)) Add(log, Rel(log));
-            foreach (var name in new[] { "sessions.jsonl", "crashes.txt", "tables-cache.json", "library-cache.json" })
+            foreach (var name in new[] { "crashes.txt", "tables-cache.json", "library-cache.json" })
                 if (File.Exists(Path.Combine(LocalState.Dir, name))) Add(Path.Combine(LocalState.Dir, name), name);
             foreach (var dir in new[] { "nvram", "diagnostics", "outbox" }.Select(d => Path.Combine(LocalState.Dir, d)).Where(Directory.Exists))
                 foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) Add(file, Rel(file));

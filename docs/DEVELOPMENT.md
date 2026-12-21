@@ -25,12 +25,21 @@ accept.
 ## Layout
 
 - `src/PinBot.Agent`: the VPin agent. `Scoring/` decodes memory maps and diffs NVRAM, `Discovery/` finds VPX,
-  tables, ROMs and NVRAM, `Sessions/` watches VPX, `Nvram/` prepares and restores competition files.
+  tables, ROMs and NVRAM, `Sessions/` reads each game when PinMAME saves its score file, `Nvram/` prepares and restores competition files.
 - `src/PinBot.Server`: the server and Discord bot. `src/PinBot.Updater`: keeps a server on the latest release.
 - `src/PinBot.Contracts`: what the agent, server and updater exchange, and release signing.
 - `tools/`: the signing tool, the variant list generator, and an emulator self-test.
 - `tests/`: `Fixtures/nvram` holds 20 real `.nv` files from the reference corpus.
 
+## Code with an end date
+
+- **Cleanup after the VPX plugin** (added 2026-12-21). `src/PinBot.Agent/Discovery/PluginLeftovers.cs` removes what
+  PinBot's former VPX plugin left on a VPin: the plugin folder, the `[Plugin.PinBot]` settings section, and the
+  `bridge` folder and `sessions.jsonl` in PinBot's own folder. The running PinBot does it once, the first time Visual
+  Pinball is closed; `pinbot uninstall` does it every time. Delete the file, its call in
+  `SessionWatcher.RemovePluginLeftovers` and its tests once every VPin has run a release from after 2026-12-21, and
+  not before 2027-03-01. Keep the call in `Commands.Uninstall` until 2027-06-01: it is the only cleanup for a VPin
+  that is uninstalled with a newer `pinbot.exe` without ever having run one in between.
 ## Releasing
 
 Push to `master`. A push that changes what ships (`src/`, `deploy/`, the maps, `publish.ps1`, the signing tool,

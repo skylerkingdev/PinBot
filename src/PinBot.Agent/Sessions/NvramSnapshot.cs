@@ -4,7 +4,7 @@ namespace PinBot.Agent.Sessions;
 
 public sealed record FileStamp(long Length, DateTime LastWriteUtc);
 
-/// <summary>What one .nv file did during a session, and whether its new entries can be trusted.</summary>
+/// <summary>What one save of a .nv file changed, and whether its new entries can be trusted.</summary>
 public sealed record RomOutcome(
     string Rom, string NvPath, Extraction? Before, Extraction? After, ScoreDiff? Diff, IReadOnlyList<string> Problems)
 {
@@ -12,18 +12,19 @@ public sealed record RomOutcome(
 }
 
 /// <summary>
-/// Pre-session NVRAM state: size/mtime of every .nv in the watched folders plus the bytes of the files
-/// expected to change. Taken in memory; nothing is written anywhere.
+/// What the score files held before a game: size and time of every .nv in the watched folders, and the bytes of
+/// those PinBot can read scores from. Taken when a VPX opens, kept in memory while one is open, and brought up to
+/// date file by file as each is saved or replaced. Nothing is written anywhere.
 /// </summary>
 public sealed class NvramSnapshot
 {
-    public required IReadOnlyList<string> Dirs { get; init; }
+    public required IReadOnlyList<string> Dirs { get; set; }
     public required Dictionary<string, FileStamp> Stamps { get; init; }
     public required Dictionary<string, byte[]> Bytes { get; init; }
 
     const long MaxBaselineBytes = 64L * 1024 * 1024;
 
-    /// <param name="expectedRoms">ROMs to baseline. Empty = baseline every supported ROM's file (table unknown).</param>
+    /// <param name="expectedRoms">ROMs to keep the bytes of. Empty = every supported ROM's file.</param>
     public static NvramSnapshot Capture(IReadOnlyList<string> dirs, IReadOnlyCollection<string> expectedRoms, MemoryMaps maps)
     {
         var stamps = Stamp(dirs);
@@ -60,26 +61,74 @@ public sealed class NvramSnapshot
         return result;
     }
 
-    /// <summary>Waits until the folders stop changing (PinMAME has finished writing). Returns false on timeout.</summary>
-    public static async Task<(bool Stable, Dictionary<string, FileStamp> Stamps)> WaitForStableAsync(
-        IReadOnlyList<string> dirs, TimeSpan interval, TimeSpan timeout, CancellationToken ct)
+    /// <summary>Size and time of one file, or null when it is not there.</summary>
+    public static FileStamp? StampOf(string path)
     {
-        var deadline = DateTime.UtcNow + timeout;
-        var previous = Stamp(dirs);
-        int quiet = 0;
-        while (DateTime.UtcNow < deadline)
+        try
         {
-            await Task.Delay(interval, ct);
-            var current = Stamp(dirs);
-            quiet = SameStamps(previous, current) ? quiet + 1 : 0;
-            if (quiet >= 2) return (true, current);
-            previous = current;
+            var f = new FileInfo(path);
+            return f.Exists ? new FileStamp(f.Length, f.LastWriteTimeUtc) : null;
         }
-        return (false, previous);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    static bool SameStamps(Dictionary<string, FileStamp> a, Dictionary<string, FileStamp> b) =>
-        a.Count == b.Count && a.All(kv => b.TryGetValue(kv.Key, out var v) && v == kv.Value);
+    /// <summary>Whether the file is not what this snapshot holds of it: saved since, or new.</summary>
+    public bool Differs(string path) => StampOf(path) is { } now && (!Stamps.TryGetValue(path, out var was) || was != now);
+
+    /// <summary>Folders that were not watched when the snapshot was taken: their files as they are now.</summary>
+    public void Include(IReadOnlyList<string> dirs, MemoryMaps maps)
+    {
+        var added = dirs.Where(d => !Dirs.Contains(d, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (added.Count == 0) return;
+        Dirs = [.. Dirs, .. added];
+        foreach (var (path, stamp) in Stamp(added))
+            if (!Stamps.ContainsKey(path)) Hold(path, stamp, maps.HasMap(HighScoreReader.RomFromFileName(path)) ? HighScoreReader.ReadShared(path).Bytes : null);
+    }
+
+    /// <summary>From now on this is what the file held before the next game: its bytes as read, and its size and time from before they were read.</summary>
+    public void Hold(string path, FileStamp? stamp, byte[]? bytes)
+    {
+        if (stamp is null) { Stamps.Remove(path); Bytes.Remove(path); return; }
+        Stamps[path] = stamp;
+        if (bytes is null) Bytes.Remove(path); else Bytes[path] = bytes;
+    }
+
+    /// <summary>The file as it is now (PinBot just put it there).</summary>
+    public void Hold(string path, MemoryMaps maps)
+    {
+        var stamp = StampOf(path);
+        Hold(path, stamp, stamp is not null && maps.HasMap(HighScoreReader.RomFromFileName(path)) ? HighScoreReader.ReadShared(path).Bytes : null);
+    }
+
+    /// <summary>
+    /// Waits until PinMAME has finished saving these files. It writes a file in place, so for a moment the file is
+    /// empty or half written and nobody else can open it: each must keep its size and time from one look to the next,
+    /// open, and decode. A file that stays unchanged for two seconds without decoding is taken as it is (the analysis
+    /// then says what is wrong with it). False when a file kept changing until the timeout.
+    /// </summary>
+    public static async Task<bool> WaitUntilWrittenAsync(IReadOnlyList<string> paths, MemoryMaps maps, TimeSpan step, TimeSpan timeout, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        var previous = paths.Select(StampOf).ToList();
+        for (int unchanged = 0; ;)
+        {
+            await Task.Delay(step, ct);
+            var current = paths.Select(StampOf).ToList();
+            unchanged = current.SequenceEqual(previous) ? unchanged + 1 : 0;
+            if (unchanged >= 1 && paths.All(p => Whole(p, maps))) return true;
+            if (unchanged * step >= TimeSpan.FromSeconds(2)) return true;
+            if (DateTime.UtcNow >= deadline) return false;
+            previous = current;
+        }
+    }
+
+    static bool Whole(string path, MemoryMaps maps)
+    {
+        var (bytes, status, _) = HighScoreReader.ReadShared(path);
+        if (status == ExtractStatus.NoFile) return true; // gone again: nothing to wait for
+        if (bytes is null || bytes.Length == 0) return false;
+        return maps.TryLoad(HighScoreReader.RomFromFileName(path), out _) is not { } map || HighScoreReader.Extract(map, bytes).Ok;
+    }
 
     /// <summary>Files whose size/mtime changed or that appeared since the snapshot.</summary>
     public IReadOnlyList<string> ChangedFiles(Dictionary<string, FileStamp> after) =>
@@ -89,6 +138,13 @@ public sealed class NvramSnapshot
     /// <summary>Decodes before/after for one changed file and lists every reason its new entries cannot be trusted.</summary>
     public RomOutcome Analyze(string nvPath, MemoryMaps maps)
     {
+        var (bytes, status, detail) = HighScoreReader.ReadShared(nvPath);
+        return Analyze(nvPath, maps, bytes, status, detail);
+    }
+
+    /// <summary>As <see cref="Analyze(string, MemoryMaps)"/>, for the file's bytes as they were just read.</summary>
+    public RomOutcome Analyze(string nvPath, MemoryMaps maps, byte[]? now, ExtractStatus status, string? detail)
+    {
         var rom = HighScoreReader.RomFromFileName(nvPath);
         var problems = new List<string>();
         if (maps.TryLoad(rom, out var why) is not { } map)
@@ -96,11 +152,11 @@ public sealed class NvramSnapshot
         if (map.OverlapProblem is { } overlap) problems.Add(overlap);
 
         Extraction? before = null;
-        if (Bytes.TryGetValue(nvPath, out var b)) before = HighScoreReader.Extract(maps, rom, b, nvPath);
-        else if (!Stamps.ContainsKey(nvPath)) problems.Add("NVRAM file was created during this session; its entries are ROM defaults, not new scores");
-        else problems.Add("no baseline bytes captured for this file (ROM was not expected for this table)");
+        if (Bytes.TryGetValue(nvPath, out var b)) before = HighScoreReader.Extract(map, b, nvPath);
+        else if (!Stamps.ContainsKey(nvPath)) problems.Add("the score file was created by this game; its entries are ROM defaults, not new scores");
+        else problems.Add("what this file held before the game was not kept");
 
-        var after = HighScoreReader.Extract(maps, rom, nvPath);
+        var after = now is null ? new Extraction(rom, nvPath, status, detail, [], null) : HighScoreReader.Extract(map, now, nvPath);
         if (after.Status == ExtractStatus.FileLocked)
             problems.Add("NVRAM file still locked by another process");
         else if (!after.Ok) problems.Add($"after: {after.Status} {after.Detail}");

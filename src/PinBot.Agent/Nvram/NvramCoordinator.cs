@@ -61,8 +61,9 @@ public sealed class SimulatedCrash(string point) : Exception($"simulated crash a
 ///
 /// Safety rules: the journal is written before the live file changes; the live file is only ever replaced by an
 /// atomic rename of a verified temp file in the same folder, so it is always either the original or the competition
-/// file; nothing touches a live file while an emulator may be using it (mayTouch: no running table plays that ROM,
-/// checked again just before the rename); a backup is never overwritten or deleted;
+/// file; nothing touches a live file while an emulator may be using it (mayTouch: no VPX is open, or the file was
+/// saved a moment ago by the only one that is; checked again just before the rename); a backup is never overwritten
+/// or deleted;
 /// anything unexpected stops automation for that file (NeedsRecovery) with every copy kept.
 /// </summary>
 public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, bool> mayTouch, Func<DateTime> utcNow)
@@ -570,6 +571,38 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     /// <summary>The entry currently owning this NVRAM file, if any.</summary>
     public JournalEntry? Owner(string nvPath) =>
         LoadEntries().LastOrDefault(e => e.Blocking && SamePath(e.NvPath, nvPath));
+
+    /// <summary>
+    /// Looks at a score file PinBot wrote while a VPX was open, when that file is next saved. A game that had read
+    /// the file before PinBot replaced it saves the old content over what PinBot put there. PinBot's rule for when it
+    /// writes (mayTouch) leaves no room for that; it is checked all the same, from the file's content alone:
+    /// - the competition file should be there, and the player's own scores are: the entry ends without a restore
+    ///   (there is nothing to put back), and the next pass prepares again from the file as it is now;
+    /// - the player's own scores were put back, and the file holds the competition's scores again: they are put back
+    ///   once more, under the same rule.
+    /// Returns what was found, or null when the file is as it should be. Nothing is written to the score file here.
+    /// </summary>
+    public string? Recheck(string nvPath)
+    {
+        string? found = null;
+        Exclusive(() =>
+        {
+            var e = LoadEntries().LastOrDefault(x => SamePath(x.NvPath, nvPath) && x.State is not (CompState.Abandoned or CompState.Refused or CompState.Preparing));
+            if (e is null) return;
+            if (e.State is CompState.Ready or CompState.PendingRestore && Classify(e) == LiveKind.Original)
+            {
+                found = "a game that was already running saved your own high scores over the competition file";
+                if (e.State == CompState.Ready) Transition(e, CompState.Abandoned, found + "; it is prepared again from them");
+                else Transition(e, CompState.Restored, found + "; they are in place");
+            }
+            else if (e.State == CompState.Restored && e.CompetitionSha256 is not null && MayBeCopyOf(e, nvPath))
+            {
+                found = "a game that was already running saved the competition's scores over your own high scores";
+                Transition(e, CompState.PendingRestore, found + "; your own are put back again");
+            }
+        });
+        return found;
+    }
 
     // ---------------- prepare ----------------
 

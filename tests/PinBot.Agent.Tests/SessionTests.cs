@@ -73,7 +73,7 @@ public class SessionTests
         Assert.Equal([path], snap.ChangedFiles(NvramSnapshot.Stamp([dir])));
         var o = snap.Analyze(path, TestData.Maps);
         Assert.False(o.Trusted);
-        Assert.Contains(o.Problems, p => p.Contains("created during this session"));
+        Assert.Contains(o.Problems, p => p.Contains("created by this game"));
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public class SessionTests
         RomWritesScore(path, 0, "SKY", 9_000_000_000);
         var o = snap.Analyze(path, TestData.Maps);
         Assert.False(o.Trusted);
-        Assert.Contains(o.Problems, p => p.Contains("no baseline"));
+        Assert.Contains(o.Problems, p => p.Contains("was not kept"));
     }
 
     [Fact]
@@ -109,14 +109,39 @@ public class SessionTests
     }
 
     [Fact]
-    public async Task Quiet_folder_is_stable_quickly()
+    public async Task A_saved_file_is_whole_quickly()
     {
-        var (dir, _) = NvramFolderWithAfm();
-        // A quiet folder is stable after two 20 ms checks; the 30 s limit (the agent's own) only
+        var (_, path) = NvramFolderWithAfm();
+        // A file nobody writes is whole after one 20 ms look; the 30 s limit (the agent's own) only
         // matters when a CI runner stalls, which once took a 5 s limit past its deadline.
-        var (stable, stamps) = await NvramSnapshot.WaitForStableAsync([dir], TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(30), default);
-        Assert.True(stable);
-        Assert.Single(stamps);
+        Assert.True(await NvramSnapshot.WaitUntilWrittenAsync([path], TestData.Maps, TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(30), default));
+    }
+
+    /// <summary>PinMAME empties the file, then writes it, and lets nobody else open it meanwhile.</summary>
+    [Fact]
+    public async Task A_file_that_is_being_saved_is_waited_for_and_PinMAME_is_never_kept_from_writing()
+    {
+        var (_, path) = NvramFolderWithAfm();
+        var whole = File.ReadAllBytes(path);
+        Task<bool> waiting;
+        using (var pinmame = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            waiting = NvramSnapshot.WaitUntilWrittenAsync([path], TestData.Maps, TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(30), default);
+            await Task.Delay(150);
+            Assert.False(waiting.IsCompleted); // empty, and held by PinMAME
+            pinmame.Write(whole, 0, whole.Length / 2);
+            pinmame.Flush();
+            await Task.Delay(150);
+            Assert.False(waiting.IsCompleted); // half written
+            pinmame.Write(whole, whole.Length / 2, whole.Length - whole.Length / 2);
+        }
+        Assert.True(await waiting);
+        Assert.Equal(whole, File.ReadAllBytes(path));
+
+        // PinBot reading never stands in the way of PinMAME's save: it opens the file leaving every kind of access to others
+        using var reading = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        Assert.Equal(Scoring.ExtractStatus.Ok, Scoring.HighScoreReader.ReadShared(path).Status);
+        using (var again = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete)) again.Write(whole);
     }
 
     [Theory]
@@ -126,58 +151,6 @@ public class SessionTests
     [InlineData(null, null)]
     public void Table_is_read_from_the_vpx_command_line(string? cmd, string? table) =>
         Assert.Equal(table, SessionWatcher.TableFromCommandLine(cmd));
-}
-
-public class OverlapTests
-{
-    static readonly DateTime T0 = new(2026, 10, 12, 23, 0, 0, DateTimeKind.Utc);
-
-    static SessionWatcher.Session At(DateTime started) => new()
-    {
-        Id = "s-" + started.Ticks, Pid = 1, Exe = "VPinballX64.exe", StartedUtc = started, StartObserved = true,
-        Baseline = Sessions.NvramSnapshot.Capture([], [], TestData.Maps),
-    };
-
-    static (SessionWatcher.Session First, SessionWatcher.Session Second) Overlapping(TimeSpan secondStartsAfter)
-    {
-        var (a, b) = (At(T0), At(T0 + secondStartsAfter));
-        a.Others.Add(b);
-        b.Others.Add(a);
-        return (a, b);
-    }
-
-    [Fact]
-    public void A_relaunch_as_the_table_closes_does_not_void_either_game()
-    {
-        // the cabinet case: Jokerz started again one second before the previous game finished exiting
-        var (first, second) = Overlapping(TimeSpan.FromMinutes(10));
-        var firstExit = second.StartedUtc + TimeSpan.FromSeconds(1);
-        Assert.Null(SessionWatcher.OverlapProblem(first, firstExit));
-        Assert.True(SessionWatcher.IsHandoff(first, firstExit, second));
-
-        // the relaunch counts only once its starting point was re-read after the first game's exit
-        Assert.NotNull(SessionWatcher.OverlapProblem(second, firstExit + TimeSpan.FromMinutes(2)));
-        second.RebasedAfter.Add(first);
-        Assert.Null(SessionWatcher.OverlapProblem(second, firstExit + TimeSpan.FromMinutes(2)));
-    }
-
-    [Fact]
-    public void Two_games_running_side_by_side_count_for_neither()
-    {
-        var (first, second) = Overlapping(TimeSpan.FromMinutes(5));
-        var firstExit = second.StartedUtc + TimeSpan.FromMinutes(3); // both ran together for three minutes
-        Assert.False(SessionWatcher.IsHandoff(first, firstExit, second));
-        Assert.NotNull(SessionWatcher.OverlapProblem(first, firstExit));
-        Assert.NotNull(SessionWatcher.OverlapProblem(second, firstExit + TimeSpan.FromMinutes(5)));
-    }
-
-    [Fact]
-    public void The_handoff_window_is_tight()
-    {
-        var (first, second) = Overlapping(TimeSpan.FromMinutes(10));
-        Assert.Null(SessionWatcher.OverlapProblem(first, second.StartedUtc + SessionWatcher.HandoffWindow));
-        Assert.NotNull(SessionWatcher.OverlapProblem(first, second.StartedUtc + SessionWatcher.HandoffWindow + TimeSpan.FromSeconds(1)));
-    }
 }
 
 public class EarlyGameTests

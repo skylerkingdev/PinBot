@@ -148,21 +148,6 @@ public class HardeningTests
     }
 
     [Fact]
-    public void The_session_log_keeps_its_newest_lines_and_stops_growing()
-    {
-        var path = Path.Combine(TestData.TempDir(), "sessions.jsonl");
-        File.WriteAllLines(path, Enumerable.Range(0, 2000).Select(i => $"{{\"session\":{i},\"pad\":\"{new string('x', 80)}\"}}"));
-        long before = new FileInfo(path).Length;
-        Sessions.SessionWatcher.TrimJournal(path, before + 1); // under the limit: untouched
-        Assert.Equal(before, new FileInfo(path).Length);
-        Sessions.SessionWatcher.TrimJournal(path, 100_000);
-        var lines = File.ReadAllLines(path);
-        Assert.InRange(new FileInfo(path).Length, 40_000, 50_000);
-        Assert.All(lines, l => Assert.True(l.StartsWith("{\"session\":") && l.EndsWith("\"}"), l)); // whole lines only
-        Assert.EndsWith("{\"session\":1999,\"pad\":\"" + new string('x', 80) + "\"}", lines[^1]);
-    }
-
-    [Fact]
     public void Remove_PinBot_asks_once_and_does_nothing_without_a_plain_yes()
     {
         var commands = new Commands(TestData.Maps, new Dictionary<string, List<string>>());
@@ -211,15 +196,6 @@ public class HardeningTests
     [InlineData(20261021004511L, "21 Oct 2026, 00:45 UTC")]
     [InlineData(0L, "unknown date")]
     public void Releases_are_shown_with_their_date(long release, string shown) => Assert.Equal(shown, Commands.ReleaseDate(release));
-
-    [Fact]
-    public void Files_PinBot_replaced_during_a_game_are_not_the_games()
-    {
-        var changed = new[] { @"C:\nv\afm_113b.nv", @"C:\nv\tz_94h.nv" };
-        var replaced = new HashSet<string>([@"C:\NV\TZ_94H.NV"], StringComparer.OrdinalIgnoreCase);
-        Assert.Equal([@"C:\nv\afm_113b.nv"], SessionWatcher.ChangedByGame(changed, replaced));
-        Assert.Equal(changed, SessionWatcher.ChangedByGame(changed, new HashSet<string>()));
-    }
 
     [Fact]
     public void Relative_table_paths_are_resolved()

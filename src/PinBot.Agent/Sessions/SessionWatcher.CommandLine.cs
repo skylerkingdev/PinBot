@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace PinBot.Agent.Sessions;
 
-/// <summary>Which table a VPX process runs, from its command line.</summary>
+/// <summary>How a VPX process was started, from its command line: its settings options, and the table file if it names one.</summary>
 public sealed partial class SessionWatcher
 {
     static string? QueryCommandLine(int pid)
