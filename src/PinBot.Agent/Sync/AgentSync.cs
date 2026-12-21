@@ -99,13 +99,20 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
             .ToList();
 
     /// <summary>Every table file as it describes itself (with or without a ROM), for table-update posts: one copy per name, the preferred one.</summary>
-    public static List<TableFile> Files(IEnumerable<TableInfo> tables)
+    public static List<TableFile> Files(IEnumerable<TableInfo> tables) => FilesToSend(tables, out _);
+
+    /// <summary>
+    /// The same list for the server. <paramref name="complete"/> is false when the library's records are there but
+    /// can't be read now: then the list must not be sent, because it would say "nothing is from the library".
+    /// </summary>
+    public static List<TableFile> FilesToSend(IEnumerable<TableInfo> tables, out bool complete)
     {
         // what the library placed here (docs/LIBRARY.md) is marked, so the server asks nothing about it. Only a VPin
-        // that follows a library has this file; a problem reading it marks nothing.
+        // that follows a library has this file.
         Library.LibraryRecords? placed = null;
+        complete = true;
         try { if (File.Exists(Library.LibraryRecords.FilePath)) placed = Library.LibraryRecords.Load(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (IOException) { complete = false; }
         return Discovery.Inventory.SharedByName(tables).Select(copies => copies[0]).Select(t => new TableFile(
                 Path.GetFileNameWithoutExtension(t.TablePath), t.Rom, t.Meta?.Name, t.Meta?.Version, t.Meta?.Authors, t.Meta?.ScriptHash,
                 t.Backglass?.Name, t.Backglass?.Author, t.Backglass?.DmdType, t.AltColor, t.AltSound, t.Pov?.Mode, t.Pov?.Settings, t.Change?.Base, t.Change?.Diff,
@@ -116,7 +123,11 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     public async Task PushInventoryAsync(IEnumerable<TableInfo> tables, CancellationToken ct = default)
     {
         var list = tables.ToList();
-        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, Files(list)), ct);
+        // the inventory always goes (competitions need it); the table files only when they can be told right, and
+        // otherwise with the next push: the server keeps what it has when they are left out
+        var files = FilesToSend(list, out var complete);
+        if (!complete) Log.Warn("[sync] table files not sent this time: the library's records can't be read just now");
+        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, complete ? files : null), ct);
         r.EnsureSuccessStatusCode();
     }
 

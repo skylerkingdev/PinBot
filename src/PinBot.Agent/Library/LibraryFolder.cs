@@ -127,7 +127,8 @@ public static class LibraryFolder
         var found = new List<string>();
         void Walk(string dir, int depth)
         {
-            if (depth > 0 && (Path.GetFileName(dir).StartsWith('_') || File.Exists(Path.Combine(dir, NoSyncFile)))) return;
+            if (depth > 0 && (Path.GetFileName(dir).StartsWith('_') || File.Exists(Path.Combine(dir, NoSyncFile))
+                              || Path.GetFileName(dir).Equals(LibraryInstaller.BackupFolder, StringComparison.OrdinalIgnoreCase))) return;
             try
             {
                 found.AddRange(Directory.EnumerateFiles(dir, pattern));

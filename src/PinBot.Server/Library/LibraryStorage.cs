@@ -47,6 +47,8 @@ public sealed class LibraryStorage(LibraryOptions options)
         try
         {
             if (!Directory.Exists(Dir)) return $"the library folder {Dir} does not exist";
+            if (InContainer && MountInfo() is { } mounts && !OnVolume(Dir, mounts))
+                return $"the library folder {Dir} is not a volume: it is inside the server's container, where files are lost at the next update";
             Directory.CreateDirectory(Path.Combine(Dir, "files"));
             Directory.CreateDirectory(Path.Combine(Dir, "parts"));
             var probe = Path.Combine(Dir, "parts", ".write-test");
@@ -58,6 +60,37 @@ public sealed class LibraryStorage(LibraryOptions options)
         {
             return $"the server can't write to the library folder {Dir}";
         }
+    }
+
+    /// <summary>The .NET container images say so themselves. Outside a container any folder is as lasting as another.</summary>
+    static bool InContainer => Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") is "true" or "1";
+
+    static string[]? MountInfo()
+    {
+        try { return File.Exists("/proc/self/mountinfo") ? File.ReadAllLines("/proc/self/mountinfo") : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; } // can't tell: not refused for that
+    }
+
+    /// <summary>
+    /// Whether a folder in a container is on a volume (or a folder of the host), going by the container's own mount
+    /// table (<c>/proc/self/mountinfo</c>, fifth field: the mount point). The mount that holds the folder is the
+    /// longest mount point that is the folder or a folder above it. When that is <c>/</c>, the folder is in the
+    /// container's own writable layer, which is thrown away whenever the container is made again.
+    /// </summary>
+    public static bool OnVolume(string dir, IEnumerable<string> mountinfo)
+    {
+        dir = dir.TrimEnd('/') is { Length: > 0 } d ? d : "/";
+        var holding = "";
+        foreach (var line in mountinfo)
+        {
+            var fields = line.Split(' ');
+            if (fields.Length < 5) continue;
+            // spaces and such are written as \040 (octal) in this file
+            var point = System.Text.RegularExpressions.Regex.Replace(fields[4], @"\\([0-7]{3})", m => ((char)Convert.ToInt32(m.Groups[1].Value, 8)).ToString());
+            var prefix = point.TrimEnd('/');
+            if ((dir == prefix || dir.StartsWith(prefix + "/", StringComparison.Ordinal)) && point.Length > holding.Length) holding = point;
+        }
+        return holding.Length > 1;
     }
 
     /// <summary>The whole file, checked when it arrived, or null.</summary>
@@ -76,11 +109,39 @@ public sealed class LibraryStorage(LibraryOptions options)
         return part.Exists && part.Length < size ? part.Length : 0;
     }
 
-    /// <summary>Free space on the folder's disk, or null when it can't be told.</summary>
+    /// <summary>Free space on the folder's disk, or null when it can't be told (then nothing more is taken).</summary>
     public long? FreeBytes()
     {
+        if (Free is { } asked) return asked();
         try { return new DriveInfo(Path.GetFullPath(Dir)).AvailableFreeSpace; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    /// <summary>Asked instead of the disk when set (tests).</summary>
+    public Func<long?>? Free { get; set; }
+
+    /// <summary>What the library's folder really holds now: every whole file and every part, also those of an older list.</summary>
+    public long UsedBytes()
+    {
+        try
+        {
+            return new[] { "files", "parts" }.Select(sub => new DirectoryInfo(Path.Combine(Dir, sub))).Where(d => d.Exists)
+                .Sum(d => d.EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return long.MaxValue / 4; } // can't tell: nothing more is taken
+    }
+
+    /// <summary>Removes the parts of files a new list doesn't name: a list that was begun and never published left them, and nothing can finish them.</summary>
+    public void DropPartsExcept(IReadOnlyCollection<string> keep)
+    {
+        var dir = Path.Combine(Dir, "parts");
+        if (!Directory.Exists(dir)) return;
+        foreach (var f in Directory.EnumerateFiles(dir, "*.part"))
+        {
+            if (keep.Contains(Path.GetFileName(f)[..^5])) continue;
+            try { File.Delete(f); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // still counted, and tried again with the next list
+        }
     }
 
     /// <summary>

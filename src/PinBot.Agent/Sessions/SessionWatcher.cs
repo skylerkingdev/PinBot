@@ -328,11 +328,6 @@ public sealed partial class SessionWatcher(
             .Concat(comps.Where(c => DateTime.UtcNow < c.EffectiveEndUtc).Select(c => c.Rom)));
     }
 
-    /// <summary>
-    /// A table file the library replaced, removed or moved: the ROM and NVRAM file PinBot saw the old file use are
-    /// forgotten, or go with the file when it only moved, and the table is read again. Done here, in the loop that
-    /// owns this state; the library's task only says what it changed.
-    /// </summary>
     /// <summary>Whether the table file now at <paramref name="vpx"/> names <paramref name="rom"/> in its script (after VPMAlias). False when it can't be read.</summary>
     internal static bool StillUses(string vpx, string rom, Installations inst)
     {
@@ -344,6 +339,12 @@ public sealed partial class SessionWatcher(
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
     }
 
+    /// <summary>
+    /// A table file the library replaced, removed or moved: the ROM and NVRAM file PinBot saw the old file use are
+    /// kept when the new file's script still names that ROM, forgotten otherwise, or go with the file when it only
+    /// moved; and the table is read again. Done here, in the loop that owns this state; the library's task only says
+    /// what it changed.
+    /// </summary>
     void ApplyLibraryChanges()
     {
         if (library is not { HasTableChanges: true }) return;

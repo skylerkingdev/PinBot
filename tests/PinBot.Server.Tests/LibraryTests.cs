@@ -321,6 +321,124 @@ public class LibraryTests
         // a list whose files are all here needs no room: it still publishes
         Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(s.Client(cred), pub, UpdateSigning.SignLibrary(priv, 3, List("C")), "C"));
         Assert.Equal([ShaOf("C")], Kept(s));
+
+        // the limit counts what is really in the folder: the files of the list before stay until the new one is
+        // published. A list of one other table fits the limit by itself (19 bytes of 30), but not next to the old one
+        s.Settings["PinBot:Library:MinFreeGb"] = "0";
+        s.Settings["PinBot:Library:MaxGb"] = (30.0 / (1L << 30)).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        await s.RestartAsync();
+        var four = new LibraryPublishRequest(pub, UpdateSigning.SignLibrary(priv, 4, List("D")));
+        full = await s.Client(cred).PostAsJsonAsync(UploadUrl, four);
+        Assert.Equal(HttpStatusCode.InsufficientStorage, full.StatusCode);
+        Assert.Contains("the files of the list before included", (await full.Content.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>())!["why"]!.GetValue<string>());
+
+        // parts of a list that was begun and never published do not stay (they counted, and nothing could finish them)
+        s.Settings.Remove("PinBot:Library:MaxGb");
+        await s.RestartAsync();
+        var cab = s.Client(cred);
+        Assert.Equal(HttpStatusCode.OK, (await cab.PostAsJsonAsync(UploadUrl, four)).StatusCode);
+        (await PartAsync(cab, ShaOf("D"), 0, Content("D")[..5])).EnsureSuccessStatusCode();
+        Assert.Contains(ShaOf("D") + ".part", Kept(s));
+        var five = new LibraryPublishRequest(pub, UpdateSigning.SignLibrary(priv, 4, List("C", "E")));
+        Assert.Equal(HttpStatusCode.OK, (await cab.PostAsJsonAsync(UploadUrl, five)).StatusCode);
+        Assert.Equal([ShaOf("C")], Kept(s));
+
+        // a disk that can't say how much room it has left takes nothing more
+        s.Service<PinBot.Server.Library.LibraryService>().Storage.Free = () => null;
+        full = await cab.PostAsJsonAsync(UploadUrl, five);
+        Assert.Equal(HttpStatusCode.InsufficientStorage, full.StatusCode);
+        Assert.Contains("can't tell how much room", (await full.Content.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>())!["why"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task A_library_folder_that_can_not_be_used_turns_the_library_off_says_so_and_comes_back_by_itself()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var library = s.Service<PinBot.Server.Library.LibraryService>();
+        var (curatorId, curator, _) = await s.PairCabinetAsync("Curator PC");
+        var (followerId, _, _) = await s.PairCabinetAsync("Garage");
+        await OwnAsync(s, curatorId, "u1");
+        await OwnAsync(s, followerId, "u2");
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("curator", curatorId));
+        Assert.True(library.Current.On);
+        Assert.Equal(HttpStatusCode.OK, (await curator.GetAsync(ListUrl)).StatusCode);
+
+        // the folder is gone for a while (a disk that fell asleep, a volume that was not there at start)
+        var away = s.LibraryDir + "-away";
+        Directory.Move(s.LibraryDir!, away);
+        try
+        {
+            await Say(s, "pinbot", "u2", 0, Opt("follow", "auto")); // any change reads the state again
+            Assert.False(library.Current.On);
+            Assert.Equal(HttpStatusCode.NotFound, (await curator.GetAsync(ListUrl)).StatusCode);
+            var said = await Say(s, "pinbot-admin", "u9", Manager);
+            Assert.Contains("set up but **off** for now", said);
+            Assert.Contains("does not exist", said);
+            await library.RecoverAsync(); // what the service does every minute: still gone, still off
+            Assert.False(library.Current.On);
+        }
+        finally { Directory.Move(away, s.LibraryDir!); }
+
+        // no restart and no command: the next look finds the folder, and everything set up before is still so
+        await library.RecoverAsync();
+        Assert.True(library.Current.On);
+        Assert.Null(library.StorageProblem);
+        Assert.Equal(HttpStatusCode.OK, (await curator.GetAsync(ListUrl)).StatusCode);
+        var back = await Say(s, "pinbot-admin", "u9", Manager);
+        Assert.Contains("The library is **on**", back);
+        Assert.Contains("1 VPin follows it", back);
+    }
+
+    [Fact]
+    public void A_library_folder_inside_the_container_is_told_from_a_volume()
+    {
+        // the container's own mount table, as Docker writes it: the image's files are the mount "/"
+        string[] mounts =
+        [
+            "1045 944 0:251 / / rw,relatime master:412 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/X,upperdir=/u,workdir=/w",
+            "1046 1045 0:254 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw",
+            "1052 1045 8:1 /var/lib/docker/volumes/pinbot_library/_data /library rw,relatime master:1 - ext4 /dev/sda1 rw",
+            "1053 1045 8:1 /volume1/docker/pinbot/data/updater /updater ro,relatime master:1 - ext4 /dev/sda1 rw",
+            "1054 1045 8:1 /volume1/my\\040tables /my\\040tables rw,relatime - ext4 /dev/sda1 rw",
+            "1055 1045 8:1 /var/lib/docker/containers/abc/hosts /etc/hosts rw,relatime - ext4 /dev/sda1 rw",
+        ];
+        Assert.True(PinBot.Server.Library.LibraryStorage.OnVolume("/library", mounts));
+        Assert.True(PinBot.Server.Library.LibraryStorage.OnVolume("/library/", mounts));
+        Assert.True(PinBot.Server.Library.LibraryStorage.OnVolume("/library/sub", mounts));
+        Assert.True(PinBot.Server.Library.LibraryStorage.OnVolume("/my tables", mounts));
+        Assert.False(PinBot.Server.Library.LibraryStorage.OnVolume("/library2", mounts));    // only looks alike
+        Assert.False(PinBot.Server.Library.LibraryStorage.OnVolume("/app/library", mounts)); // inside the image
+        Assert.False(PinBot.Server.Library.LibraryStorage.OnVolume("/tmp", mounts));
+        Assert.False(PinBot.Server.Library.LibraryStorage.OnVolume("/", mounts));
+        Assert.False(PinBot.Server.Library.LibraryStorage.OnVolume("/library", mounts.Take(2))); // the compose file without the volume
+    }
+
+    [Fact]
+    public async Task Only_the_button_of_the_held_list_publishes_it_and_a_VPin_can_not_fill_the_server_with_questions()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var (curatorId, curator, _) = await s.PairCabinetAsync("Curator PC");
+        var (followerId, follower, _) = await s.PairCabinetAsync("Garage");
+        await OwnAsync(s, curatorId, "u1");
+        await OwnAsync(s, followerId, "u2");
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("curator", curatorId));
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "auto"));
+        var (priv, pub) = UpdateSigning.NewKey();
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 1, List("A")), "A"));
+
+        // the curator's VPin holds a list back: only a button that names that list confirms it
+        var held = ShaOf("the held list");
+        await curator.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Problem: "3 of 4 tables would be removed from everyone", Confirm: held));
+        Assert.Contains("Nothing to publish", await PressAsync(s, "lib:publish:", "u1"));
+        Assert.Contains("Nothing to publish", await PressAsync(s, "lib:publish:" + held[..8], "u1"));
+        Assert.Null((await Poll(curator))!.LibraryNote);
+        Assert.Contains("publishes the new list", await PressAsync(s, "lib:publish:" + held[..16], "u1"));
+        Assert.Equal(held, (await Poll(curator))!.LibraryNote);
+
+        // whatever a VPin reports, only its newest hundred questions are kept
+        for (int i = 0; i < 130; i++)
+            await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Own: [new LibraryOwn("A.vpx", "A", ShaOf("version " + i))]));
+        Assert.Equal(100, await s.CountAsync("SELECT count(*) FROM library_install"));
     }
 
     [Fact]
@@ -501,11 +619,15 @@ public class LibraryTests
         await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(3, ToGet: 2, Same: 2, Waiting: 2));
         Assert.Contains("already answered", await PressAsync(s, two, "u2"));
 
-        // in automatic mode nothing waits for a yes, and unfollowing drops every question
+        // an automatic VPin says that something waits only when a list would replace or remove much there: it is asked
+        // the same way. Unfollowing drops every question
         await Say(s, "pinbot", "u2", 0, Opt("follow", "auto"));
-        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(4, ToGet: 1, Waiting: 1));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(4, Differ: 9, Same: 20));
         Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_install WHERE kind = 'changes' AND number = 4"));
-        Assert.NotEqual(0, await s.CountAsync("SELECT count(*) FROM library_install"));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(4, Differ: 9, Same: 20, Waiting: 9));
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM library_install WHERE kind = 'changes' AND number = 4 AND state = 'new'"));
+        await library.NotifyOnceAsync(default);
+        Assert.Contains("9 tables would be added, updated or removed", Last().Content);
         await Say(s, "pinbot", "u2", 0, Opt("follow", "stop"));
         Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_install"));
     }

@@ -38,7 +38,7 @@ public static class LibraryCommands
                 "This server now keeps and sends the library's table files, to its own paired VPins only. You are responsible for what it keeps and sends.",
                 ephemeral: true);
         }
-        return Interactions.Reply(await StatusAsync(conn, library.Current), ephemeral: true);
+        return Interactions.Reply(await StatusAsync(conn, library.Current, library.StorageProblem), ephemeral: true);
     }
 
     /// <summary>The one-time step for a server that has no library folder yet (docs/DEPLOY-NAS.md).</summary>
@@ -75,8 +75,10 @@ public static class LibraryCommands
     }
 
     /// <summary>The library as a whole: on or off, the curator's VPin, the current list and its key, and anything held back.</summary>
-    static async Task<string> StatusAsync(NpgsqlConnection conn, LibraryState state)
+    static async Task<string> StatusAsync(NpgsqlConnection conn, LibraryState state, string? storageProblem)
     {
+        if (!state.On && storageProblem is not null)
+            return $"⚠️ The library is set up but **off** for now: {Interactions.Md(storageProblem)}. The server looks again every minute, and the library comes back by itself when its folder can be used.";
         if (!state.On) return "📚 The library is **off**. A server manager turns it on with `/pinbot-admin library curator:`.";
         var size = state.Files.Values.Sum() / (double)(1L << 30);
         var name = await conn.ExecuteScalarAsync<string?>("SELECT name FROM cabinet WHERE id = @id", new { id = state.Curator }) ?? "?";
@@ -144,7 +146,7 @@ public static class LibraryCommands
                 if (row.Number == state.Number && state.Number > 0) sb.Append(RomNotes(row.RomMissing, row.RomKept));
             }
         }
-        sb.Append(await StatusAsync(conn, state));
+        sb.Append(await StatusAsync(conn, state, library.StorageProblem));
         return Interactions.Reply(sb.ToString(), ephemeral: true);
     }
 

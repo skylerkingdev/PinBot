@@ -101,6 +101,6 @@ services:
              done'
 
 volumes:
-  # A volume Docker keeps itself, so the server's unprivileged user may write to it without any setup. It is empty
-  # until Library is turned on. To keep it on a disk of your choice instead, see docs/DEPLOY-NAS.md, "Library".
+  # A volume Docker keeps itself, so the server may write to it without any setup. It is empty until Library is
+  # turned on. To keep it on a disk of your choice instead, see docs/DEPLOY-NAS.md, "Library".
   library:

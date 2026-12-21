@@ -50,6 +50,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     /// <summary>The largest list accepted (its JSON text). A few thousand tables are well under 2 MB.</summary>
     public const int MaxListChars = 8 * 1024 * 1024;
     public const int MaxTables = 5000;
+    /// <summary>The most questions kept for one VPin, answered ones included.</summary>
+    public const int MaxInstallRows = 100;
 
     volatile LibraryState _state = LibraryState.Off;
     bool _loaded;
@@ -77,10 +79,13 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             try
             {
                 // off: nothing to do until something wakes it; on: its own messages, at most every minute
-                await _wake.WaitAsync(_loaded && !_state.On ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(1), stop);
+                await _wake.WaitAsync(_loaded && !_state.On && _storageProblem is null ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(1), stop);
             }
             catch (OperationCanceledException) { return; }
             if (!_loaded) { await TryLoadAsync(); continue; }
+            // the folder could not be used a moment ago (a disk that was busy, a volume not there yet): looked at again
+            // every minute, so the library comes back by itself
+            if (_storageProblem is not null) { await RecoverAsync(); continue; }
             if (!_state.On || !discord.Enabled || !discord.RunBackground) continue;
             try { await NotifyOnceAsync(stop); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
@@ -107,20 +112,44 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         }
     }
 
+    volatile string? _storageProblem;
+
+    /// <summary>Why the library is off although a curator is set: its folder can't be used now. Null otherwise.</summary>
+    public string? StorageProblem => _storageProblem;
+
+    /// <summary>Looks at the folder again after a problem with it. When it is usable, the library is on again and the VPins hear of it.</summary>
+    public async Task RecoverAsync()
+    {
+        if (_storageProblem is null) return;
+        try
+        {
+            await using var conn = await db.OpenAsync();
+            await ReloadAsync(conn);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or TimeoutException) { return; } // again in a minute
+        if (_storageProblem is not null) return;
+        log.LogInformation("Library: its folder can be used again; the library is back on");
+        changes.Notify();
+    }
+
     long _answers;
 
     /// <summary>Reads the state from the database into memory. Called at start and after every change made here.</summary>
     public async Task ReloadAsync(NpgsqlConnection conn)
     {
         var curator = await Settings.GetAsync(conn, Settings.LibraryCurator);
-        if (string.IsNullOrEmpty(curator)) { _state = LibraryState.Off; return; }
+        if (string.IsNullOrEmpty(curator)) { (_state, _storageProblem) = (LibraryState.Off, null); return; }
         if (storage.Problem() is { } problem)
         {
-            // a curator is set but the folder is gone (the volume was taken out of the compose file): off until it is back
-            log.LogWarning("Library is set up but stays off: {Problem}", problem);
-            _state = LibraryState.Off;
+            // a curator is set but the folder can't be used (the volume was taken out, or one write failed): off, shown
+            // on /pinbot-admin library, and looked at again every minute by ExecuteAsync
+            if (_storageProblem != problem) log.LogWarning("Library is set up but off for now: {Problem}", problem);
+            bool isNew = _storageProblem is null;
+            (_state, _storageProblem) = (LibraryState.Off, problem);
+            if (isNew) Wake(); // the loop that waited for nothing now looks every minute
             return;
         }
+        _storageProblem = null;
         var list = await conn.QueryFirstOrDefaultAsync<(string PublicKey, long Number, string List)?>(
             "SELECT public_key, number, list FROM library_list WHERE id = 1 AND cabinet_id = @curator", new { curator });
         var followers = (await conn.QueryAsync<(string Cabinet, string Mode)>("""
@@ -244,17 +273,28 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     {
         var (result, files) = await CheckAsync(conn, cabinet, req);
         if (result != PublishResult.Stored || files is null) return (result, null, null);
-        var total = files.Values.Sum();
-        if (total > storage.Options.MaxBytes)
-            return (PublishResult.TooLarge, null, $"the library would take {Gb(total)} on the server, and its limit is {Gb(storage.Options.MaxBytes)}: the list was not published");
+        // parts of a list that was begun and never published can't be finished by this one
+        storage.DropPartsExcept(files.Keys);
         // an empty file has nothing to send: it is made here (and still only kept if its hash is the empty file's)
         foreach (var empty in files.Where(f => f.Value == 0 && storage.PathOf(f.Key, 0) is null))
             await storage.AppendAsync(empty.Key, 0, 0, Stream.Null, CancellationToken.None);
         var needs = files.Select(f => new LibraryNeed(f.Key, f.Value, storage.Have(f.Key, f.Value))).Where(n => n.Have < n.Size).ToList();
         var missing = needs.Sum(n => n.Size - n.Have);
-        if (missing > 0 && storage.FreeBytes() is { } free && free - missing < storage.Options.MinFreeBytes)
-            return (PublishResult.NoSpace, null,
-                $"the server's library disk has {Gb(free)} free, and {Gb(missing)} more would leave less than the {Gb(storage.Options.MinFreeBytes)} it keeps free: the list was not published");
+        // the limit counts what is really in the folder while the new list is sent: the files of the list before stay
+        // until this one is published, and parts count too
+        var used = storage.UsedBytes();
+        if (used + missing > storage.Options.MaxBytes)
+            return (PublishResult.TooLarge, null,
+                $"the library would take {Gb(used + missing)} on the server while the new list is sent ({Gb(used)} is there now, the files of the list before included), " +
+                $"and its limit is {Gb(storage.Options.MaxBytes)}: the list was not published");
+        if (missing > 0)
+        {
+            if (storage.FreeBytes() is not { } free)
+                return (PublishResult.NoSpace, null, "the server can't tell how much room its library disk has left, so it takes nothing more: the list was not published");
+            if (free - missing < storage.Options.MinFreeBytes)
+                return (PublishResult.NoSpace, null,
+                    $"the server's library disk has {Gb(free)} free, and {Gb(missing)} more would leave less than the {Gb(storage.Options.MinFreeBytes)} it keeps free: the list was not published");
+        }
         _plan = new Plan(cabinet, req.List.ListSha256, files);
         return (PublishResult.Stored, new LibraryUploadPlan(needs), null);
     }
@@ -388,7 +428,13 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
                 Wake();
             }
         }
-        if (r.Waiting > 0 && _state.Followers.GetValueOrDefault(cabinet) == "manual")
+        // only a few rows per VPin are ever kept: the newest hundred questions, whatever a VPin reports
+        await conn.ExecuteAsync("""
+            DELETE FROM library_install WHERE cabinet_id = @cabinet
+              AND id NOT IN (SELECT id FROM library_install WHERE cabinet_id = @cabinet ORDER BY id DESC LIMIT @keep)
+            """, new { cabinet, keep = MaxInstallRows });
+        // manual mode, or an automatic VPin that will not replace or remove much without a yes
+        if (r.Waiting > 0)
         {
             // a newer list replaces a question about an older one
             await conn.ExecuteAsync("""
@@ -620,7 +666,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         var owner = await conn.ExecuteScalarAsync<string?>($"SELECT {Players.OwnerOf("c")} FROM cabinet c WHERE c.id = @id", new { id = state.Curator });
         if (owner != userId) return "Only the curator can decide this.";
         var held = await Settings.GetAsync(conn, Settings.LibraryHoldSha);
-        if (string.IsNullOrEmpty(held) || !held.StartsWith(shaStart, StringComparison.Ordinal))
+        // the button names the first 16 characters of the held list's hash: nothing shorter confirms anything
+        if (string.IsNullOrEmpty(held) || shaStart.Length != 16 || !held.StartsWith(shaStart, StringComparison.Ordinal))
             return "Nothing to publish here any more: the library folder changed again since this question.";
         await Settings.SetAsync(conn, Settings.LibraryConfirmed, held);
         await ChangedAsync(conn);

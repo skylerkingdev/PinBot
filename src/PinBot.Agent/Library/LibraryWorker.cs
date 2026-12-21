@@ -125,6 +125,11 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     int _vpxWhenIdle;
     volatile bool _due;
     long _settleUntilTicks;
+    /// <summary>While a follower's pass runs, and this long after one that changed table files, a changed table file is its own doing.</summary>
+    public static readonly TimeSpan OwnChanges = TimeSpan.FromSeconds(90);
+    long _ownChangesUntilTicks;
+    /// <summary>Until when the folder is left to settle after its last change (the earliest time: never changed).</summary>
+    internal DateTime SettleUntil => new(Interlocked.Read(ref _settleUntilTicks), DateTimeKind.Utc);
     readonly SemaphoreSlim _wake = new(0, 1);
 
     /// <summary>
@@ -155,6 +160,8 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     public void FolderChanged()
     {
         if (_role is null) return;
+        // a follower's own pass renames table files; those are not news, and need no second pass
+        if (_role == LibraryVPin.Follower && DateTime.UtcNow.Ticks < Interlocked.Read(ref _ownChangesUntilTicks)) return;
         Interlocked.Exchange(ref _settleUntilTicks, (DateTime.UtcNow + Settle).Ticks);
         _due = true;
         Wake();
@@ -467,11 +474,16 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         InstallOutcome did;
         LibraryInstaller installer;
         bool again = false;
+        var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
+        var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
+        bool saidYes = changes.Any(o => o.Number == signed.Number);
+        Interlocked.Exchange(ref _ownChangesUntilTicks, DateTime.MaxValue.Ticks);
         try
         {
             installer = new LibraryInstaller(dir, records, cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
                 (file, tmp, c) => FetchAsync(file, tmp, c))
             {
+                AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
             };
@@ -493,16 +505,19 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 await AnswerAsync(undo.Id, failed is null, failed, ct);
             }
 
-            var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
-            var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
-            bool install = !Manual || changes.Any(o => o.Number == signed.Number);
+            bool install = !Manual || saidYes;
             did = await installer.RunAsync(list!, install, own.SelectMany(o => o.Places).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
+            if (did.Held is not null) Log.Warn($"[library] list {signed.Number}: {did.Held}: nothing is installed until the member says so in Discord");
 
+            var listed = list!.Tables.Select(t => t.Files.First(f => f.Role == LibraryRoles.Table).Place).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var o in own)
             {
+                // the tables it was about left the library since the question: nothing was installed, and it must not say so
+                var still = o.Places.Where(listed.Contains).ToList();
+                if (still.Count == 0) { await AnswerAsync(o.Id, false, "stale", ct); continue; }
                 // still the member's own, or it could not be placed: it stays asked for, and is tried again
-                if (o.Places.Any(p => installer.Failed.Contains(p) || did.Own.Any(t => t.Place.Equals(p, StringComparison.OrdinalIgnoreCase)))) { again = true; continue; }
-                records.Undo[o.Id] = o.Places.SelectMany(p => installer.Replaced.GetValueOrDefault(p) ?? []).ToList();
+                if (still.Any(p => installer.Failed.Contains(p) || did.Own.Any(t => t.Place.Equals(p, StringComparison.OrdinalIgnoreCase)))) { again = true; continue; }
+                records.Undo[o.Id] = still.SelectMany(p => installer.Replaced.GetValueOrDefault(p) ?? []).ToList();
                 foreach (var old in records.Undo.Keys.Order().SkipLast(20).ToList()) records.Undo.Remove(old); // the last twenty can be undone
                 records.Save();
                 await AnswerAsync(o.Id, true, null, ct);
@@ -514,7 +529,12 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 else again = true;
             }
         }
-        finally { cache.Save(); }
+        finally
+        {
+            cache.Save();
+            // the watcher's news of this pass's own renames arrives late: it is let through again after a while
+            Interlocked.Exchange(ref _ownChangesUntilTicks, (DateTime.UtcNow + OwnChanges).Ticks);
+        }
 
         var counts = did.Counts;
         if (did.Added + did.Updated + did.Removed > 0)
@@ -551,7 +571,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     {
         long have = File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
         if (have > file.Size) { File.Delete(tmp); have = 0; }
-        await using var fs = new FileStream(tmp, FileMode.Append, FileAccess.Write, FileShare.None);
+        // not FileMode.Append: a stream opened that way refuses to be cut shorter than it was, which a restart needs
+        await using var fs = new FileStream(tmp, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        fs.Seek(0, SeekOrigin.End);
         var buffer = new byte[1 << 16];
         while (have < file.Size)
         {
@@ -564,6 +586,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             if (resp.StatusCode != HttpStatusCode.PartialContent && have > 0)
             {
                 fs.SetLength(0); // the whole file came instead of the piece asked for: start it again
+                fs.Seek(0, SeekOrigin.Begin);
                 have = 0;
             }
             var before = have;

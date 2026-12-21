@@ -27,7 +27,7 @@ dotnet run --project src/PinBot.Server
 | `PinBot__MaxClockSkewMinutes` | How far in the future a VPin's clock may put a game's end (default 5) |
 | `PinBot__AdminToken` | Optional: turns on the admin API with this bearer token; off when unset |
 | `PinBot__UpdaterState` | The updater's state file, read for the info channel's "skipped release" notices |
-| `PinBot__Library__Dir` | The folder for the Library's files ([LIBRARY.md](LIBRARY.md)). Unset, or not writable: the Library can't be turned on |
+| `PinBot__Library__Dir` | The folder for the Library's files ([LIBRARY.md](LIBRARY.md)). Unset, not writable, or (in a container) not a volume: the Library can't be turned on. A folder that stops being usable turns it off until it is back; `/pinbot-admin library` says so |
 | `PinBot__Library__MaxGb`, `__MinFreeGb` | The most the library's files may take together (default 200), and the free space an upload must leave on that disk (default 10) |
 
 In `deploy/docker-compose.yml` these come from `deploy/.env` under shorter names (`PINBOT_PUBLIC_URL`,

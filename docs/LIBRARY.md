@@ -111,7 +111,7 @@ folder in a table's folder: on VPX 10.9 that would move the table's NVRAM.
 ## Server
 
 - Files are kept by hash in the folder named by `PinBot__Library__Dir`: a new volume in `deploy/docker-compose.yml`,
-  writable by the server's unprivileged user. Servers already running get it by adding that volume once
+  writable by the server. Servers already running get it by adding that volume once
   (DEPLOY-NAS.md); the updater does not change a server's compose file. Without it, the curator command explains the
   step and Library stays off.
 - A size limit (a setting, with a default) and a floor of free disk space; an upload that would pass either is
@@ -228,8 +228,10 @@ Built as designed, except:
 - **A ROM or colour file that is already there with other content** is left alone. `/pinbot library` says how
   many tables that is, and how many came without their ROM (added with step 4).
 - **Backups** are `library-backups\<date-time>\…` in the library folder (and in the ROM folder for a replaced
-  ROM). Each file gets `.pinbot-bak` added to its name, so nothing takes it for a table. Kept 30 days and at most
-  20 GB; the oldest go first.
+  ROM). Each file gets `.pinbot-bak` added to its name, so nothing takes it for a table. A backup is deleted
+  after 30 days, or earlier when the folder is over 20 GB. It is never deleted in its first 7 days, and the
+  newest one never. When a table's old files would not fit, that table is not replaced or removed, and
+  `/pinbot library` says why. The member can delete older backups to go on sooner.
 - **The record** of placed and adopted files is `library-files.json` in PinBot's own folder. A file counts as
   unchanged by its size and time, and is read again only when the time differs.
 - **A member's own table** is left alone and counted as "differs" (the offer came with step 3).
@@ -286,6 +288,38 @@ Built as designed, except:
   list is installed there. Such a VPin reports the refusal once, shows it on `/pinbot library`, sends no message,
   and does not try again by itself. It gets the list when its PinBot has updated and the server next tells it of a
   list or a change. Until then it keeps the tables it has.
+
+### Changed after review (2026-12-21)
+
+- **Much at once needs a yes, also in automatic mode.** When a list would replace or remove more than a fifth of
+  the library's tables on a VPin, and more than 5, that VPin installs nothing by itself. It asks its member, with
+  the same message as manual mode. The curator's own check does not cover this: it forgets what it published when
+  its PinBot folder is lost, its key is new, or another VPin becomes the curator's.
+- **A table that left the library** is decided as a whole. When its `.vpx` is the member's own by now, its
+  backglass and script stay too.
+- **A follower's own renames** no longer start a second pass: for 90 seconds after a pass, a changed table file
+  on a follower is not taken as news.
+- **The server image** runs nothing in its last build stage and holds no `/library` folder. The folder exists
+  only when the compose file mounts the volume. In a container the server also checks its mount table: a library
+  folder that is not a volume is refused, because files there are lost at the next update. The image sets no
+  user, so the server runs as root, as it did before the library.
+- **A library folder that can't be used for a moment** turns the library off, shows on `/pinbot-admin library`,
+  and is looked at again every minute. The library comes back by itself.
+- **The size limit** counts what is really in the folder while a new list is sent: the files of the list before
+  and unfinished parts too. Parts of a list that was never published are removed when the next one starts. A disk
+  that can't say how much room it has takes nothing more.
+- **ROM and colour places** are checked for links out of PinMAME's folders, like table places. A folder named
+  `library-backups` is no place in a list, and the curator's VPin does not list what is in one.
+- **At most 100 questions** are kept for one VPin.
+
+## Open points
+
+- **The ROM hold goes by the `.zip` name.** A clone ROM needs its parent's `.zip`, which has another name. A
+  parent `.zip` could be replaced while a competition uses the clone. The library does not know parents.
+- **Every change in the library wakes every VPin's waiting request**, also VPins with no part in the library.
+  It costs one extra request each. A wake for library VPins only would need a second signal.
+- **One direct message per held list.** A curator whose folder keeps changing while a list is held gets a new
+  question for each different list.
 
 ## Left out
 

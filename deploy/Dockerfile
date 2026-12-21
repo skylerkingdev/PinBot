@@ -14,9 +14,11 @@ COPY --from=build /app .
 # the VPin agent for /download/pinbot.exe and release.json (this release's number and notes), put there by the
 # release workflow
 COPY deploy/agent/ /app/agent/
-# the library's files (docs/LIBRARY.md): a volume mounted here starts out owned by the unprivileged "app" user
-RUN mkdir /library && chown "$APP_UID" /library
-# the .NET 8+ images run as the unprivileged "app" user and listen on 8080
+# Nothing is run in this stage (no RUN): the release builds it for amd64 and arm64 on one machine, without emulation.
+# The library's folder (docs/LIBRARY.md) is therefore not made here either: /library exists only when the compose
+# file mounts the "library" volume there, and the server refuses a library folder that is not a volume.
+# The .NET images listen on 8080. They have an unprivileged "app" user, but this image sets no USER, so the server
+# runs as the base image's default user, root (the pull-request check "image" in ci.yml looks at both).
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s \

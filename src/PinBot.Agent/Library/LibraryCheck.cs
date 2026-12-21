@@ -47,6 +47,7 @@ public static class LibraryCheck
             if (part.Any(c => c < ' ' || ":*?\"<>|".Contains(c))) return "place has a drive, a stream or a character Windows does not allow";
             if (part[^1] is ' ' or '.' || part[0] == ' ') return "place has a name Windows would change";
             if (Devices.Contains(part.Split('.')[0].TrimEnd(), StringComparer.OrdinalIgnoreCase)) return "place names a Windows device";
+            if (part.Equals(LibraryInstaller.BackupFolder, StringComparison.OrdinalIgnoreCase)) return "place is in PinBot's backups folder";
         }
         return null;
     }
