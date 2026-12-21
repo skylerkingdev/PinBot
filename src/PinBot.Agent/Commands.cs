@@ -383,14 +383,15 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             Log.Error("PinBot is running and did not stop. Close its window (taskbar) and try again.");
             return 1;
         }
+        // where the tables are now, so a file whose table moved is followed, and one whose table is gone is closed
+        // (the original kept in PinBot's folder) instead of holding PinBot here for good. Looked up first: if that
+        // fails, nothing has been ended yet.
+        var (_, tablesNow, _) = Discover();
         // end every competition locally so the original NVRAM is restored before PinBot lets go
         var now = DateTime.UtcNow;
         var ended = LocalState.Update(s => s.Competitions = s.Competitions
             .Select(c => c.IsActive(now) ? c with { EndedEarlyUtc = now } : c).ToList()).Competitions;
         var coordinator = Coordinator();
-        // where the tables are now, so a file whose table moved is followed, and one whose table is gone is closed
-        // (the original kept in PinBot's folder) instead of holding PinBot here for good
-        var (_, tablesNow, _) = Discover();
         coordinator.WhereNow = rom => tablesNow.Where(t => t.NvPath is not null && string.Equals(t.Rom, rom, StringComparison.OrdinalIgnoreCase)).Select(t => t.NvPath!).ToList();
         coordinator.Tick(ended);
         coordinator.Tick(ended); // a file found in the first pass is restored in the second

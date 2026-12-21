@@ -163,6 +163,10 @@ async Task PassAsync()
         if (DateTime.UtcNow - switchingSince < TimeSpan.FromHours(1)) return;
         if (!switchStuckSaid) Log("switching to the updater of this release has not finished in an hour: server updates go on with this updater meanwhile");
         switchStuckSaid = true;
+        // the helper is taken away first: one that got through at last would stop this updater in the middle of a
+        // swap. The next check starts a new one.
+        await docker.RunAsync(ct, "rm", "-f", Docker.SwitchHelper);
+        switchingSince = null; // the new helper gets its own hour
     }
     else { switchingSince = null; switchStuckSaid = false; }
     var current = state.Installed;

@@ -547,9 +547,28 @@ public sealed partial class SessionWatcher(
     DateTime _nextRootCheck = DateTime.MinValue;
     static readonly TimeSpan RootCheckInterval = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// A folder that keeps failing (a share that is there but errors, a disk on its way out) asks for this again and
+    /// again. Asked again soon after the last time, it waits: a minute, then twice as long each time, an hour at most.
+    /// </summary>
+    DateTime _lastRediscover = DateTime.MinValue, _rediscoverNotBefore = DateTime.MinValue;
+    TimeSpan _rediscoverPause = TimeSpan.Zero;
+
+    internal static TimeSpan NextRediscoverPause(TimeSpan pause, TimeSpan sinceLast) =>
+        sinceLast > TimeSpan.FromMinutes(10) + pause + pause ? TimeSpan.Zero // quiet for a good while: at once again
+        : pause == TimeSpan.Zero ? TimeSpan.FromMinutes(1)
+        : TimeSpan.FromTicks(Math.Min(pause.Ticks * 2, TimeSpan.FromHours(1).Ticks));
+
     void Rediscover()
     {
         if (!_rediscover || !Quiet) return;
+        var at = DateTime.UtcNow;
+        if (at < _rediscoverNotBefore) return;
+        _rediscoverPause = NextRediscoverPause(_rediscoverPause, at - _lastRediscover);
+        _lastRediscover = at;
+        _rediscoverNotBefore = at + _rediscoverPause;
+        if (_rediscoverPause >= TimeSpan.FromMinutes(4))
+            Log.Warn($"[tables] the table folders keep changing or failing: looked at again, and not before {_rediscoverPause.TotalMinutes:0} min from now");
         _rediscover = false;
         var st = LocalState.Load();
         try { inst = Installations.Discover(st.TableDirs, st.VpxDirs, st.VpxLaunches); }
@@ -651,9 +670,19 @@ public sealed partial class SessionWatcher(
         var current = LocalState.Load();
         var list = _tables.ToList();
         bool changed = false;
+        // a drive or share that is not there now: its tables are away, not gone. They stay as they were known (and
+        // on the server), and are read again when it is back. Asked once per drive: a share that is off answers slowly.
+        var driveThere = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool Away(string path)
+        {
+            if (Path.GetPathRoot(path) is not { Length: > 0 } drive) return false;
+            if (!driveThere.TryGetValue(drive, out var there)) driveThere[drive] = there = Directory.Exists(drive);
+            return !there;
+        }
         foreach (var path in paths)
         {
             int i = list.FindIndex(t => t.TablePath.Equals(path, StringComparison.OrdinalIgnoreCase));
+            if (Away(path)) continue;
             if (!File.Exists(path))
             {
                 if (i >= 0) { list.RemoveAt(i); changed = true; }

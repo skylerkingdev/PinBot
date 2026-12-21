@@ -69,11 +69,24 @@ Every row is covered by tests, including a simulated crash at each of 8 steps an
 
 - A table that is moved or renamed while its competition file is in place is followed: the player's own scores go back
   where the table now is. PinBot looks again at every start, after every game and when a folder changes.
+- PinBot follows the file itself, not what is in it. Windows gives every file on an NTFS drive a number that stays the
+  same when the file is renamed or moved on that drive, and when PinMAME saves into it. A copy has another number.
+  PinBot writes the number down when it puts the competition file in place. So the file is known for certain after a
+  move, also on tables whose top score stays the player's own, and a copy or a later competition's file is never
+  taken for it.
+- Where there is no such number (the table moved to another drive, or the drive is not NTFS, or it is a network
+  share), PinBot is not certain. Then it writes nothing. The competition's entry is closed when the competition ends,
+  the player's own scores are kept as below, and that one table is not prepared until the kept file is copied over
+  its `.nv`.
 - A table that is gone from the PC when its competition ends closes its entry. The player's own scores are copied to
   `%LOCALAPPDATA%\PinBot\nvram-kept\<rom> - your scores before competition <n>.nv`, and `pinbot status` says so. Nothing
   waits on that entry any more. If the table comes back with its competition file, PinBot puts the scores back by itself.
-- A file is never backed up as a player's own when it is another entry's competition file (a copy of the table's
-  folder). The copy gets the player's own scores too when that competition is over.
+- A file is never backed up as a player's own when it holds scores of a competition that has not given its original
+  back (a copy of the table's folder). A copy that is still exactly a competition file gets the player's own scores
+  too when that competition is over. A copy on a drive that is away then is remembered until the drive is back. A
+  copy that holds competition scores beside others is not changed; copy the kept file over it.
+- An entry that was closed because its table was gone ends for good when a new competition is prepared at its place.
+  It never puts its old scores over a later competition's file. Its kept file stays.
 - If a table comes back with a file PinBot can't tell from the lost competition file, that one table is not prepared, and
   the log says why. Copy the kept file over the table's `.nv` and it takes part again.
 
