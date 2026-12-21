@@ -55,6 +55,12 @@ public sealed class TestServer : IAsyncDisposable
         return s;
     }
 
+    /// <summary>Where this server keeps the library's files. Null (then restart): a server set up before the library.</summary>
+    public string? LibraryDir { get; set; } = Directory.CreateTempSubdirectory("pinbot-library-").FullName;
+
+    /// <summary>More settings for the next start (<see cref="RestartAsync"/>).</summary>
+    public Dictionary<string, string?> Settings { get; } = [];
+
     /// <summary>Set before Boot to run with Discord configured against <see cref="Discord"/> (a fake).</summary>
     public FakeDiscord? Discord { get; private set; }
     public Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters? DiscordKey { get; private set; }
@@ -65,6 +71,10 @@ public sealed class TestServer : IAsyncDisposable
         {
             b.UseSetting("ConnectionStrings:PinBot", ConnectionString);
             b.UseSetting("PinBot:AdminToken", AdminToken);
+            // the library's files: a folder of this test's own; no free-space floor (a build machine's disk is small)
+            if (LibraryDir is not null) b.UseSetting("PinBot:Library:Dir", LibraryDir);
+            b.UseSetting("PinBot:Library:MinFreeGb", "0");
+            foreach (var (key, value) in Settings) b.UseSetting(key, value);
             if (Discord != null)
             {
                 b.UseSetting("PinBot:Discord:ApplicationId", "app1");
@@ -165,6 +175,8 @@ public sealed class TestServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _factory.DisposeAsync();
+        foreach (var dir in Directory.GetDirectories(Path.GetTempPath(), "pinbot-library-*").Where(d => d == LibraryDir))
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         await using var conn = new NpgsqlConnection(_adminCs);
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {_database} WITH (FORCE)", conn);

@@ -13,6 +13,13 @@ public static class LibraryRoles
     public const string Sidecar = "sidecar";
     /// <summary>The table's <c>.ini</c> (view and options): placed only when the follower has none.</summary>
     public const string Ini = "ini";
+    /// <summary>The ROM <c>.zip</c> the table uses. Its place is only its file name: each VPin puts it where its own PinMAME looks.</summary>
+    public const string Rom = "rom";
+    /// <summary>A colour file for that ROM (altcolor, Serum). Its place is <c>&lt;rom&gt;/&lt;file&gt;</c> under PinMAME's altcolor folder.</summary>
+    public const string Color = "color";
+
+    /// <summary>PinMAME's files: placed by role where the VPin's PinMAME looks, not under the library folder.</summary>
+    public static bool InPinMame(string? role) => role is Rom or Color;
 
     /// <summary>The extensions a role may have, or null for a role this PinBot doesn't know.</summary>
     public static IReadOnlyList<string>? Extensions(string role) => role switch
@@ -20,6 +27,8 @@ public static class LibraryRoles
         Table => [".vpx"],
         Sidecar => [".directb2s", ".vbs"],
         Ini => [".ini"],
+        Rom => [".zip"],
+        Color => [".pal", ".vni", ".pac", ".crz", ".cromc"],
         _ => null,
     };
 }
@@ -73,7 +82,32 @@ public sealed record LibraryListResponse(string? PublicKey, SignedLibraryList? L
 /// <param name="ToGet">tables the VPin doesn't have</param>
 /// <param name="Differ">tables it has with other content</param>
 /// <param name="Same">tables it already has exactly (nothing to download)</param>
-public sealed record LibraryReport(long Number, int ToGet = 0, int Differ = 0, int Same = 0, string? Problem = null);
+/// <param name="Confirm">the curator's VPin: the hash of the list it holds back because much was lost; the curator can confirm exactly that list</param>
+/// <param name="Added">tables this VPin just got from the library</param>
+/// <param name="Updated">tables it just replaced with the library's version</param>
+/// <param name="Removed">tables it just moved to its backups, because they left the library</param>
+/// <param name="Own">tables the member changed: the library has another version, offered instead of installed</param>
+/// <param name="Waiting">a follower in manual mode: tables that would be added, updated or removed once the member says so</param>
+public sealed record LibraryReport(long Number, int ToGet = 0, int Differ = 0, int Same = 0, string? Problem = null, string? Confirm = null,
+    int Added = 0, int Updated = 0, int Removed = 0, IReadOnlyList<LibraryOwn>? Own = null, int Waiting = 0);
+
+/// <summary>A table the member changed. <paramref name="Sha256"/> is the library's .vpx, so an offer names one exact version.</summary>
+public sealed record LibraryOwn(string Place, string Name, string Sha256);
+
+/// <summary>What the server still needs of a list before it can be published: for each file, how many bytes it already has.</summary>
+public sealed record LibraryUploadPlan(IReadOnlyList<LibraryNeed> Files);
+
+public sealed record LibraryNeed(string Sha256, long Size, long Have);
+
+/// <summary>How much of a file the server has after a part arrived, or when a part did not fit where it was sent.</summary>
+public sealed record LibraryPartResult(long Have);
+
+/// <summary>
+/// Something the member said yes to in Discord. Mode "table": install the library's version of the member's own table
+/// <paramref name="Table"/> (its place), exactly the .vpx <paramref name="Content"/> (SHA-256). Mode "batch": install
+/// what list number <paramref name="Content"/> changed (a follower in manual mode). An undo names the install it takes back.
+/// </summary>
+public sealed record LibraryInstall(long Id, string Mode, string Table, string Content, long? UndoOf = null);
 
 public static partial class UpdateSigning
 {

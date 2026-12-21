@@ -12,6 +12,9 @@ PinBot reads the high scores from the game itself and matches your initials to y
 - **Share your setup:** install a table, set its view or fix its script, and PinBot offers to share it with the exact
   VPS links. Friends install a shared view or fix on their own VPin with one button, and can undo it
   ([how](docs/SHARING.md)).
+- **One table collection for a group of friends (optional, off by default):** a curator's VPin sends its tables to
+  your own PinBot server, and the VPins of members who follow get the same tables and keep them up to date
+  ([how](docs/LIBRARY.md)).
 
 Your own high scores are backed up before a competition and put back exactly as they were after it
 ([how](docs/NVRAM-SAFETY.md)). PinBot uses about 20 MB of memory and sleeps while a table runs.
@@ -61,9 +64,11 @@ About 45 minutes, once:
 | `/pinbot guest` | Let a friend without Discord score with their own initials for 24 hours |
 | `/pinbot pair` | Connect your VPin |
 | `/pinbot updates` | Whether PinBot shares the tables, views (POVs) and script fixes you change |
+| `/pinbot library` | Follow your community's table library, if it has one, and see whether your VPin is up to date |
 | `/pinbot help` | How PinBot works |
 | `/pinbot-admin weekly` | Server managers: the automatic weekly competition |
 | `/pinbot-admin channels` | Server managers: where PinBot posts |
+| `/pinbot-admin library` | Server managers: turn the table library on (pick the curator's VPin) or off |
 
 ## Documentation
 
@@ -72,7 +77,8 @@ About 45 minutes, once:
 - **Admins:** [Run the PinBot server](docs/DEPLOY-NAS.md), [Connect it to Discord](docs/DISCORD-SETUP.md),
   [Security](SECURITY.md)
 - **Developers:** [Development](docs/DEVELOPMENT.md), [Server reference](docs/SERVER.md),
-  [How releases are signed](docs/CODE-SIGNING.md), [Table updates design](docs/TABLE-UPDATES.md)
+  [How releases are signed](docs/CODE-SIGNING.md), [Table updates design](docs/TABLE-UPDATES.md),
+  [Library design](docs/LIBRARY.md)
 
 ## Release signing
 

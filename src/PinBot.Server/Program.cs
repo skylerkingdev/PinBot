@@ -39,6 +39,9 @@ if (builder.Configuration["PinBot:Vps:Url"] is not "")
 builder.Services.AddSingleton<PinBot.Server.Vps.VpsCatalog>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PinBot.Server.Vps.VpsCatalog>());
 // the Library (docs/LIBRARY.md): always registered, idle until a manager picks the curator's VPin
+// its files live in PinBot__Library__Dir, a folder of their own with a size limit; without it Library can't be turned on
+builder.Services.AddSingleton(sp => PinBot.Server.Library.LibraryOptions.From(sp.GetRequiredService<IConfiguration>()));
+builder.Services.AddSingleton<PinBot.Server.Library.LibraryStorage>();
 builder.Services.AddSingleton<PinBot.Server.Library.LibraryService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PinBot.Server.Library.LibraryService>());
 builder.Services.AddRateLimiter(o =>

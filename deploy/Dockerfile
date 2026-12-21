@@ -14,6 +14,8 @@ COPY --from=build /app .
 # the VPin agent for /download/pinbot.exe and release.json (this release's number and notes), put there by the
 # release workflow
 COPY deploy/agent/ /app/agent/
+# the library's files (docs/LIBRARY.md): a volume mounted here starts out owned by the unprivileged "app" user
+RUN mkdir /library && chown "$APP_UID" /library
 # the .NET 8+ images run as the unprivileged "app" user and listen on 8080
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080

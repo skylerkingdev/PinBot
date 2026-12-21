@@ -1,0 +1,446 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using PinBot.Contracts;
+
+namespace PinBot.Agent.Library;
+
+/// <summary>A file the library placed on this VPin, or found already there with the same content (adopted).</summary>
+/// <param name="Modified">the file's modification time (ticks) when it was recorded: unchanged since, without reading it</param>
+/// <param name="Table">the place of the table (.vpx) it belongs to</param>
+public sealed record PlacedFile(string Sha256, long Size, long Modified, string Role, string Table, bool Adopted, DateTime AtUtc);
+
+/// <summary>
+/// Every file the library placed or adopted on this VPin (library-files.json). The library only ever changes or removes
+/// these, and only while they still are what it placed: anything else is the member's own.
+/// </summary>
+public sealed class LibraryRecords
+{
+    public Dictionary<string, PlacedFile> Files { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The backup folders in use (one per drive area written to), so they can be kept small.</summary>
+    public List<string> BackupDirs { get; set; } = [];
+    /// <summary>Downloads under way (<c>*.pinbot-tmp</c>): removed when their table is no longer wanted.</summary>
+    public List<string> Tmp { get; set; } = [];
+
+    public static string FilePath => Path.Combine(LocalState.Dir, "library-files.json");
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    public static LibraryRecords Load()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return new();
+            var r = JsonSerializer.Deserialize<LibraryRecords>(File.ReadAllText(FilePath), Json) ?? new();
+            r.Files = new(r.Files, StringComparer.OrdinalIgnoreCase);
+            return r;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return new(); }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(LocalState.Dir);
+        var tmp = FilePath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+        File.Move(tmp, FilePath, overwrite: true);
+    }
+
+    public void Set(string path, LibraryFile f, string table, bool adopted)
+    {
+        var info = new FileInfo(path);
+        Files[path] = new PlacedFile(f.Sha256.ToLowerInvariant(), info.Length, info.LastWriteTimeUtc.Ticks, f.Role, table, adopted, DateTime.UtcNow);
+    }
+
+    /// <summary>Whether the file is still exactly what was recorded, judged by size and time alone (nothing is read).</summary>
+    public bool Untouched(string path)
+    {
+        if (!Files.TryGetValue(path, out var rec)) return false;
+        var info = new FileInfo(path);
+        return info.Exists && info.Length == rec.Size && info.LastWriteTimeUtc.Ticks == rec.Modified;
+    }
+
+    /// <summary>
+    /// Whether a table is as the library placed it: its .vpx, and any backglass or script next to it. Such a file is
+    /// marked in the inventory, so the server takes it as known and asks nothing about it.
+    /// </summary>
+    public bool FromLibrary(string vpxPath)
+    {
+        if (!Untouched(vpxPath)) return false;
+        foreach (var ext in LibraryRoles.Extensions(LibraryRoles.Sidecar)!)
+        {
+            var side = Path.ChangeExtension(vpxPath, ext);
+            if (File.Exists(side) && !Untouched(side)) return false;
+        }
+        return true;
+    }
+}
+
+/// <summary>What a pass over the list found and did on this VPin.</summary>
+/// <param name="Counts">after the pass: tables still to get, tables that differ, tables the same</param>
+/// <param name="Waiting">tables that would be added, updated or removed, had the member said so (manual mode)</param>
+/// <param name="Own">tables the member changed: never replaced without asking</param>
+/// <param name="Problem">the first thing that went wrong (a full disk, a file in use); the rest was still done</param>
+/// <param name="Later">something waits for later (a ROM held for a competition, a file in use): look again</param>
+public sealed record InstallOutcome(LibraryComparison Counts, int Added, int Updated, int Removed, int Waiting, IReadOnlyList<LibraryOwn> Own,
+    string? Problem, bool Later);
+
+/// <summary>
+/// Makes this VPin's library folder match a checked list (docs/LIBRARY.md, Installing): adopts what is already the
+/// same, moves what only changed place, downloads the rest next to its destination and swaps a table's files in
+/// together, and moves what left the library to the backups. It changes only files the library placed or adopted, and
+/// only while they are unchanged; a table the member changed is reported, not touched. Every step asks
+/// <paramref name="keepGoing"/> first and stops (<see cref="LibraryPausedException"/>) as soon as a table starts;
+/// the next pass continues from the downloads already there.
+/// </summary>
+/// <param name="pinmame">where the PinMAME that runs a table looks for ROM and colour files, or null when not certain</param>
+/// <param name="fetch">downloads a file of the list to the given path, continuing a part that is already there</param>
+public sealed class LibraryInstaller(string root, LibraryRecords records, HashCache cache, Func<bool> keepGoing,
+    Func<string, PinMamePlace?> pinmame, Func<LibraryFile, string, CancellationToken, Task> fetch)
+{
+    public const string TmpSuffix = ".pinbot-tmp", BackupSuffix = ".pinbot-bak", BackupFolder = "library-backups";
+
+    /// <summary>A ROM whose NVRAM is prepared for a competition on this VPin is not replaced until the competition ended.</summary>
+    public Func<string, bool>? RomHeld { get; init; }
+    /// <summary>A table file was replaced or removed (new place null), or moved: what PinBot remembered about it goes with it.</summary>
+    public Action<string, string?>? TableChanged { get; init; }
+    public long MaxBackupBytes { get; init; } = 20L << 30;
+    public TimeSpan KeepBackups { get; init; } = TimeSpan.FromDays(30);
+    /// <summary>Free space left on a drive after a table's files are written, at least.</summary>
+    public long KeepFreeBytes { get; init; } = 512L << 20;
+
+    readonly string _root = Path.GetFullPath(root).TrimEnd('\\');
+    string? _stamp;
+
+    enum Found { Missing, Same, Ours, Theirs }
+    enum Kind { Same, Get, Update, Own }
+
+    sealed class Item(LibraryFile file, string dest, bool replace)
+    {
+        public LibraryFile File = file;
+        public string Dest = dest;
+        public bool Replace = replace;
+        public string Tmp => Dest + TmpSuffix;
+        public string? MoveFrom, Backup;
+    }
+
+    sealed class Plan(LibraryTable table, string vpx)
+    {
+        public LibraryTable Table = table;
+        public string Vpx = vpx;
+        public Kind Kind;
+        public List<Item> Place = [];
+        public List<string> Retire = [];
+        public string Place0 => Table.Files.First(f => f.Role == LibraryRoles.Table).Place;
+    }
+
+    /// <summary>What is at a file's destination: nothing, the same content, a file of the library's that may be replaced, or the member's own.</summary>
+    Found Look(string dest, LibraryFile f)
+    {
+        var info = new FileInfo(dest);
+        if (!info.Exists) return Found.Missing;
+        if (info.Length == f.Size && cache.Get(dest, keepGoing).Sha256.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)) return Found.Same;
+        return Unchanged(dest) ? Found.Ours : Found.Theirs;
+    }
+
+    /// <summary>Whether a recorded file still has the content the library placed (by size and time, else by reading it).</summary>
+    bool Unchanged(string path)
+    {
+        if (!records.Files.TryGetValue(path, out var rec)) return false;
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length != rec.Size) return false;
+        return info.LastWriteTimeUtc.Ticks == rec.Modified || cache.Get(path, keepGoing).Sha256 == rec.Sha256;
+    }
+
+    static bool InFolder(string role) => role is LibraryRoles.Table or LibraryRoles.Sidecar or LibraryRoles.Ini;
+
+    Plan PlanFor(LibraryTable t, bool forced)
+    {
+        var tableFile = t.Files.First(f => f.Role == LibraryRoles.Table);
+        var plan = new Plan(t, LibraryFolder.FileAt(_root, tableFile.Place));
+        var parts = t.Files.Where(f => f.Role is LibraryRoles.Table or LibraryRoles.Sidecar)
+            .Select(f => (File: f, Dest: LibraryFolder.FileAt(_root, f.Place))).Select(p => (p.File, p.Dest, Found: Look(p.Dest, p.File))).ToList();
+        bool theirs = parts.Any(p => p.Found == Found.Theirs);
+        // a backglass or script next to the table that the list doesn't name: the library's own leaves with the update;
+        // a script of the member's own would run instead of the table's, so the table is theirs
+        foreach (var ext in LibraryRoles.Extensions(LibraryRoles.Sidecar)!)
+        {
+            var side = Path.ChangeExtension(plan.Vpx, ext);
+            if (parts.Any(p => p.Dest.Equals(side, StringComparison.OrdinalIgnoreCase)) || !File.Exists(side)) continue;
+            if (Unchanged(side)) plan.Retire.Add(side);
+            else if (ext == ".vbs")
+            {
+                theirs = true;
+                if (forced) plan.Retire.Add(side);
+            }
+        }
+        if (theirs && !forced) { plan.Kind = Kind.Own; plan.Retire.Clear(); return plan; }
+        plan.Kind = parts.All(p => p.Found == Found.Same) && plan.Retire.Count == 0 ? Kind.Same : File.Exists(plan.Vpx) ? Kind.Update : Kind.Get;
+        foreach (var p in parts)
+        {
+            if (p.Found != Found.Same) plan.Place.Add(new Item(p.File, p.Dest, p.Found != Found.Missing));
+            else if (!records.Untouched(p.Dest)) records.Set(p.Dest, p.File, tableFile.Place, adopted: !records.Files.ContainsKey(p.Dest));
+        }
+        // the view and options: only when this VPin has none, and never changed afterwards
+        if (t.Files.FirstOrDefault(f => f.Role == LibraryRoles.Ini) is { } ini && LibraryFolder.FileAt(_root, ini.Place) is var iniDest && !File.Exists(iniDest))
+            plan.Place.Add(new Item(ini, iniDest, false));
+        // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
+        var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
+        if (shared.Count > 0 && pinmame(plan.Vpx) is { } pm)
+            foreach (var f in shared)
+            {
+                var dest = f.Role == LibraryRoles.Rom ? Path.Combine(pm.RomsDir, f.Place) : Path.Combine(pm.AltColorDir, f.Place.Replace('/', '\\'));
+                switch (Look(dest, f))
+                {
+                    case Found.Missing: plan.Place.Add(new Item(f, dest, false)); break;
+                    case Found.Same: if (!records.Untouched(dest)) records.Set(dest, f, tableFile.Place, adopted: !records.Files.ContainsKey(dest)); break;
+                    case Found.Ours:
+                        if (f.Role == LibraryRoles.Rom && RomHeld?.Invoke(Path.GetFileNameWithoutExtension(f.Place)) == true) _later = true;
+                        else plan.Place.Add(new Item(f, dest, true));
+                        break;
+                }
+            }
+        return plan;
+    }
+
+    bool _later;
+
+    /// <summary>
+    /// One pass. With <paramref name="install"/> false (manual mode) nothing is written except what the member said yes
+    /// to: <paramref name="forced"/> names tables (their places) to install whole, also over the member's own files.
+    /// </summary>
+    public async Task<InstallOutcome> RunAsync(LibraryList list, bool install, IReadOnlySet<string>? forced = null, CancellationToken ct = default)
+    {
+        _later = false;
+        string? problem = null;
+        int added = 0, updated = 0, removed = 0, waiting = 0;
+        var own = new List<LibraryOwn>();
+        var wanted = list.Tables.SelectMany(t => t.Files).Where(f => InFolder(f.Role)).Select(f => LibraryFolder.FileAt(_root, f.Place))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tmpKept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int toGet = 0, differ = 0, same = 0;
+        try
+        {
+            foreach (var t in list.Tables)
+            {
+                if (!keepGoing()) throw new LibraryPausedException();
+                bool force = forced?.Contains(t.Files.First(f => f.Role == LibraryRoles.Table).Place) == true;
+                var plan = PlanFor(t, force);
+                foreach (var i in plan.Place) tmpKept.Add(i.Tmp);
+                if (plan.Kind == Kind.Own)
+                {
+                    differ++;
+                    own.Add(new LibraryOwn(plan.Place0, t.Name, t.Files.First(f => f.Role == LibraryRoles.Table).Sha256));
+                    continue;
+                }
+                if (plan.Place.Count == 0 && plan.Retire.Count == 0) { same++; continue; }
+                if (!install && !force)
+                {
+                    if (plan.Kind == Kind.Same) same++; // only an extra (a ROM, a first .ini) is missing
+                    else { waiting++; if (plan.Kind == Kind.Get) toGet++; else differ++; }
+                    continue;
+                }
+                try
+                {
+                    bool moved = await PlaceAsync(plan, wanted, used, ct);
+                    if (plan.Kind == Kind.Get && !moved) added++;
+                    else if (plan.Kind == Kind.Update) updated++;
+                    same++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
+                {
+                    // this table waits (a full disk, a file in use, a download that did not match); the others go on
+                    problem ??= $"{t.Name}: {ex.Message}";
+                    _later = true;
+                    if (plan.Kind == Kind.Get) toGet++; else if (plan.Kind == Kind.Update) differ++; else same++;
+                }
+            }
+
+            // what left the library: the library's own files go to the backups; ROM and colour files always stay
+            foreach (var (path, rec) in records.Files.Where(r => InFolder(r.Value.Role) && !wanted.Contains(r.Key) && !used.Contains(r.Key)).ToList())
+            {
+                if (!File.Exists(path)) { records.Files.Remove(path); continue; }
+                if (!Unchanged(path)) { records.Files.Remove(path); continue; } // changed since: the member's own now, left alone
+                if (!install) { if (rec.Role == LibraryRoles.Table) waiting++; continue; }
+                try
+                {
+                    Backup(path);
+                    records.Files.Remove(path);
+                    if (rec.Role == LibraryRoles.Table) { removed++; TableChanged?.Invoke(path, null); }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { problem ??= $"{Path.GetFileName(path)}: {ex.Message}"; _later = true; }
+            }
+
+            // downloads of tables that are no longer wanted
+            foreach (var tmp in records.Tmp.Where(t => !tmpKept.Contains(t)).ToList())
+            {
+                try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                records.Tmp.Remove(tmp);
+            }
+            Prune();
+        }
+        finally { records.Save(); }
+        return new InstallOutcome(new LibraryComparison(toGet, differ, same), added, updated, removed, waiting, own, problem, _later);
+    }
+
+    /// <summary>Gets a table's files ready next to their destinations, then swaps them in together. Returns whether the table only moved.</summary>
+    async Task<bool> PlaceAsync(Plan plan, HashSet<string> wanted, HashSet<string> used, CancellationToken ct)
+    {
+        // a file this VPin already has under another name is moved (its old place left the library) or copied, never downloaded
+        long toWrite = 0;
+        foreach (var item in plan.Place)
+        {
+            var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase)
+                    && !r.Key.Equals(item.Dest, StringComparison.OrdinalIgnoreCase) && !used.Contains(r.Key) && Unchanged(r.Key))
+                .Select(r => r.Key).OrderBy(wanted.Contains).FirstOrDefault();
+            if (local is not null && !wanted.Contains(local) && SameDrive(local, item.Dest) && InFolder(item.File.Role))
+            {
+                item.MoveFrom = local;
+                used.Add(local);
+                continue;
+            }
+            var tmp = new FileInfo(item.Tmp);
+            toWrite += item.File.Size - (tmp.Exists && tmp.Length <= item.File.Size ? tmp.Length : 0);
+        }
+        foreach (var drive in plan.Place.Where(i => i.MoveFrom is null).Select(i => Path.GetPathRoot(i.Dest)!).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            long free;
+            try { free = new DriveInfo(drive).AvailableFreeSpace; }
+            catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException) { continue; }
+            if (free - toWrite < KeepFreeBytes) throw new IOException($"not enough free space on {drive} ({free >> 20} MB free, {toWrite >> 20} MB needed)");
+        }
+        foreach (var item in plan.Place.Where(i => i.MoveFrom is null))
+        {
+            if (!keepGoing()) throw new LibraryPausedException();
+            Directory.CreateDirectory(Path.GetDirectoryName(item.Dest)!);
+            if (!records.Tmp.Contains(item.Tmp, StringComparer.OrdinalIgnoreCase)) { records.Tmp.Add(item.Tmp); records.Save(); }
+            var tmp = new FileInfo(item.Tmp);
+            if (!tmp.Exists || tmp.Length != item.File.Size)
+            {
+                var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase) && Unchanged(r.Key))
+                    .Select(r => r.Key).FirstOrDefault();
+                if (local is not null) File.Copy(local, item.Tmp, overwrite: true);
+                else await fetch(item.File, item.Tmp, ct);
+            }
+            if (!Hash(item.Tmp).Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(item.Tmp);
+                throw new InvalidDataException($"{item.File.Place} did not arrive as the list names it; it is fetched again");
+            }
+        }
+        if (!keepGoing()) throw new LibraryPausedException();
+
+        // everything is here and checked: the swap is renames on the same drive
+        var done = new List<Item>();
+        var retired = new List<(string Path, string Backup)>();
+        try
+        {
+            foreach (var item in plan.Place)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(item.Dest)!);
+                if (File.Exists(item.Dest)) item.Backup = Backup(item.Dest);
+                done.Add(item);
+                File.Move(item.MoveFrom ?? item.Tmp, item.Dest);
+            }
+            foreach (var path in plan.Retire) retired.Add((path, Backup(path)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // one file could not be swapped (in use?): the table goes back to how it was, whole
+            foreach (var (path, backup) in retired) TryMove(backup, path);
+            foreach (var item in Enumerable.Reverse(done))
+            {
+                TryMove(item.Dest, item.MoveFrom ?? item.Tmp); // the new file, if it got there (the old one is in the backups by now)
+                if (item.Backup is not null) TryMove(item.Backup, item.Dest);
+            }
+            throw;
+        }
+        var tablePlace = plan.Place0;
+        bool movedOnly = false;
+        foreach (var item in plan.Place)
+        {
+            records.Set(item.Dest, item.File, tablePlace, adopted: false);
+            records.Tmp.RemoveAll(t => t.Equals(item.Tmp, StringComparison.OrdinalIgnoreCase));
+            if (item.MoveFrom is not null) records.Files.Remove(item.MoveFrom);
+            if (item.File.Role != LibraryRoles.Table) continue;
+            if (item.MoveFrom is { } from)
+            {
+                movedOnly = true;
+                // this VPin's own view of the table moves with it
+                var (oldIni, newIni) = (Path.ChangeExtension(from, ".ini"), Path.ChangeExtension(item.Dest, ".ini"));
+                if (File.Exists(oldIni) && !File.Exists(newIni)) { TryMove(oldIni, newIni); records.Files.Remove(oldIni); }
+                TableChanged?.Invoke(from, item.Dest);
+            }
+            else if (item.Replace) TableChanged?.Invoke(item.Dest, null);
+        }
+        foreach (var (path, _) in retired) records.Files.Remove(path);
+        records.Save();
+        return movedOnly;
+    }
+
+    static void TryMove(string from, string to)
+    {
+        try { if (File.Exists(from) && !File.Exists(to)) File.Move(from, to); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[library] could not put {to} back: {ex.Message} (it is at {from})"); }
+    }
+
+    static bool SameDrive(string a, string b) => string.Equals(Path.GetPathRoot(a), Path.GetPathRoot(b), StringComparison.OrdinalIgnoreCase);
+
+    string Hash(string file)
+    {
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
+        var buffer = new byte[1 << 20];
+        int n;
+        while ((n = fs.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            sha.AppendData(buffer, 0, n);
+            if (!keepGoing()) throw new LibraryPausedException();
+        }
+        return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    // ---------------- backups ----------------
+
+    /// <summary>
+    /// Moves a file into the backups on its own drive: under the library folder for a table's files, next to it for
+    /// PinMAME's. The copy gets another ending, so nothing takes it for a table or a ROM. Returns where it is.
+    /// </summary>
+    string Backup(string path)
+    {
+        bool inRoot = Discovery.VpxSetups.IsUnder(path, _root);
+        var backups = Path.Combine(inRoot ? _root : Path.GetDirectoryName(path)!, BackupFolder);
+        _stamp ??= DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
+        var target = Path.Combine(backups, _stamp, (inRoot ? Path.GetRelativePath(_root, path) : Path.GetFileName(path)) + BackupSuffix);
+        for (int n = 2; File.Exists(target); n++) target = Path.Combine(backups, _stamp + "-" + n, (inRoot ? Path.GetRelativePath(_root, path) : Path.GetFileName(path)) + BackupSuffix);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Move(path, target);
+        if (!records.BackupDirs.Contains(backups, StringComparer.OrdinalIgnoreCase)) records.BackupDirs.Add(backups);
+        return target;
+    }
+
+    /// <summary>Backups are kept for a limited time and size: the oldest go first.</summary>
+    void Prune()
+    {
+        foreach (var backups in records.BackupDirs.ToList())
+        {
+            try
+            {
+                if (!Directory.Exists(backups)) { records.BackupDirs.Remove(backups); continue; }
+                var sets = new DirectoryInfo(backups).GetDirectories().Where(d => d.Name.Length >= 15 && d.Name[8] == '-' && d.Name[..8].All(char.IsAsciiDigit))
+                    .OrderBy(d => d.Name, StringComparer.Ordinal).ToList();
+                var sizes = sets.ToDictionary(d => d.FullName, d => d.EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length));
+                long total = sizes.Values.Sum();
+                foreach (var set in sets)
+                {
+                    bool old = DateTime.TryParseExact(set.Name[..15], "yyyyMMdd-HHmmss", null, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var at)
+                               && DateTime.UtcNow - at > KeepBackups;
+                    if (!old && total <= MaxBackupBytes) continue;
+                    if (set.Name.StartsWith(_stamp ?? "\0", StringComparison.Ordinal)) continue; // what this pass just put there stays
+                    set.Delete(recursive: true);
+                    total -= sizes[set.FullName];
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // tried again at the next pass
+        }
+    }
+}

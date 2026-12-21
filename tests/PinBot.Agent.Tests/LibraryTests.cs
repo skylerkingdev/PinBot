@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using PinBot.Agent.Discovery;
 using PinBot.Agent.Library;
 using PinBot.Contracts;
 
@@ -103,7 +104,23 @@ public class LibraryListTests
         Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Sidecar, "T.dll"))));
         Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Ini, "T.vbs"))));
         Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Sidecar, "T.vpx.bat"))));
-        Assert.Contains("unknown kind", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), ("rom", "afm_113b.zip"))));
+        Assert.Contains("unknown kind", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), ("playlist", "All.multiball-playlist.json"))));
+
+        // PinMAME's files are named by role, not by a place under the library folder
+        Assert.Null(LibraryCheck.ListProblem(One((LibraryRoles.Table, "S/T.vpx"), (LibraryRoles.Rom, "afm_113b.zip"),
+            (LibraryRoles.Color, "afm_113b/pin2dmd.pal"), (LibraryRoles.Color, "afm_113b/afm_113b.cRZ"))));
+        Assert.Contains("not a place for a rom", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Rom, "roms/afm_113b.zip"))));
+        Assert.Contains("leaves its folder", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Rom, ".."))));
+        Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Rom, "afm_113b.exe"))));
+        Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Color, "afm_113b/run.bat"))));
+        Assert.Contains("not a place for a color", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Color, "pin2dmd.pal"))));
+        Assert.Contains("leaves its folder", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Color, "../pin2dmd.pal"))));
+        Assert.Contains("more than one ROM", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Rom, "a.zip"), (LibraryRoles.Rom, "b.zip"))));
+        // two tables may use the same ROM, but not with different content
+        var rom = new LibraryFile(LibraryRoles.Rom, "afm_113b.zip", 5, Sha);
+        LibraryTable Uses(string name, LibraryFile r) => new(name, [new LibraryFile(LibraryRoles.Table, name + ".vpx", 1, Sha), r]);
+        Assert.Null(LibraryCheck.ListProblem(new([Uses("A", rom), Uses("B", rom)])));
+        Assert.Contains("different content", LibraryCheck.ListProblem(new([Uses("A", rom), Uses("B", rom with { Size = 6 })])));
         Assert.Contains("not next to its table", LibraryCheck.ListProblem(One((LibraryRoles.Table, "S/T.vpx"), (LibraryRoles.Sidecar, "Other/T.vbs"))));
         Assert.Contains("not next to its table", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Sidecar, "VPinballX.vbs"))));
         Assert.Contains("not exactly one table", LibraryCheck.ListProblem(One((LibraryRoles.Sidecar, "T.vbs"))));
@@ -279,64 +296,140 @@ public class LibraryListTests
 [Collection(PinBotHomeCollection.Name)]
 public class LibraryWorkerTests
 {
-    /// <summary>Keeps what a real server would: the published list, and what VPins report.</summary>
+    /// <summary>Keeps what a real server would: the files, the published list, and what VPins report.</summary>
     sealed class FakeServer : HttpMessageHandler
     {
         public LibraryPublishRequest? Published;
         public LibraryListResponse? Serve; // what followers are given instead of the published list
         public List<LibraryReport> Reports = [];
-        public int Requests;
+        public Dictionary<string, byte[]> Files = [];
+        public Dictionary<string, byte[]> Parts = [];
+        public string? NoRoom;
+        public int Requests, Uploads, Downloads;
+        public Action<string>? OnDownload; // called with the Range of each download
+        public Action? OnUpload;
 
         public HttpClient Client() => new(this, disposeHandler: false) { BaseAddress = new Uri("http://localhost/") };
+
+        static string Sha(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Requests);
-            switch (request.Method.Method, request.RequestUri!.AbsolutePath)
+            var path = request.RequestUri!.AbsolutePath;
+            const string api = "/api/v1/agent/library/";
+            switch (request.Method.Method, path)
             {
-                case ("PUT", "/api/v1/agent/library/list"):
-                    Published = await request.Content!.ReadFromJsonAsync<LibraryPublishRequest>(ct);
+                case ("POST", api + "upload"):
+                {
+                    if (NoRoom is not null) return new(HttpStatusCode.InsufficientStorage) { Content = JsonContent.Create(new { why = NoRoom }) };
+                    var next = (await request.Content!.ReadFromJsonAsync<LibraryPublishRequest>(ct))!;
+                    var needs = LibraryList.Parse(next.List.List)!.Tables.SelectMany(t => t.Files).DistinctBy(f => f.Sha256)
+                        .Where(f => !Files.ContainsKey(f.Sha256))
+                        .Select(f => new LibraryNeed(f.Sha256, f.Size, Parts.TryGetValue(f.Sha256, out var p) ? p.Length : 0)).ToList();
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryUploadPlan(needs)) };
+                }
+                case ("PUT", api + "list"):
+                {
+                    var next = (await request.Content!.ReadFromJsonAsync<LibraryPublishRequest>(ct))!;
+                    if (LibraryList.Parse(next.List.List)!.Tables.SelectMany(t => t.Files).Any(f => !Files.ContainsKey(f.Sha256)))
+                        return new(HttpStatusCode.Conflict);
+                    Published = next;
                     return new(HttpStatusCode.NoContent);
-                case ("GET", "/api/v1/agent/library/list"):
+                }
+                case ("GET", api + "list"):
                     return new(HttpStatusCode.OK) { Content = JsonContent.Create(Serve ?? new LibraryListResponse(Published?.PublicKey, Published?.List)) };
-                case ("PUT", "/api/v1/agent/library/report"):
+                case ("PUT", api + "report"):
                     Reports.Add((await request.Content!.ReadFromJsonAsync<LibraryReport>(ct))!);
                     return new(HttpStatusCode.NoContent);
-                default:
-                    return new(HttpStatusCode.NotFound);
             }
+            if (request.Method == HttpMethod.Put && path.StartsWith(api + "upload/"))
+            {
+                Interlocked.Increment(ref Uploads);
+                var sha = path[(api + "upload/").Length..];
+                var offset = long.Parse(request.RequestUri.Query.Split("offset=")[1]);
+                var have = Parts.TryGetValue(sha, out var p) ? p : [];
+                if (offset != have.Length)
+                    return new(HttpStatusCode.Conflict) { Content = JsonContent.Create(new LibraryPartResult(have.Length)) };
+                var all = have.Concat(await request.Content!.ReadAsByteArrayAsync(ct)).ToArray();
+                Parts[sha] = all;
+                if (Sha(all) == sha) { Files[sha] = all; Parts.Remove(sha); }
+                OnUpload?.Invoke();
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryPartResult(all.Length)) };
+            }
+            if (request.Method == HttpMethod.Get && path.StartsWith(api + "file/"))
+            {
+                Interlocked.Increment(ref Downloads);
+                if (!Files.TryGetValue(path[(api + "file/").Length..], out var file)) return new(HttpStatusCode.NotFound);
+                var range = request.Headers.Range!.Ranges.Single();
+                OnDownload?.Invoke($"{range.From}-{range.To}");
+                var piece = file.AsSpan((int)range.From!.Value, (int)(range.To!.Value - range.From.Value + 1)).ToArray();
+                return new(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(piece) };
+            }
+            return new(HttpStatusCode.NotFound);
         }
     }
 
-    /// <summary>One VPin: its own PinBot folder (PINBOT_HOME) and table folder.</summary>
-    sealed class VPin(FakeServer server)
+    /// <summary>One VPin: its own PinBot folder (PINBOT_HOME), table folder and PinMAME folder.</summary>
+    sealed class VPin
     {
         public string Home { get; } = TestData.TempDir();
         public string Tables { get; } = TestData.TempDir();
-        public LibraryWorker Worker => _worker ??= Idle(new LibraryWorker(server.Client(), [Tables]));
-        LibraryWorker? _worker;
+        public string PinMame { get; } = TestData.TempDir();
+        public string Roms => Path.Combine(PinMame, "roms");
+        public List<TableInfo> Known = [];
+        public LibraryWorker Worker { get; }
 
-        static LibraryWorker Idle(LibraryWorker w) { w.SetIdle(true, int.MaxValue); return w; } // whatever runs on the test machine
+        public VPin(FakeServer server, bool pinmame = true)
+        {
+            if (pinmame) Directory.CreateDirectory(Roms);
+            var setup = new VpxSetup(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null,
+                PinMame, Roms);
+            Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: [setup]), () => Known);
+            Worker.SetIdle(true, int.MaxValue); // whatever runs on the test machine
+        }
 
-        public void Put(string place, string content) => File.WriteAllText(Path.Combine(Tables, place), content);
+        public string At(string place) => Path.Combine(Tables, place.Replace('/', '\\'));
+        public void Put(string place, string content)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(At(place))!);
+            File.WriteAllText(At(place), content);
+        }
+        public string? Read(string place) => File.Exists(At(place)) ? File.ReadAllText(At(place)) : null;
 
-        public async Task<LibraryStore> PassAsync(string role, long number)
+        /// <summary>A table whose ROM PinBot has seen it use.</summary>
+        public void Uses(string place, string rom) =>
+            Known.Add(new TableInfo(At(place), rom, RomSource.Observed, [rom], "", null, NvState.NotCreatedYet, [], false, null));
+
+        public T In<T>(Func<T> f)
+        {
+            var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+            Environment.SetEnvironmentVariable("PINBOT_HOME", Home);
+            try { return f(); }
+            finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+        }
+
+        public async Task<LibraryStore> PassAsync(string role, long number, string? note = null)
         {
             var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
             Environment.SetEnvironmentVariable("PINBOT_HOME", Home);
             try
             {
-                Worker.Notify(number, role);
+                Worker.Notify(number, role, note);
                 if (role == LibraryVPin.Curator) await Worker.CuratorPassAsync(default);
                 else await Worker.FollowerPassAsync(default);
                 return LibraryStore.Load();
             }
             finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
         }
+
+        public string[] Backups() => Directory.Exists(Path.Combine(Tables, LibraryInstaller.BackupFolder))
+            ? Directory.GetFiles(Path.Combine(Tables, LibraryInstaller.BackupFolder), "*", SearchOption.AllDirectories).Select(Path.GetFileName).Order().ToArray()!
+            : [];
     }
 
     [Fact]
-    public async Task The_curators_VPin_signs_and_publishes_its_list_and_a_follower_checks_and_compares_it()
+    public async Task The_curators_VPin_sends_its_files_and_signs_its_list_and_a_follower_checks_it_and_gets_the_tables()
     {
         var server = new FakeServer();
         var curator = new VPin(server);
@@ -345,7 +438,7 @@ public class LibraryWorkerTests
         follower.Put("A.vpx", "table A");
         follower.Put("B.vpx", "the member's own B");
 
-        // the curator key is made on first use, kept encrypted, and signs list 1
+        // the curator key is made on first use, kept encrypted, and signs list 1; the files went up first
         var store = await curator.PassAsync(LibraryVPin.Curator, 0);
         var published = server.Published!;
         Assert.Equal((1, 1), (published.List.Number, store.Number));
@@ -354,29 +447,46 @@ public class LibraryWorkerTests
         Assert.DoesNotContain("PRIVATE KEY", File.ReadAllText(Path.Combine(curator.Home, "library.json")));
         Assert.Equal(curator.Tables, store.Folder);
         Assert.Equal(5, LibraryList.Parse(published.List.List)!.Tables.Count);
+        Assert.Equal(5, server.Files.Count);
 
-        // nothing changed: nothing is published again
+        // nothing changed: nothing is sent or published again
+        var uploads = server.Uploads;
         await curator.PassAsync(LibraryVPin.Curator, 1);
-        Assert.Equal(1, server.Published!.List.Number);
+        Assert.Equal((1, uploads), (server.Published!.List.Number, server.Uploads));
 
-        // the follower takes the curator's key from the server, checks the list and reports what it found
+        // the follower takes the curator's key from the server, checks the list, keeps its own B and gets the rest
         var seen = await follower.PassAsync(LibraryVPin.Follower, 1);
         Assert.Equal((published.PublicKey, 1), (seen.CuratorKey, seen.SeenNumber));
-        Assert.Equal(new LibraryReport(1, ToGet: 3, Differ: 1, Same: 1), server.Reports[^1]);
-        Assert.Equal(["A.vpx", "B.vpx"], Directory.GetFiles(follower.Tables).Select(Path.GetFileName)); // nothing was copied
+        Assert.Equal(new LibraryReport(1, ToGet: 0, Differ: 1, Same: 4, Added: 3), server.Reports[^1]);
+        Assert.Equal(3, server.Downloads); // A was already here: adopted, not fetched
+        Assert.Equal("the member's own B", follower.Read("B.vpx"));
+        Assert.Equal("table D", follower.Read("D.vpx"));
+        Assert.Empty(Directory.GetFiles(follower.Tables, "*" + LibraryInstaller.TmpSuffix));
+        Assert.Empty(follower.Backups());
+        // what the library placed or adopted is marked for the inventory; the member's own table is not
+        Assert.True(follower.In(() => LibraryRecords.Load().FromLibrary(follower.At("A.vpx"))));
+        Assert.True(follower.In(() => LibraryRecords.Load().FromLibrary(follower.At("D.vpx"))));
+        Assert.False(follower.In(() => LibraryRecords.Load().FromLibrary(follower.At("B.vpx"))));
 
-        // a change on the curator's VPin: list 2, with the same key
+        // nothing new: nothing fetched, nothing reported again
+        var (reports, downloads) = (server.Reports.Count, server.Downloads);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal((reports, downloads), (server.Reports.Count, server.Downloads));
+
+        // a change on the curator's VPin: list 2, with the same key; only the new file goes up and comes down
         curator.Put("F.vpx", "table F");
         await curator.PassAsync(LibraryVPin.Curator, 1);
         Assert.Equal((2, published.PublicKey), (server.Published!.List.Number, server.Published.PublicKey));
+        Assert.Equal(uploads + 1, server.Uploads);
         seen = await follower.PassAsync(LibraryVPin.Follower, 2);
-        Assert.Equal(new LibraryReport(2, ToGet: 4, Differ: 1, Same: 1), server.Reports[^1]);
+        Assert.Equal(new LibraryReport(2, ToGet: 0, Differ: 1, Same: 5, Added: 1), server.Reports[^1]);
 
         // the server replays list 1: refused, and list 2 stays the newest this VPin has seen
         server.Serve = new LibraryListResponse(published.PublicKey, published.List);
         seen = await follower.PassAsync(LibraryVPin.Follower, 2);
         Assert.Equal(2, seen.SeenNumber);
         Assert.Contains("older than list 2", server.Reports[^1].Problem);
+        Assert.Equal("table F", follower.Read("F.vpx")); // a refused list removes nothing
 
         // a list changed on the server after it was signed: refused
         var two = server.Published.List;
@@ -391,10 +501,213 @@ public class LibraryWorkerTests
         seen = await follower.PassAsync(LibraryVPin.Follower, 9);
         Assert.Contains("refused", server.Reports[^1].Problem);
         Assert.Equal(0, seen.SeenNumber); // the key came from the server (as designed), but the list was never accepted
+        Assert.Equal(6, Directory.GetFiles(follower.Tables, "*.vpx").Length);
     }
 
     [Fact]
-    public async Task A_list_that_lost_much_is_held_back_and_reported_instead_of_published()
+    public async Task A_file_the_server_sends_wrong_is_never_put_in_place()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        var sha = server.Files.Keys.Single();
+        server.Files[sha] = "table X"u8.ToArray(); // same size, other content
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Null(follower.Read("A.vpx"));
+        Assert.Empty(Directory.GetFiles(follower.Tables, "*", SearchOption.AllDirectories));
+        Assert.Contains("did not arrive as the list names it", server.Reports[^1].Problem);
+        Assert.Equal((1, 0), (server.Reports[^1].ToGet, server.Reports[^1].Added));
+    }
+
+    [Fact]
+    public async Task Updates_moves_and_removals_touch_only_what_the_library_placed_and_keep_backups()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("Keep.vpx", "keep 1");
+        curator.Put("Keep.directb2s", "backglass 1");
+        curator.Put("Keep.ini", "curator's view");
+        curator.Put("Mine.vpx", "mine 1");
+        curator.Put("Move.vpx", "a table that will move");
+        curator.Put("Gone.vpx", "gone");
+        curator.Put("Gone.vbs", "gone script");
+        curator.Put("Edited.vpx", "edited 1");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 5, Added: 5), server.Reports[^1]);
+        Assert.Equal("curator's view", follower.Read("Keep.ini")); // this VPin had none
+
+        // the member changes two tables and their view of a third
+        follower.Put("Mine.vpx", "mine, changed by the member");
+        follower.Put("Edited.vpx", "edited by the member");
+        follower.Put("Keep.ini", "my own view");
+        follower.Put("Move.ini", "my view of the moving table");
+
+        // the curator updates, moves and removes
+        curator.Put("Keep.vpx", "keep 2");
+        curator.Put("Keep.ini", "curator's new view");
+        File.Delete(curator.At("Keep.directb2s"));
+        curator.Put("Mine.vpx", "mine 2");
+        Directory.CreateDirectory(curator.At("Williams"));
+        File.Move(curator.At("Move.vpx"), curator.At("Williams/Move.vpx"));
+        File.Delete(curator.At("Gone.vpx"));
+        File.Delete(curator.At("Gone.vbs"));
+        File.Delete(curator.At("Edited.vpx"));
+        await curator.PassAsync(LibraryVPin.Curator, 1, note: null);
+        if (server.Published!.List.Number == 1) // two of five tables gone: held until the curator says so
+            await curator.PassAsync(LibraryVPin.Curator, 1, note: server.Reports[^1].Confirm);
+        Assert.Equal(2, server.Published.List.Number);
+
+        var downloads = server.Downloads;
+        var changed = new List<(string, string?)>();
+        follower.Worker.TableChanged = (from, to) => changed.Add((Path.GetFileName(from), to is null ? null : Path.GetRelativePath(follower.Tables, to)));
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        var report = server.Reports[^1];
+        Assert.Equal((0, 1, 2), (report.ToGet, report.Differ, report.Same));
+        Assert.Equal((0, 1, 1), (report.Added, report.Updated, report.Removed));
+        Assert.Equal(1, server.Downloads - downloads); // only the new Keep.vpx; the moved table was not fetched again
+
+        Assert.Equal("keep 2", follower.Read("Keep.vpx"));
+        Assert.Null(follower.Read("Keep.directb2s"));                     // left the table with the update
+        Assert.Equal("my own view", follower.Read("Keep.ini"));            // the view is never changed
+        Assert.Equal("mine, changed by the member", follower.Read("Mine.vpx"));
+        Assert.Null(follower.Read("Move.vpx"));
+        Assert.Equal("a table that will move", follower.Read("Williams/Move.vpx"));
+        Assert.Equal("my view of the moving table", follower.Read("Williams/Move.ini"));
+        Assert.Null(follower.Read("Gone.vpx"));
+        Assert.Null(follower.Read("Gone.vbs"));
+        Assert.Equal("edited by the member", follower.Read("Edited.vpx")); // no longer the library's: left alone
+        Assert.Equal(["Gone.vbs.pinbot-bak", "Gone.vpx.pinbot-bak", "Keep.directb2s.pinbot-bak", "Keep.vpx.pinbot-bak"], follower.Backups());
+        // what PinBot remembered about a replaced, moved or removed table file is told to the watcher
+        Assert.Contains(("Keep.vpx", (string?)null), changed);
+        Assert.Contains(("Move.vpx", @"Williams\Move.vpx"), changed);
+        Assert.Contains(("Gone.vpx", (string?)null), changed);
+        Assert.Equal(3, changed.Count);
+        // backups are no tables to anything that looks for them
+        Assert.Empty(Directory.GetFiles(Path.Combine(follower.Tables, LibraryInstaller.BackupFolder), "*.vpx", SearchOption.AllDirectories));
+        Assert.DoesNotContain(LibraryFolder.Tables(follower.Tables), t => t.Contains(LibraryInstaller.BackupFolder));
+    }
+
+    [Fact]
+    public async Task ROM_and_colour_files_go_where_PinMAME_looks_and_never_over_the_members_own()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        foreach (var (table, rom) in new[] { ("AFM", "afm_113b"), ("AFM mod", "afm_113b"), ("MM", "mm_109c"), ("TZ", "tz_94h") })
+        {
+            curator.Put(table + ".vpx", "table " + table);
+            curator.Uses(table + ".vpx", rom);
+            File.WriteAllText(Path.Combine(curator.Roms, rom + ".zip"), "rom " + rom);
+        }
+        Directory.CreateDirectory(Path.Combine(curator.PinMame, "altcolor", "afm_113b"));
+        File.WriteAllText(Path.Combine(curator.PinMame, "altcolor", "afm_113b", "pin2dmd.pal"), "palette");
+        File.WriteAllText(Path.Combine(curator.PinMame, "altcolor", "afm_113b", "readme.txt"), "not a colour file");
+        curator.Put("EM.vpx", "a table without a ROM");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        var list = LibraryList.Parse(server.Published!.List.List)!;
+        Assert.Null(LibraryCheck.ListProblem(list));
+        Assert.Equal(["AFM.vpx", "afm_113b.zip", "afm_113b/pin2dmd.pal"], list.Tables.Single(t => t.Name == "AFM").Files.Select(f => f.Place));
+        Assert.Equal(["EM.vpx"], list.Tables.Single(t => t.Name == "EM").Files.Select(f => f.Place));
+
+        // a follower with its own, different mm_109c.zip
+        var follower = new VPin(server);
+        File.WriteAllText(Path.Combine(follower.Roms, "mm_109c.zip"), "the member's own rom");
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 5, Added: 5), server.Reports[^1]);
+        Assert.Equal("rom afm_113b", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
+        Assert.Equal("the member's own rom", File.ReadAllText(Path.Combine(follower.Roms, "mm_109c.zip")));
+        Assert.Equal("palette", File.ReadAllText(Path.Combine(follower.PinMame, "altcolor", "afm_113b", "pin2dmd.pal")));
+        Assert.False(File.Exists(Path.Combine(follower.PinMame, "altcolor", "afm_113b", "readme.txt")));
+
+        // the curator's ROM changes and a table leaves: the library's own copy is replaced, and no ROM is ever removed
+        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom afm_113b, fixed");
+        File.WriteAllText(Path.Combine(curator.Roms, "mm_109c.zip"), "rom mm_109c, fixed");
+        File.Delete(curator.At("TZ.vpx"));
+        // a ROM whose NVRAM a competition holds here waits until the competition ended
+        var held = true;
+        follower.Worker.RomHeld = rom => held && rom == "afm_113b";
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("rom afm_113b", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
+        held = false;
+        follower.Worker.Notify(2, LibraryVPin.Follower, "again");
+        await follower.PassAsync(LibraryVPin.Follower, 2, "again");
+        Assert.Equal("rom afm_113b, fixed", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
+        Assert.Equal("the member's own rom", File.ReadAllText(Path.Combine(follower.Roms, "mm_109c.zip")));
+        Assert.Null(follower.Read("TZ.vpx"));
+        Assert.Equal("rom tz_94h", File.ReadAllText(Path.Combine(follower.Roms, "tz_94h.zip")));
+        Assert.Equal(["afm_113b.zip.pinbot-bak"], Directory.GetFiles(Path.Combine(follower.Roms, LibraryInstaller.BackupFolder), "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+
+        // a VPin without a ROM folder gets the tables only: no PinMAME folder is ever made
+        var bare = new VPin(server, pinmame: false);
+        await bare.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("table AFM", bare.Read("AFM.vpx"));
+        Assert.Empty(Directory.GetFileSystemEntries(bare.PinMame));
+    }
+
+    [Fact]
+    public async Task A_table_that_starts_stops_a_download_and_an_upload_which_continue_where_they_stopped()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        var big = new byte[LibraryWorker.PartBytes * 2 + 1000];
+        new Random(7).NextBytes(big);
+        File.WriteAllBytes(curator.At("Big.vpx"), big);
+
+        // a table starts on the curator's VPin after the first part went up
+        server.OnUpload = () => curator.Worker.SetIdle(false, 0);
+        await Assert.ThrowsAsync<LibraryPausedException>(() => curator.PassAsync(LibraryVPin.Curator, 0));
+        Assert.Null(server.Published);
+        Assert.Equal(1, server.Uploads);
+        server.OnUpload = null;
+        curator.Worker.SetIdle(true, int.MaxValue);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        Assert.Equal(1, server.Published!.List.Number);
+        Assert.Equal(3, server.Uploads); // the first part was not sent again
+        Assert.Equal(big, server.Files.Values.Single());
+
+        // the same on the follower: the part stays next to the destination, and the table is not there until it is whole
+        var ranges = new List<string>();
+        server.OnDownload = r => { ranges.Add(r); follower.Worker.SetIdle(false, 0); };
+        await Assert.ThrowsAsync<LibraryPausedException>(() => follower.PassAsync(LibraryVPin.Follower, 1));
+        Assert.False(File.Exists(follower.At("Big.vpx")));
+        Assert.Equal(LibraryWorker.PartBytes, new FileInfo(follower.At("Big.vpx") + LibraryInstaller.TmpSuffix).Length);
+        server.OnDownload = ranges.Add;
+        follower.Worker.SetIdle(true, int.MaxValue);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(big, File.ReadAllBytes(follower.At("Big.vpx")));
+        Assert.Equal($"{LibraryWorker.PartBytes}-{LibraryWorker.PartBytes * 2 - 1}", ranges[1]);
+        Assert.Equal(3, ranges.Count);
+        Assert.False(File.Exists(follower.At("Big.vpx") + LibraryInstaller.TmpSuffix));
+        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1), server.Reports[^1]);
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_follower_only_compares_and_says_what_waits()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        curator.Put("B.vpx", "table B");
+        follower.Put("A.vpx", "table A");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:0");
+        Assert.Equal(new LibraryReport(1, ToGet: 1, Same: 1, Waiting: 1), server.Reports[^1]);
+        Assert.Equal(0, server.Downloads);
+        Assert.Null(follower.Read("B.vpx"));
+        // switched to automatic: it gets the table
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:0");
+        Assert.Equal("table B", follower.Read("B.vpx"));
+    }
+
+    [Fact]
+    public async Task A_list_that_lost_much_is_held_back_until_the_curator_says_to_publish_it()
     {
         var server = new FakeServer();
         var curator = new VPin(server);
@@ -403,11 +716,13 @@ public class LibraryWorkerTests
         Assert.Equal(1, server.Published!.List.Number);
         Assert.Empty(server.Reports); // nothing held, nothing to say
 
-        // three of ten tables gone: not published, and the server is told why
+        // three of ten tables gone: not published, and the server is told why and which list is held
         foreach (var i in new[] { 1, 2, 3 }) File.Delete(Path.Combine(curator.Tables, $"Table {i}.vpx"));
         var store = await curator.PassAsync(LibraryVPin.Curator, 1);
         Assert.Equal((1, 1), (server.Published.List.Number, store.Number));
         Assert.Contains("3 of 10 tables would be removed", server.Reports[^1].Problem);
+        var heldSha = server.Reports[^1].Confirm;
+        Assert.Equal(64, heldSha?.Length);
         var reports = server.Reports.Count;
         await curator.PassAsync(LibraryVPin.Curator, 1); // still held: told once
         Assert.Equal(reports, server.Reports.Count);
@@ -418,11 +733,78 @@ public class LibraryWorkerTests
         Assert.Equal(2, server.Published.List.Number);
         Assert.Equal(8, LibraryList.Parse(server.Published.List.List)!.Tables.Count);
 
+        // four more go: held; a yes for another list changes nothing; the curator's yes for exactly this one publishes it
+        foreach (var i in new[] { 4, 5, 6, 7 }) File.Delete(Path.Combine(curator.Tables, $"Table {i}.vpx"));
+        await curator.PassAsync(LibraryVPin.Curator, 2, note: heldSha);
+        Assert.Equal(2, server.Published.List.Number);
+        Assert.NotEqual(heldSha, server.Reports[^1].Confirm);
+        await curator.PassAsync(LibraryVPin.Curator, 2, note: server.Reports[^1].Confirm);
+        Assert.Equal(3, server.Published.List.Number);
+        Assert.Equal(4, LibraryList.Parse(server.Published.List.List)!.Tables.Count);
+
+        // the server has no room: nothing is published, and the reason is passed on
+        curator.Put("New.vpx", "a new table");
+        server.NoRoom = "the library would be larger than the server allows (200 GB)";
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        Assert.Equal(3, server.Published.List.Number);
+        Assert.Contains("larger than the server allows", server.Reports[^1].Problem);
+        server.NoRoom = null;
+
         // the folder can't be reached (an unplugged drive): nothing is published
         Directory.Move(curator.Tables, curator.Tables + "-unplugged");
-        await curator.PassAsync(LibraryVPin.Curator, 2);
-        Assert.Equal(2, server.Published.List.Number);
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        Assert.Equal(3, server.Published.List.Number);
         Assert.Contains("can't be reached", server.Reports[^1].Problem);
+    }
+
+    [Fact]
+    public async Task Backups_are_kept_small_and_a_full_disk_stops_a_table_before_anything_is_written()
+    {
+        var home = TestData.TempDir();
+        var root = TestData.TempDir();
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", home);
+        try
+        {
+            var cache = new HashCache(Path.Combine(home, "c.json"));
+            var content = new Dictionary<string, string>();
+            LibraryList Version(int n)
+            {
+                var text = $"version {n} " + new string('x', 1000);
+                var sha = UpdateSigning.Sha256Hex(text);
+                content[sha] = text;
+                return new LibraryList([new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "T.vpx", text.Length, sha)])]);
+            }
+            Task Fetch(LibraryFile f, string tmp, CancellationToken ct) => File.WriteAllTextAsync(tmp, content[f.Sha256], ct);
+            LibraryInstaller Installer(long keepFree = 0) => new(root, LibraryRecords.Load(), cache, () => true, _ => null, Fetch)
+                { MaxBackupBytes = 2500, KeepFreeBytes = keepFree };
+
+            var aged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int n = 1; n <= 5; n++)
+            {
+                var did = await Installer().RunAsync(Version(n), install: true);
+                Assert.Null(did.Problem);
+                // each pass has its own backup folder; make the earlier ones older than the next
+                foreach (var d in Directory.Exists(Path.Combine(root, LibraryInstaller.BackupFolder)) ? Directory.GetDirectories(Path.Combine(root, LibraryInstaller.BackupFolder)) : [])
+                    if (aged.Add(d))
+                    {
+                        var older = Path.Combine(Path.GetDirectoryName(d)!, DateTime.UtcNow.AddHours(n - 10).ToString("yyyyMMdd-HHmmss"));
+                        Directory.Move(d, older);
+                        aged.Add(older);
+                    }
+            }
+            Assert.StartsWith("version 5", File.ReadAllText(Path.Combine(root, "T.vpx")));
+            // four backups of about 1 KB were made, 2.5 KB may stay: the two oldest went
+            Assert.Equal(2, Directory.GetDirectories(Path.Combine(root, LibraryInstaller.BackupFolder)).Length);
+
+            // not enough room for the next table: nothing is fetched, and the table stays as it is
+            var full = await Installer(keepFree: long.MaxValue / 2).RunAsync(Version(6), install: true);
+            Assert.Contains("not enough free space", full.Problem);
+            Assert.True(full.Later);
+            Assert.StartsWith("version 5", File.ReadAllText(Path.Combine(root, "T.vpx")));
+            Assert.Empty(Directory.GetFiles(root, "*" + LibraryInstaller.TmpSuffix));
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
 
     /// <summary>Until the server names this VPin the curator's or a follower, the library does nothing at all.</summary>
@@ -475,11 +857,12 @@ public class LibraryWorkerTests
         var tables = TestData.TempDir();
         File.WriteAllText(Path.Combine(tables, "A.vpx"), "table A");
         File.WriteAllText(Path.Combine(home, "library.json"), "{ not json");
+        File.WriteAllText(Path.Combine(home, "library-files.json"), "{ not json");
         var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
         Environment.SetEnvironmentVariable("PINBOT_HOME", home);
         try
         {
-            var worker = new LibraryWorker(down, [tables]);
+            var worker = new LibraryWorker(down, new Installations([], [tables], [], []));
             using var cts = new CancellationTokenSource();
             var run = worker.RunAsync(cts.Token);
             worker.SetIdle(true, int.MaxValue);

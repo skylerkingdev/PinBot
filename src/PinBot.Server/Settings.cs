@@ -31,6 +31,10 @@ public static class Settings
     public const string LibraryCurator = "library_curator";
     /// <summary>Why the curator's VPin held its last list back (e.g. many tables gone); empty: nothing held.</summary>
     public const string LibraryHold = "library_hold";
+    /// <summary>The hash of a held-back list the curator may confirm; the hash they were last asked about; the hash they confirmed.</summary>
+    public const string LibraryHoldSha = "library_hold_sha";
+    public const string LibraryHoldAsked = "library_hold_asked";
+    public const string LibraryConfirmed = "library_confirmed";
 
     public static Task<string?> GetAsync(NpgsqlConnection conn, string key) =>
         conn.ExecuteScalarAsync<string?>("SELECT value FROM setting WHERE key = @key", new { key });

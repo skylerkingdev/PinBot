@@ -1,6 +1,8 @@
+using System.Text.Json.Nodes;
 using Dapper;
 using Npgsql;
 using PinBot.Contracts;
+using PinBot.Server.Discord;
 
 namespace PinBot.Server.Library;
 
@@ -9,26 +11,39 @@ namespace PinBot.Server.Library;
 /// <param name="PublicKey">the key the current list is signed with (null: none published yet)</param>
 /// <param name="Number">the current list's number (0: none published yet)</param>
 /// <param name="Followers">the VPins that follow, with their mode ("auto" or "manual")</param>
-public sealed record LibraryState(string? Curator, string? PublicKey, long Number, IReadOnlyDictionary<string, string> Followers)
+/// <param name="Files">the files of the current list (SHA-256 and size): the only ones served</param>
+/// <param name="Confirmed">the hash of a held-back list the curator said to publish anyway</param>
+/// <param name="Answers">goes up when a member answers a library question in Discord, so their VPin looks again</param>
+public sealed record LibraryState(string? Curator, string? PublicKey, long Number, IReadOnlyDictionary<string, string> Followers,
+    IReadOnlyDictionary<string, long> Files, string? Confirmed = null, long Answers = 0)
 {
-    public static readonly LibraryState Off = new(null, null, 0, new Dictionary<string, string>());
+    public static readonly LibraryState Off = new(null, null, 0, new Dictionary<string, string>(), new Dictionary<string, long>());
 
     public bool On => Curator is not null;
 
     /// <summary>"curator", "follower" or null (off, or this VPin has no part in it).</summary>
     public string? RoleOf(string cabinet) =>
         !On ? null : cabinet == Curator ? LibraryVPin.Curator : Followers.ContainsKey(cabinet) ? LibraryVPin.Follower : null;
+
+    /// <summary>What a VPin's waiting request carries besides the number: when it changes, the VPin looks at the library again.</summary>
+    public string? NoteFor(string cabinet) => RoleOf(cabinet) switch
+    {
+        LibraryVPin.Curator => Confirmed,
+        LibraryVPin.Follower => $"{Followers[cabinet]}:{Answers}",
+        _ => null,
+    };
 }
 
-public enum PublishResult { Stored, Off, NotCurator, Invalid, BadSignature, NotNewer }
+public enum PublishResult { Stored, Off, NotCurator, Invalid, BadSignature, NotNewer, TooLarge, NoSpace, FilesMissing }
 
 /// <summary>
-/// The Library (docs/LIBRARY.md), build step 1: who the curator is, the one signed list, and who follows. Registered
-/// always and idle until a manager picks the curator's VPin: then it only answers its own endpoints and commands.
-/// Walled off like the VPS catalog: nothing here is needed by competitions, and a failure here leaves Library off
-/// without touching anything else. No table files are kept or served yet.
+/// The Library (docs/LIBRARY.md): who the curator is, the one signed list, its files, and who follows. Registered always
+/// and idle until a manager picks the curator's VPin: then it only answers its own endpoints and commands, and sends its
+/// own direct messages. Walled off like the VPS catalog: nothing here is needed by competitions, and a failure here
+/// leaves Library off without touching anything else.
 /// </summary>
-public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<LibraryService> log) : BackgroundService
+public sealed class LibraryService(Db db, CompetitionChanges changes, LibraryStorage storage, IDiscordApi api, DiscordOptions discord,
+    ILogger<LibraryService> log) : BackgroundService
 {
     /// <summary>The largest list accepted (its JSON text). A few thousand tables are well under 2 MB.</summary>
     public const int MaxListChars = 8 * 1024 * 1024;
@@ -36,9 +51,15 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
 
     volatile LibraryState _state = LibraryState.Off;
     bool _loaded;
+    readonly SemaphoreSlim _wake = new(0);
 
-    /// <summary>The state in memory. Off until the first load, and whenever no curator is set.</summary>
+    /// <summary>The state in memory. Off until the first load, and whenever no curator is set or no folder is there.</summary>
     public LibraryState Current => _state;
+
+    public LibraryStorage Storage => storage;
+
+    /// <summary>A direct message is due (a question, an answer, a summary): the notice pass runs now.</summary>
+    public void Wake() { if (_wake.CurrentCount == 0) _wake.Release(); }
 
     /// <summary>Loads the state before the server answers requests; if that fails, <see cref="ExecuteAsync"/> keeps trying.</summary>
     public override async Task StartAsync(CancellationToken ct)
@@ -49,11 +70,23 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
 
     protected override async Task ExecuteAsync(CancellationToken stop)
     {
-        while (!_loaded && !stop.IsCancellationRequested)
+        while (!stop.IsCancellationRequested)
         {
-            try { await Task.Delay(TimeSpan.FromMinutes(1), stop); }
+            try
+            {
+                // off: nothing to do until something wakes it; on: its own messages, at most every minute
+                await _wake.WaitAsync(_loaded && !_state.On ? Timeout.InfiniteTimeSpan : TimeSpan.FromMinutes(1), stop);
+            }
             catch (OperationCanceledException) { return; }
-            await TryLoadAsync();
+            if (!_loaded) { await TryLoadAsync(); continue; }
+            if (!_state.On || !discord.Enabled || !discord.RunBackground) continue;
+            try { await NotifyOnceAsync(stop); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                // never fatal, and never anyone else's problem: tried again at the next pass
+                log.LogWarning("Library notices not sent: {Message}", ex.Message);
+            }
         }
     }
 
@@ -72,18 +105,30 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
         }
     }
 
+    long _answers;
+
     /// <summary>Reads the state from the database into memory. Called at start and after every change made here.</summary>
     public async Task ReloadAsync(NpgsqlConnection conn)
     {
         var curator = await Settings.GetAsync(conn, Settings.LibraryCurator);
         if (string.IsNullOrEmpty(curator)) { _state = LibraryState.Off; return; }
-        var list = await conn.QueryFirstOrDefaultAsync<(string PublicKey, long Number)?>(
-            "SELECT public_key, number FROM library_list WHERE id = 1 AND cabinet_id = @curator", new { curator });
+        if (storage.Problem() is { } problem)
+        {
+            // a curator is set but the folder is gone (the volume was taken out of the compose file): off until it is back
+            log.LogWarning("Library is set up but stays off: {Problem}", problem);
+            _state = LibraryState.Off;
+            return;
+        }
+        var list = await conn.QueryFirstOrDefaultAsync<(string PublicKey, long Number, string List)?>(
+            "SELECT public_key, number, list FROM library_list WHERE id = 1 AND cabinet_id = @curator", new { curator });
         var followers = (await conn.QueryAsync<(string Cabinet, string Mode)>("""
             SELECT f.cabinet_id, f.mode FROM library_follow f JOIN cabinet c ON c.id = f.cabinet_id
             WHERE c.revoked_at_utc IS NULL AND f.cabinet_id <> @curator
             """, new { curator })).ToDictionary(f => f.Cabinet, f => f.Mode);
-        _state = new LibraryState(curator, list?.PublicKey, list?.Number ?? 0, followers);
+        var files = list is { } l && LibraryList.Parse(l.List) is { } parsed ? FilesOf(parsed) ?? [] : [];
+        var confirmed = await Settings.GetAsync(conn, Settings.LibraryConfirmed);
+        _state = new LibraryState(curator, list?.PublicKey, list?.Number ?? 0, followers, files,
+            string.IsNullOrEmpty(confirmed) ? null : confirmed, Interlocked.Read(ref _answers));
     }
 
     /// <summary>After a change: memory follows the database, and waiting VPins hear about it within seconds.</summary>
@@ -91,22 +136,49 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
     {
         await ReloadAsync(conn);
         changes.Notify();
+        Wake();
+    }
+
+    /// <summary>A member answered in Discord: every follower's waiting request carries a new note, so its VPin looks again.</summary>
+    public async Task AnsweredAsync(NpgsqlConnection conn)
+    {
+        Interlocked.Increment(ref _answers);
+        await ChangedAsync(conn);
+    }
+
+    /// <summary>Each distinct file of a list with its size, or null when the list names a file wrongly.</summary>
+    static Dictionary<string, long>? FilesOf(LibraryList list)
+    {
+        var files = new Dictionary<string, long>();
+        foreach (var f in list.Tables.SelectMany(t => t?.Files ?? []))
+        {
+            if (f is null || !LibraryStorage.IsHash(f.Sha256) || f.Size is < 0 or > LibraryStorage.MaxFileBytes) return null;
+            if (files.TryGetValue(f.Sha256, out var size) && size != f.Size) return null;
+            files[f.Sha256] = f.Size;
+        }
+        return files;
     }
 
     /// <summary>
-    /// Turns Library on with this VPin as the curator's, or off (null). Another curator's list is dropped: it was signed
-    /// with a key the new curator's VPin doesn't have. Who follows is kept.
+    /// Turns Library on with this VPin as the curator's, or off (null). Another curator's list is dropped with its
+    /// files: it was signed with a key the new curator's VPin doesn't have. Who follows is kept.
     /// </summary>
     public async Task SetCuratorAsync(NpgsqlConnection conn, string? cabinet)
     {
         await using var tx = await conn.BeginTransactionAsync();
-        await conn.ExecuteAsync("DELETE FROM library_list WHERE cabinet_id <> @cabinet", new { cabinet = cabinet ?? "" }, tx);
+        var dropped = await conn.ExecuteAsync("DELETE FROM library_list WHERE cabinet_id <> @cabinet", new { cabinet = cabinet ?? "" }, tx);
         if (cabinet is not null) await conn.ExecuteAsync("DELETE FROM library_follow WHERE cabinet_id = @cabinet", new { cabinet }, tx);
         await conn.ExecuteAsync("""
-            INSERT INTO setting (key, value) VALUES (@curatorKey, @curator), (@holdKey, '')
+            INSERT INTO setting (key, value) VALUES (@curatorKey, @curator), (@holdKey, ''), (@holdShaKey, ''), (@askedKey, ''), (@confirmedKey, '')
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-            """, new { curatorKey = Settings.LibraryCurator, curator = cabinet ?? "", holdKey = Settings.LibraryHold }, tx);
+            """, new
+        {
+            curatorKey = Settings.LibraryCurator, curator = cabinet ?? "", holdKey = Settings.LibraryHold, holdShaKey = Settings.LibraryHoldSha,
+            askedKey = Settings.LibraryHoldAsked, confirmedKey = Settings.LibraryConfirmed,
+        }, tx);
         await tx.CommitAsync();
+        _plan = null;
+        if (dropped > 0 || cabinet is null) Tidy(new HashSet<string>());
         await ChangedAsync(conn);
     }
 
@@ -132,20 +204,81 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
         return n;
     }
 
+    // ---------------- the curator's VPin: files, then the list ----------------
+
+    sealed record Plan(string Cabinet, string ListSha, Dictionary<string, long> Files);
+
+    /// <summary>The list the curator's VPin is uploading files for. Only files it names are taken.</summary>
+    volatile Plan? _plan;
+
+    /// <summary>Checks a list the way publishing does, without storing it. Returns its files.</summary>
+    async Task<(PublishResult Result, Dictionary<string, long>? Files)> CheckAsync(NpgsqlConnection conn, string cabinet, LibraryPublishRequest req)
+    {
+        var state = _state;
+        if (!state.On) return (PublishResult.Off, null);
+        if (cabinet != state.Curator) return (PublishResult.NotCurator, null);
+        if (req is not { PublicKey.Length: > 0 and <= 400, List: { Number: > 0, List.Length: > 0 and <= MaxListChars, Signature.Length: > 0 and <= 400 } signed })
+            return (PublishResult.Invalid, null);
+        if (LibraryList.Parse(signed.List) is not { Tables.Count: <= MaxTables } list || list.Tables.Any(t => t?.Files is null))
+            return (PublishResult.Invalid, null);
+        if (FilesOf(list) is not { } files) return (PublishResult.Invalid, null);
+        if (!UpdateSigning.VerifyLibrary(signed, req.PublicKey)) return (PublishResult.BadSignature, null);
+        var newer = await conn.ExecuteScalarAsync<bool>("""
+            SELECT NOT EXISTS (SELECT 1 FROM library_list WHERE id = 1 AND cabinet_id = @cabinet AND public_key = @PublicKey AND number >= @Number)
+            """, new { cabinet, req.PublicKey, signed.Number });
+        return (newer ? PublishResult.Stored : PublishResult.NotNewer, files);
+    }
+
     /// <summary>
-    /// Stores a new list from the curator's VPin. The signature must match the key sent with it; with the same key as
-    /// the list before, the number must be higher. A new key (the curator's VPin was set up again) starts over.
+    /// The curator's VPin says which list it is about to publish. The server checks it, and that its files fit (the size
+    /// limit, and free space left on the disk), and answers with the files it still needs and how much of each it has.
+    /// </summary>
+    public async Task<(PublishResult Result, LibraryUploadPlan? Plan, string? Why)> PlanAsync(NpgsqlConnection conn, string cabinet, LibraryPublishRequest req)
+    {
+        var (result, files) = await CheckAsync(conn, cabinet, req);
+        if (result != PublishResult.Stored || files is null) return (result, null, null);
+        var total = files.Values.Sum();
+        if (total > storage.Options.MaxBytes)
+            return (PublishResult.TooLarge, null, $"the library would take {Gb(total)} on the server, and its limit is {Gb(storage.Options.MaxBytes)}: the list was not published");
+        // an empty file has nothing to send: it is made here (and still only kept if its hash is the empty file's)
+        foreach (var empty in files.Where(f => f.Value == 0 && storage.PathOf(f.Key, 0) is null))
+            await storage.AppendAsync(empty.Key, 0, 0, Stream.Null, CancellationToken.None);
+        var needs = files.Select(f => new LibraryNeed(f.Key, f.Value, storage.Have(f.Key, f.Value))).Where(n => n.Have < n.Size).ToList();
+        var missing = needs.Sum(n => n.Size - n.Have);
+        if (missing > 0 && storage.FreeBytes() is { } free && free - missing < storage.Options.MinFreeBytes)
+            return (PublishResult.NoSpace, null,
+                $"the server's library disk has {Gb(free)} free, and {Gb(missing)} more would leave less than the {Gb(storage.Options.MinFreeBytes)} it keeps free: the list was not published");
+        _plan = new Plan(cabinet, req.List.ListSha256, files);
+        return (PublishResult.Stored, new LibraryUploadPlan(needs), null);
+    }
+
+    static string Gb(long bytes) => $"{bytes / (double)(1L << 30):0.#} GB";
+
+    /// <summary>A part of a file of the list being uploaded. Anything the list doesn't name is refused.</summary>
+    public async Task<(int Status, LibraryPartResult? Result, string? Why)> PartAsync(string cabinet, string sha, long offset, Stream body, CancellationToken ct)
+    {
+        var state = _state;
+        if (!state.On) return (StatusCodes.Status404NotFound, null, null);
+        if (cabinet != state.Curator) return (StatusCodes.Status403Forbidden, null, null);
+        if (_plan is not { } plan || plan.Cabinet != cabinet || !plan.Files.TryGetValue(sha, out var size))
+            return (StatusCodes.Status409Conflict, null, "this file is not part of the list being uploaded");
+        var (have, _, refused) = await storage.AppendAsync(sha, size, offset, body, ct);
+        return refused is null ? (StatusCodes.Status200OK, new LibraryPartResult(have), null) : (StatusCodes.Status409Conflict, new LibraryPartResult(have), refused);
+    }
+
+    /// <summary>
+    /// Stores a new list from the curator's VPin, once every file it names is here. The signature must match the key
+    /// sent with it; with the same key as the list before, the number must be higher. A new key (the curator's VPin was
+    /// set up again) starts over. Files the new list doesn't name are removed.
     /// </summary>
     public async Task<PublishResult> PublishAsync(NpgsqlConnection conn, string cabinet, LibraryPublishRequest req, DateTime now)
     {
-        var state = _state;
-        if (!state.On) return PublishResult.Off;
-        if (cabinet != state.Curator) return PublishResult.NotCurator;
-        if (req is not { PublicKey.Length: > 0 and <= 400, List: { Number: > 0, List.Length: > 0 and <= MaxListChars, Signature.Length: > 0 and <= 400 } signed })
-            return PublishResult.Invalid;
-        if (LibraryList.Parse(signed.List) is not { Tables.Count: <= MaxTables } list || list.Tables.Any(t => t?.Files is null))
-            return PublishResult.Invalid;
-        if (!UpdateSigning.VerifyLibrary(signed, req.PublicKey)) return PublishResult.BadSignature;
+        var (result, files) = await CheckAsync(conn, cabinet, req);
+        if (result != PublishResult.Stored || files is null) return result;
+        if (files.Any(f => storage.PathOf(f.Key, f.Value) is null)) return PublishResult.FilesMissing;
+        var signed = req.List;
+        var tables = LibraryList.Parse(signed.List)!.Tables.Count;
+        var keyBefore = _state.PublicKey;
         // the number check and the write are one statement, so two publishes can't both win
         var stored = await conn.ExecuteAsync("""
             INSERT INTO library_list (id, cabinet_id, public_key, number, list, signature, tables, published_at_utc)
@@ -154,13 +287,29 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
                 list = EXCLUDED.list, signature = EXCLUDED.signature, tables = EXCLUDED.tables, published_at_utc = EXCLUDED.published_at_utc
             WHERE library_list.cabinet_id <> EXCLUDED.cabinet_id OR library_list.public_key <> EXCLUDED.public_key
                OR library_list.number < EXCLUDED.number
-            """, new { cabinet, req.PublicKey, signed.Number, signed.List, signed.Signature, tables = list.Tables.Count, now });
+            """, new { cabinet, req.PublicKey, signed.Number, signed.List, signed.Signature, tables, now });
         if (stored == 0) return PublishResult.NotNewer;
-        await Settings.SetAsync(conn, Settings.LibraryHold, "");
+        await conn.ExecuteAsync("""
+            INSERT INTO setting (key, value) VALUES (@hold, ''), (@holdSha, ''), (@asked, ''), (@confirmed, '')
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+            """, new { hold = Settings.LibraryHold, holdSha = Settings.LibraryHoldSha, asked = Settings.LibraryHoldAsked, confirmed = Settings.LibraryConfirmed });
+        // followers took the old key from this server: each member is told that it changed
+        if (keyBefore is not null && keyBefore != req.PublicKey)
+            await conn.ExecuteAsync("UPDATE library_follow SET key_notice = @key", new { key = UpdateSigning.ShortKey(req.PublicKey) });
+        _plan = null;
         await ChangedAsync(conn);
-        log.LogInformation("Library: list {Number} published by {Cabinet}: {Tables} tables, key {Key}",
-            signed.Number, cabinet, list.Tables.Count, UpdateSigning.ShortKey(req.PublicKey));
+        Tidy(files.Keys.ToHashSet());
+        Wake();
+        log.LogInformation("Library: list {Number} published by {Cabinet}: {Tables} tables, {Files} files, key {Key}",
+            signed.Number, cabinet, tables, files.Count, UpdateSigning.ShortKey(req.PublicKey));
         return PublishResult.Stored;
+    }
+
+    /// <summary>Only the current list's files stay on the server. A file that can't be removed now goes with the next list.</summary>
+    void Tidy(IReadOnlySet<string> keep)
+    {
+        try { storage.KeepOnly(keep); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.LogWarning("Library: old files not removed: {Message}", ex.Message); }
     }
 
     /// <summary>The current list for a VPin that has a part in the library; null list until one is published.</summary>
@@ -171,20 +320,146 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, ILogger<Li
         return row is { } r ? new(r.PublicKey, new SignedLibraryList(r.Number, r.List, r.Signature)) : new(null, null);
     }
 
-    /// <summary>What a VPin found: a follower's comparison, or why the curator's VPin held a list back.</summary>
+    static string? Short(string? text, int max = 300) => string.IsNullOrWhiteSpace(text) ? null : text.Trim() is { } t && t.Length > max ? t[..max] : text.Trim();
+
+    /// <summary>What a VPin found or did: a follower's comparison and what it installed, or why the curator's VPin held a list back.</summary>
     public async Task ReportAsync(NpgsqlConnection conn, string cabinet, string role, LibraryReport r, DateTime now)
     {
-        var problem = string.IsNullOrWhiteSpace(r.Problem) ? null : r.Problem.Trim() is { Length: > 300 } p ? p[..300] : r.Problem.Trim();
+        var problem = Short(r.Problem);
         if (role == LibraryVPin.Curator)
         {
-            await Settings.SetAsync(conn, Settings.LibraryHold, problem ?? "");
+            // a held list the curator can confirm names its hash; anything else (a full disk, no folder) is only shown
+            var sha = problem is not null && LibraryStorage.IsHash(r.Confirm) ? r.Confirm! : "";
+            await conn.ExecuteAsync("""
+                INSERT INTO setting (key, value) VALUES (@hold, @problem), (@holdSha, @sha)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                """, new { hold = Settings.LibraryHold, problem = problem ?? "", holdSha = Settings.LibraryHoldSha, sha });
             if (problem is not null) log.LogWarning("Library: the curator's VPin held its list back: {Problem}", problem);
+            if (sha.Length > 0) Wake();
             return;
         }
         await conn.ExecuteAsync("""
-            UPDATE library_follow SET reported_number = @Number, to_get = @toGet, differ = @differ, same = @same, problem = @problem, reported_at_utc = @now
+            UPDATE library_follow SET reported_number = @Number, to_get = @toGet, differ = @differ, same = @same, problem = @problem, reported_at_utc = @now,
+                added = added + @added, updated = updated + @updated, removed = removed + @removed
             WHERE cabinet_id = @cabinet
-            """, new { cabinet, r.Number, toGet = Math.Max(0, r.ToGet), differ = Math.Max(0, r.Differ), same = Math.Max(0, r.Same), problem, now });
+            """, new
+        {
+            cabinet, r.Number, toGet = Math.Max(0, r.ToGet), differ = Math.Max(0, r.Differ), same = Math.Max(0, r.Same), problem, now,
+            added = Math.Clamp(r.Added, 0, MaxTables), updated = Math.Clamp(r.Updated, 0, MaxTables), removed = Math.Clamp(r.Removed, 0, MaxTables),
+        });
+        if (r.Added > 0 || r.Updated > 0 || r.Removed > 0) Wake();
+    }
+
+    // ---------------- the library's own direct messages ----------------
+
+    public const string ConfirmButton = "lib:publish", KeepButton = "lib:keep";
+
+    /// <summary>
+    /// Sends what is due, each once: the question to the curator when a list was held back, a follower's "added 2
+    /// tables, updated 1", and the note that the curator's key changed. A member who can't be reached is not asked again.
+    /// </summary>
+    public async Task NotifyOnceAsync(CancellationToken ct)
+    {
+        var state = _state;
+        if (!state.On) return;
+        await using var conn = await db.OpenAsync();
+
+        // a list that lost much: the curator decides
+        var holdSha = await Settings.GetAsync(conn, Settings.LibraryHoldSha);
+        if (!string.IsNullOrEmpty(holdSha) && holdSha != await Settings.GetAsync(conn, Settings.LibraryHoldAsked))
+        {
+            var hold = await Settings.GetAsync(conn, Settings.LibraryHold) ?? "";
+            var owner = await conn.ExecuteScalarAsync<string?>($"SELECT {Players.OwnerOf("c")} FROM cabinet c WHERE c.id = @id", new { id = state.Curator });
+            if (owner is not null && await DmAsync(owner, new JsonObject
+                {
+                    ["content"] = $"⚠️ **The library was not updated.** {Interactions.Md(hold)}\n" +
+                                  "If a drive is unplugged or a folder was moved by mistake, put it back and nothing else is needed. " +
+                                  "If you really took these tables out, publish the new list: they are then removed from every follower's VPin (into its backups).",
+                    ["components"] = new JsonArray(new JsonObject
+                    {
+                        ["type"] = 1,
+                        ["components"] = new JsonArray(
+                            new JsonObject { ["type"] = 2, ["style"] = 4, ["label"] = "Publish the new list", ["custom_id"] = $"{ConfirmButton}:{holdSha[..16]}" },
+                            new JsonObject { ["type"] = 2, ["style"] = 2, ["label"] = "Keep the library as it is", ["custom_id"] = KeepButton }),
+                    }),
+                }, ct) is not false)
+                await Settings.SetAsync(conn, Settings.LibraryHoldAsked, holdSha);
+        }
+
+        // what each follower's VPin did, and a changed curator key
+        var rows = (await conn.QueryAsync<(string Cabinet, string Name, string? Owner, int Added, int Updated, int Removed, string? KeyNotice)>($"""
+            SELECT f.cabinet_id, c.name, {Players.OwnerOf("c")}, f.added, f.updated, f.removed, f.key_notice
+            FROM library_follow f JOIN cabinet c ON c.id = f.cabinet_id
+            WHERE f.added + f.updated + f.removed > 0 OR f.key_notice IS NOT NULL
+            """)).ToList();
+        foreach (var r in rows)
+        {
+            var cab = Interactions.Md(r.Name);
+            if (r.KeyNotice is { } key)
+            {
+                if (r.Owner is not null && await DmAsync(r.Owner, new JsonObject
+                    {
+                        ["content"] = $"📚 The library's curator key changed to `{key}`: the curator's VPin was set up again, or a manager picked another one. " +
+                                      $"**{cab}** follows the new key by itself. If nobody in your community did this, stop with `/pinbot library follow:stop` and ask.",
+                    }, ct) is false) return;
+                await conn.ExecuteAsync("UPDATE library_follow SET key_notice = NULL WHERE cabinet_id = @Cabinet AND key_notice = @key", new { r.Cabinet, key });
+            }
+            if (r.Added + r.Updated + r.Removed > 0)
+            {
+                if (r.Owner is not null && await DmAsync(r.Owner, new JsonObject { ["content"] = $"📚 **{cab}**: {Did(r.Added, r.Updated, r.Removed)} from the library." }, ct) is false)
+                    return;
+                await conn.ExecuteAsync("""
+                    UPDATE library_follow SET added = added - @Added, updated = updated - @Updated, removed = removed - @Removed WHERE cabinet_id = @Cabinet
+                    """, new { r.Cabinet, r.Added, r.Updated, r.Removed });
+            }
+        }
+    }
+
+    /// <summary>"added 2 tables, updated 1, removed 1".</summary>
+    internal static string Did(int added, int updated, int removed)
+    {
+        var parts = new List<string>();
+        if (added > 0) parts.Add($"added {added} table{(added == 1 ? "" : "s")}");
+        if (updated > 0) parts.Add($"updated {updated}");
+        if (removed > 0) parts.Add($"removed {removed}");
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>True: sent. Null: this member can't be sent messages (not tried again). False: Discord can't be reached now (tried again later).</summary>
+    internal async Task<bool?> DmAsync(string userId, JsonObject message, CancellationToken ct)
+    {
+        message["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() };
+        try
+        {
+            var dm = await api.OpenDmAsync(userId, ct);
+            await api.PostMessageAsync(dm, message, ct);
+            return true;
+        }
+        catch (DiscordRestException ex) when (ex.Status is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest)
+        {
+            log.LogInformation("Library: could not DM a member: {Message}", ex.Message);
+            return null;
+        }
+        catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
+        {
+            log.LogWarning("Library notice not sent: {Message}", ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>"Publish the new list" on the curator's question: their VPin publishes exactly the list it held back.</summary>
+    public async Task<string> ConfirmAsync(NpgsqlConnection conn, string shaStart, string userId)
+    {
+        var state = _state;
+        if (!state.On) return "The library is off.";
+        var owner = await conn.ExecuteScalarAsync<string?>($"SELECT {Players.OwnerOf("c")} FROM cabinet c WHERE c.id = @id", new { id = state.Curator });
+        if (owner != userId) return "Only the curator can decide this.";
+        var held = await Settings.GetAsync(conn, Settings.LibraryHoldSha);
+        if (string.IsNullOrEmpty(held) || !held.StartsWith(shaStart, StringComparison.Ordinal))
+            return "Nothing to publish here any more: the library folder changed again since this question.";
+        await Settings.SetAsync(conn, Settings.LibraryConfirmed, held);
+        await ChangedAsync(conn);
+        return "✅ The curator's VPin publishes the new list the next time no table is running on it.";
     }
 }
 
@@ -206,19 +481,41 @@ public static class LibraryEndpoints
             return Results.Ok(await service.ListAsync(conn));
         });
 
+        // the curator's VPin: which files of this list does the server still need?
+        library.MapPost("/upload", async (LibraryPublishRequest req, HttpContext ctx, Db db, LibraryService service) =>
+        {
+            if (!service.Current.On) return Results.NotFound();
+            await using var conn = await db.OpenAsync();
+            var (result, plan, why) = await service.PlanAsync(conn, ctx.CabinetId(), req);
+            return result == PublishResult.Stored ? Results.Ok(plan) : Refusal(result, why);
+        });
+
+        // one part of one file, at the place where the server's copy stops (it answers with that place when it differs)
+        library.MapPut("/upload/{sha}", async (string sha, long offset, HttpContext ctx, LibraryService service) =>
+        {
+            if (!service.Current.On) return Results.NotFound();
+            if (ctx.Request.ContentLength is > LibraryStorage.MaxPartBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            var (status, result, why) = await service.PartAsync(ctx.CabinetId(), sha, offset, ctx.Request.Body, ctx.RequestAborted);
+            if (why is not null) ctx.Response.Headers["X-PinBot-Why"] = why;
+            return result is null ? Results.StatusCode(status) : Results.Json(result, statusCode: status);
+        });
+
         library.MapPut("/list", async (LibraryPublishRequest req, HttpContext ctx, Db db, LibraryService service, TimeProvider clock) =>
         {
             if (!service.Current.On) return Results.NotFound();
             await using var conn = await db.OpenAsync();
-            return await service.PublishAsync(conn, ctx.CabinetId(), req, clock.GetUtcNow().UtcDateTime) switch
-            {
-                PublishResult.Stored => Results.NoContent(),
-                PublishResult.Off => Results.NotFound(),
-                PublishResult.NotCurator => Results.StatusCode(StatusCodes.Status403Forbidden),
-                PublishResult.NotNewer => Results.Conflict("a list with this number or a higher one is already published"),
-                PublishResult.BadSignature => Results.BadRequest("the signature does not match the list and key"),
-                _ => Results.BadRequest("not a library list"),
-            };
+            var result = await service.PublishAsync(conn, ctx.CabinetId(), req, clock.GetUtcNow().UtcDateTime);
+            return result == PublishResult.Stored ? Results.NoContent() : Refusal(result, null);
+        });
+
+        // a file of the current list, whole or from where a download stopped (Range)
+        library.MapGet("/file/{sha}", (string sha, HttpContext ctx, LibraryService service) =>
+        {
+            var state = service.Current;
+            if (!state.On) return Results.NotFound();
+            if (state.RoleOf(ctx.CabinetId()) is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!state.Files.TryGetValue(sha, out var size) || service.Storage.PathOf(sha, size) is not { } path) return Results.NotFound();
+            return Results.File(path, "application/octet-stream", enableRangeProcessing: true);
         });
 
         library.MapPut("/report", async (LibraryReport req, HttpContext ctx, Db db, LibraryService service, TimeProvider clock) =>
@@ -230,4 +527,16 @@ public static class LibraryEndpoints
             return Results.NoContent();
         });
     }
+
+    static IResult Refusal(PublishResult result, string? why) => result switch
+    {
+        PublishResult.Off => Results.NotFound(),
+        PublishResult.NotCurator => Results.StatusCode(StatusCodes.Status403Forbidden),
+        PublishResult.NotNewer => Results.Conflict("a list with this number or a higher one is already published"),
+        PublishResult.FilesMissing => Results.Conflict("the server does not have every file of this list yet"),
+        PublishResult.BadSignature => Results.BadRequest("the signature does not match the list and key"),
+        // the curator's VPin shows the reason on /pinbot library
+        PublishResult.TooLarge or PublishResult.NoSpace => Results.Json(new { why }, statusCode: StatusCodes.Status507InsufficientStorage),
+        _ => Results.BadRequest("not a library list"),
+    };
 }

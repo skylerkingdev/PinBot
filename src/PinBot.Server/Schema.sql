@@ -366,3 +366,11 @@ CREATE TABLE IF NOT EXISTS library_follow (
     problem         text,
     reported_at_utc timestamptz
 );
+
+-- v26: Library, step 2 (docs/LIBRARY.md): the server keeps the current list's files (in PinBot__Library__Dir, never in
+-- the database) and followers install them. What a follower's VPin did since its member was last told, and the short
+-- form of a new curator key the member is still to be told about.
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS added int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS updated int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS removed int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS key_notice text;

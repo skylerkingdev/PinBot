@@ -23,6 +23,9 @@ public sealed partial class SessionWatcher(
     /// <summary>The cabinet's tables; replaced as a whole when one is added, changed or played for the first time.</summary>
     volatile IReadOnlyList<TableInfo> _tables = initialTables;
 
+    /// <summary>The tables as known now. The list is never changed, only replaced, so another task may read it.</summary>
+    public IReadOnlyList<TableInfo> Tables => _tables;
+
     static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(60);
     static readonly TimeSpan MaxSyncBackoff = TimeSpan.FromMinutes(2); // the server is back within minutes after an update
     DateTime _nextSync = DateTime.MinValue; // MaxValue: nothing to send or fetch until something happens
@@ -52,7 +55,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {tables.Count(t => t.Eligible)} eligible tables");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
-            library?.Notify(sync.LibraryNumber, sync.LibraryRole);
+            library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
             if (sync.LatestRelease > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) _updatePending = true;
             if (sync.PendingSetups > 0) _setupsPending = true;
@@ -385,7 +388,7 @@ public sealed partial class SessionWatcher(
             {
                 var (comps, version, release) = await sync.WaitForCompetitionsAsync(_tables, known, ct);
                 _liveConnection = true;
-                library?.Notify(sync.LibraryNumber, sync.LibraryRole); // the library works in its own task; this only tells it
+                library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote); // the library works in its own task; this only tells it
                 if (version != known) ApplyCompetitions(comps);
                 known = version;
                 if (release > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) { _updatePending = true; Wake(); }

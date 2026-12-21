@@ -1,10 +1,10 @@
 # Library: design
 
-Status (2026-12-20): build step 1, "the list only", is built on the branch `library` and not released. Steps 2 to 4
-are design only. What step 1 does differently from this design is listed under "Build order". Its agent tests pass;
-its server tests are written but have not been run yet (they need PostgreSQL), and it has not run between two real
-VPins. The design was reviewed against the code once; the review's findings are worked in,
-and its open decisions are settled. It comes after the Multiball Launcher
+Status (2026-12-20): build steps 1 ("the list only") and 2 ("files") are built on the branch `library` and not
+released. Step 3 is next; step 4 waits for Multiball. What each step does differently from this design is listed
+under "Build order". The tests pass, on fakes and on GitHub's PostgreSQL. **Nothing has run between two real VPins
+yet**, and no real table, ROM or VPX has been part of a test. The design was reviewed against the code once; the
+review's findings are worked in, and its open decisions are settled. It comes after the Multiball Launcher
 refinements in that repository's `docs/TABLES-AND-PLAYLISTS.md`; only playlists depend on them.
 
 A community's curator keeps their VPin's table collection, and the VPins of members who follow it get the same
@@ -202,6 +202,42 @@ Built as designed, except:
   then makes a new list. Check this with the first point under "To check before step 2".
 - **Turning Library off** removes the list from the server and keeps who follows.
 
+### Step 2 as built
+
+Built as designed, except:
+
+- **The server's folder** is a Docker volume named `library`, mounted at `/library`. Docker keeps it, so the
+  server may write to it without any setup. A folder on a disk of the admin's choice is an option in DEPLOY-NAS.md.
+  The limits are `PinBot__Library__MaxGb` (default 200) and `PinBot__Library__MinFreeGb` (default 10). One file may
+  be 8 GB at most.
+- **Uploads.** The curator's VPin first sends the signed list it wants to publish. The server checks it and
+  answers with the files it lacks. Only files that list names are taken, in parts of 4 MB (the server allows 16),
+  and a file counts only once its whole content matches its hash. Then the list is published; the server refuses
+  it while a file is missing. A table that starts stops the upload between two parts.
+- **A list that lost much.** The curator gets a direct message with **Publish the new list** and **Keep the
+  library as it is**. The answer names that exact list, so a later, different list asks again. A folder that
+  can't be reached is never published and has no button.
+- **No room on the server** holds the list back the same way, with the reason on `/pinbot-admin library`. There
+  is no direct message for it.
+- **ROM and colour files.** The curator's VPin lists a table's ROM `.zip` only when PinBot is sure which ROM the
+  table uses (seen running, or one ROM in the script) and sure which PinMAME folder that VPX setup uses. Colour
+  files are the `.pal`, `.vni`, `.pac`, `.crz` and `.cromc` files in `altcolor\<rom>`. Alt sound is not listed.
+- **On a follower** the ROM goes to the ROM folder of the VPX setup whose table folder holds the library folder.
+  If that is not certain (several setups that disagree, no ROM folder), the tables are installed without ROMs.
+  A table's own `pinmame\roms` folder is used when it already exists; none is ever made.
+- **A ROM or colour file that is already there with other content** is left alone, and nothing says so yet.
+- **Backups** are `library-backups\<date-time>\…` in the library folder (and in the ROM folder for a replaced
+  ROM). Each file gets `.pinbot-bak` added to its name, so nothing takes it for a table. Kept 30 days and at most
+  20 GB; the oldest go first.
+- **The record** of placed and adopted files is `library-files.json` in PinBot's own folder. A file counts as
+  unchanged by its size and time, and is read again only when the time differs.
+- **A member's own table** is left alone and counted as "differs". The offer to install the curator's version is
+  step 3. Until then manual mode only compares: nothing is installed.
+- **A changed curator key** sends each follower's member a direct message. A follower's "added 2 tables,
+  updated 1" message is sent after each pass that changed something.
+- **Not built:** reading the collection "at low priority". Hashing stops when a table starts; it does not lower
+  its priority.
+
 ## Left out
 
 - **Removing tables on unfollow**, a library channel, and showing VPX or VPinMAME version differences.
@@ -214,6 +250,22 @@ remains the fallback if step 2 proves too much to maintain.
 
 ## To check before step 2
 
-- Whether VPX rewrites a `.vpx` on normal play (it would make every played table "the member's own").
-- Whether Tailscale Funnel suits many gigabytes per member; if not, followers use the server's tailnet address.
-- Whether a clone ROM needs its parent ROM's `.zip` beside it.
+Looked at on 2026-12-20, from PinBot's code and from what is documented. Nothing was started or measured: no VPX,
+no game, no transfer.
+
+- **Whether VPX rewrites a `.vpx` on normal play** (it would make every played table "the member's own").
+  As far as is known, no: the player does not save the table; only the editor does. What a play changes goes to
+  the table's `.ini`, to `VPReg.stg` and to PinMAME's NVRAM. The library is built for this: the `.ini` is never
+  compared. If a VPX version did touch the file without changing it, nothing happens either, because a changed
+  time makes PinBot read the file again and compare its content. **Still unknown:** not checked on a real cabinet
+  with VPX 10.8 and 10.9. To check: note a table's size and time, play it, exit, compare.
+- **Whether Tailscale Funnel suits many gigabytes per member.** Tailscale's documentation says traffic through a
+  Funnel has bandwidth limits that can't be changed, and gives no number. So a first sync of a large collection
+  may take long. It can't fail half way: files come down in parts of 4 MB, a part that stopped is continued, and
+  every file is checked. **Still unknown:** the real speed. If it is too slow, followers on the same tailnet or
+  LAN can pair with the server's tailnet or LAN address instead; nothing in PinBot needs changing for that.
+- **Whether a clone ROM needs its parent ROM's `.zip` beside it.** It can. PinMAME looks for a ROM's files in its
+  own `.zip` and then in its parent's, and some `.zip` files in circulation hold only what differs from the
+  parent. PinBot does not know which ROM is whose parent, so the library sends the `.zip` the table names and
+  nothing more. **Known gap:** a follower who lacks the parent gets a table that does not start until they add the
+  parent ROM themselves. The curator can avoid it by keeping the parent's table in the library too.

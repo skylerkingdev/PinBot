@@ -59,10 +59,12 @@ public static class LibraryCheck
     {
         if (list?.Tables is null) return "not a library list";
         var places = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pinmame = new Dictionary<string, LibraryFile>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in list.Tables)
         {
             if (t?.Files is null || string.IsNullOrWhiteSpace(t.Name)) return "a table without a name or files";
             if (t.Files.Count(f => f?.Role == LibraryRoles.Table) != 1) return $"{t.Name}: not exactly one table file";
+            if (t.Files.Count(f => f?.Role == LibraryRoles.Rom) > 1) return $"{t.Name}: more than one ROM";
             var table = t.Files.First(f => f.Role == LibraryRoles.Table).Place;
             foreach (var f in t.Files)
             {
@@ -71,9 +73,19 @@ public static class LibraryCheck
                 if (LibraryRoles.Extensions(f.Role ?? "") is not { } allowed) return $"{t.Name}: unknown kind of file '{f.Role}'";
                 var ext = Path.GetExtension(f.Place);
                 if (!allowed.Contains(ext, StringComparer.OrdinalIgnoreCase)) return $"{t.Name}: a {f.Role} can't be a '{ext}' file";
+                if (f.Size < 0 || f.Sha256 is not { Length: 64 } || !f.Sha256.All(Uri.IsHexDigit)) return $"{t.Name}: {f.Place} has no valid size or hash";
+                if (LibraryRoles.InPinMame(f.Role))
+                {
+                    // PinMAME's files: a ROM is only a file name, a colour file is <rom>/<file>; tables with the same ROM share them
+                    if (f.Place.Split('/').Length != (f.Role == LibraryRoles.Rom ? 1 : 2)) return $"{t.Name}: {f.Place} is not a place for a {f.Role} file";
+                    var key = f.Role + "|" + f.Place;
+                    if (pinmame.TryGetValue(key, out var other) && !(other.Size == f.Size && other.Sha256.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)))
+                        return $"{f.Place} is listed twice with different content";
+                    pinmame[key] = f;
+                    continue;
+                }
                 if (table is null || !Path.ChangeExtension(f.Place, null).Equals(Path.ChangeExtension(table, null), StringComparison.OrdinalIgnoreCase))
                     return $"{t.Name}: {f.Place} is not next to its table";
-                if (f.Size < 0 || f.Sha256 is not { Length: 64 } || !f.Sha256.All(Uri.IsHexDigit)) return $"{t.Name}: {f.Place} has no valid size or hash";
                 if (!places.Add(f.Place)) return $"{f.Place} is listed twice";
             }
         }
@@ -104,6 +116,10 @@ public static class LibraryCheck
         return null;
     }
 
+    /// <summary>The first place of the list that a link would lead out of the library folder, or null.</summary>
+    public static string? LinksProblem(LibraryList list, string root) =>
+        list.Tables.SelectMany(t => t.Files).Where(f => !LibraryRoles.InPinMame(f.Role)).Select(f => LinkProblem(root, f.Place)).FirstOrDefault(p => p is not null);
+
     /// <summary>
     /// Compares a checked list with the tables under <paramref name="root"/>. Reads only: nothing is written to the
     /// folder. A table counts as the same when its .vpx and the files next to it are here with the same content; its
@@ -113,8 +129,7 @@ public static class LibraryCheck
     public static (LibraryComparison? Counts, string? Problem) Compare(LibraryList list, string root, HashCache cache, Func<bool> keepGoing)
     {
         root = Path.GetFullPath(root).TrimEnd('\\');
-        foreach (var f in list.Tables.SelectMany(t => t.Files))
-            if (LinkProblem(root, f.Place) is { } why) return (null, why);
+        if (LinksProblem(list, root) is { } why) return (null, why);
 
         int toGet = 0, differ = 0, same = 0;
         foreach (var t in list.Tables)
@@ -128,7 +143,7 @@ public static class LibraryCheck
             }
             var table = t.Files.First(f => f.Role == LibraryRoles.Table);
             if (!File.Exists(LibraryFolder.FileAt(root, table.Place))) toGet++;
-            else if (t.Files.Where(f => f.Role != LibraryRoles.Ini).All(Here)) same++;
+            else if (t.Files.Where(f => f.Role is LibraryRoles.Table or LibraryRoles.Sidecar).All(Here)) same++;
             else differ++;
         }
         return (new LibraryComparison(toGet, differ, same), null);

@@ -29,13 +29,31 @@ public static class LibraryCommands
         {
             var name = await conn.ExecuteScalarAsync<string?>("SELECT name FROM cabinet WHERE id = @picked AND revoked_at_utc IS NULL", new { picked });
             if (name is null) return Interactions.Reply("Pick the curator's VPin from the list as you type.", ephemeral: true);
+            // the library's files need a folder of their own on the server: without it Library stays off
+            if (library.Storage.Problem() is { } problem) return Interactions.Reply(NoFolder(problem), ephemeral: true);
             if (library.Current.Curator != picked) await library.SetCuratorAsync(conn, picked);
             return Interactions.Reply(
-                $"📚 The library is **on**. The curator's VPin is **{Interactions.Md(name)}**: it lists its tables by itself when no table is running.\n" +
-                "Members follow with `/pinbot library follow:`. For now their VPins only compare their tables with the list; nothing is copied yet.",
+                $"📚 The library is **on**. The curator's VPin is **{Interactions.Md(name)}**: when no table is running it lists its tables and sends them to this server.\n" +
+                "Members follow with `/pinbot library follow:`. Their VPins then get the same tables and keep them up to date.\n" +
+                "This server now keeps and sends the library's table files, to its own paired VPins only. You are responsible for what it keeps and sends.",
                 ephemeral: true);
         }
         return Interactions.Reply(await StatusAsync(conn, library.Current), ephemeral: true);
+    }
+
+    /// <summary>The one-time step for a server that has no library folder yet (docs/DEPLOY-NAS.md).</summary>
+    internal static string NoFolder(string problem) =>
+        $"📚 The library stays **off**: {problem}.\n" +
+        "The library keeps its table files in a folder of their own on the server. Servers set up before the library need one step, once: " +
+        "add the `library` volume and `PinBot__Library__Dir` to `docker-compose.yml` as the guide shows (`docs/DEPLOY-NAS.md`, \"Library\"), " +
+        "start the project again, then run this command again.";
+
+    /// <summary>A button on one of the library's direct messages. Returns what the message becomes.</summary>
+    public static async Task<string> ButtonAsync(NpgsqlConnection conn, string id, string userId, LibraryService library, DateTime now)
+    {
+        if (id == LibraryService.KeepButton) return "The library stays as it is. Put the tables back and the curator's VPin carries on by itself.";
+        if (id.Split(':') is ["lib", "publish", var sha]) return await library.ConfirmAsync(conn, sha, userId);
+        return "This can't be answered any more.";
     }
 
     /// <summary>The cabinets a manager can pick as the curator's, for the option's search list.</summary>
@@ -58,12 +76,13 @@ public static class LibraryCommands
     static async Task<string> StatusAsync(NpgsqlConnection conn, LibraryState state)
     {
         if (!state.On) return "📚 The library is **off**. A server manager turns it on with `/pinbot-admin library curator:`.";
+        var size = state.Files.Values.Sum() / (double)(1L << 30);
         var name = await conn.ExecuteScalarAsync<string?>("SELECT name FROM cabinet WHERE id = @id", new { id = state.Curator }) ?? "?";
         var list = await conn.QueryFirstOrDefaultAsync<(int Tables, DateTime Published)?>(
             "SELECT tables, published_at_utc FROM library_list WHERE id = 1 AND cabinet_id = @id", new { id = state.Curator });
         var sb = new StringBuilder($"📚 The library is **on**. Curator's VPin: **{Interactions.Md(name)}**.\n");
         sb.AppendLine(list is { } l && state.PublicKey is { } key
-            ? $"List {state.Number}: {Count(l.Tables, "table")}, published {Interactions.Ts(DateTime.SpecifyKind(l.Published, DateTimeKind.Utc), "R")}. Curator key `{UpdateSigning.ShortKey(key)}`."
+            ? $"List {state.Number}: {Count(l.Tables, "table")} ({size:0.#} GB on this server), published {Interactions.Ts(DateTime.SpecifyKind(l.Published, DateTimeKind.Utc), "R")}. Curator key `{UpdateSigning.ShortKey(key)}`."
             : "No list yet: the curator's VPin publishes one when no table is running.");
         if (await Settings.GetAsync(conn, Settings.LibraryHold) is { Length: > 0 } hold)
             sb.AppendLine($"⚠️ Held back on the curator's VPin: {Interactions.Md(hold)}");
@@ -91,7 +110,9 @@ public static class LibraryCommands
             {
                 var n = await library.FollowAsync(conn, userId, choice, now);
                 saved = n == 0 ? "Your VPin is the curator's: it is the library, so it has nothing to follow.\n"
-                    : "✅ Following. For now your VPin only compares its tables with the library; nothing is copied yet.\n";
+                    : choice == "manual"
+                        ? "✅ Following. PinBot asks you here in Discord before your VPin gets or changes tables.\n"
+                        : "✅ Following. Your VPin gets the library's tables by itself when no table is running. A table you changed yourself is never replaced without asking.\n";
             }
             else if (choice == "stop")
             {
@@ -115,7 +136,7 @@ public static class LibraryCommands
                 var mode = row.Mode == "manual" ? "manual" : "automatic";
                 var found = row.Problem is { Length: > 0 } problem ? $"⚠️ {Interactions.Md(problem)}"
                     : state.Number == 0 ? "the curator's VPin has not published a list yet"
-                    : row.Number != state.Number ? "not compared with the newest list yet (it does that when no table is running)"
+                    : row.Number != state.Number ? "not up to date with the newest list yet (it works on it when no table is running)"
                     : Comparison(row.ToGet ?? 0, row.Differ ?? 0, row.Same ?? 0);
                 sb.AppendLine($"{cab} follows the library ({mode}): {found}.");
             }

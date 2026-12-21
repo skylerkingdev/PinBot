@@ -117,7 +117,7 @@ public static class Endpoints
             var role = lib.RoleOf(ctx.CabinetId());
             return Results.Ok(new AgentCompetitionsResponse(now, await Competitions.ForCabinetAsync(conn, ctx.CabinetId(), now, options.UploadGrace), version,
                 AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now),
-                role is null ? 0 : lib.Number, role));
+                role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId())));
         });
 
         // the Library (docs/LIBRARY.md): its own addresses, 404 while it is off

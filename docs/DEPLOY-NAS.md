@@ -99,6 +99,32 @@ done, members connect their VPins with `/pinbot pair`.
 - **Moving to another host:** copy `deploy/` including `data/` (or restore a dump) and start the same compose file.
   VPins keep working if the public address stays the same; otherwise they pair once more.
 
+## Optional: the Library
+
+The Library lets one member, the curator, share their table collection with the members who follow it
+([how it works](https://github.com/skylerkingdev/PinBot/blob/master/docs/LIBRARY.md)). It is off until a server
+manager runs `/pinbot-admin library curator:` in Discord. When it is on, **this server keeps the curator's table,
+backglass, ROM and colour files** and sends them to your own paired VPins that follow. You are responsible for what
+it keeps and sends.
+
+- **Where the files are kept.** In a Docker volume named `library`, separate from the database. It is empty until
+  the Library is turned on.
+- **How much room it may take.** 200 GB by default. To change it, add `PINBOT_LIBRARY_MAX_GB=<number>` to `.env`
+  and start the project again. The server also refuses an upload that would leave less than 10 GB free on that
+  disk. When either limit is reached nothing is lost: the library stays as it was and `/pinbot-admin library` says
+  why.
+- **A server set up before the Library** has no `library` volume yet, and the updater never changes your
+  `docker-compose.yml`. The command then answers that the library stays off. To add it, once: copy the new
+  `docker-compose.yml` over the old one (keep `.env` and `data`), then Container Manager → project →
+  **Action → Build** (or `docker compose up -d`), and run the command again. Competitions are not affected either way.
+- **To keep the files on a disk of your choice**, replace `library:/library` under `server:` with a folder, for
+  example `/volume2/pinbot-library:/library`, and remove the `volumes:` section at the end of the file. The server
+  must be allowed to write to that folder.
+- **Backups.** The library's files are not in the nightly backup. They are copies of what is on the curator's VPin,
+  which sends them again if the volume is lost.
+- **Turning it off** (`/pinbot-admin library off:True`) removes the files from the server. Tables already on
+  members' VPins stay there.
+
 ## Optional: the admin API
 
 For scripts on your LAN only, off unless you set `PINBOT_ADMIN_TOKEN` in `.env` to a long random string. The public

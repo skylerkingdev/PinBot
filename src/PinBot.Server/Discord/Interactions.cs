@@ -169,6 +169,14 @@ public static class Interactions
             tableUpdates.Wake();
             return Update(answer);
         }
+        // the library's own buttons, on its direct messages (docs/LIBRARY.md)
+        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } lib && lib.StartsWith("lib:", StringComparison.Ordinal))
+        {
+            var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
+            if (clicker is null) return Results.BadRequest();
+            await using var c = await db.OpenAsync();
+            return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
+        }
         if (interaction["guild_id"]?.GetValue<string>() != discord.GuildId) return Reply("PinBot is not set up for this server.", ephemeral: true);
 
         var member = interaction["member"]!;

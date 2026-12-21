@@ -114,6 +114,7 @@ try
             PinBot.Agent.Sync.AgentSync? sync = null;
             PinBot.Agent.Sync.AutoUpdate? updater = null;
             PinBot.Agent.Library.LibraryWorker? library = null;
+            SessionWatcher? running = null;
             Task? libraryTask = null;
             var outbox = new PinBot.Agent.Sync.Outbox(Setup.OutboxDir);
             if (state.Server is { } link)
@@ -130,7 +131,7 @@ try
                 // VPin the curator's or a follower, and nothing it does can hold up the loop below
                 var libraryHttp = link.CreateClient();
                 libraryHttp.Timeout = TimeSpan.FromMinutes(2);
-                var worker = library = new PinBot.Agent.Library.LibraryWorker(libraryHttp, inst.TableDirs);
+                var worker = library = new PinBot.Agent.Library.LibraryWorker(libraryHttp, inst, () => running?.Tables ?? tables);
                 libraryTask = Task.Run(() => worker.RunAsync(cts.Token));
             }
             else Log.Info("not paired with a server: high scores are read, competitions start once paired (run pinbot)");
@@ -138,7 +139,6 @@ try
                 ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}; installs newer signed releases from the server by itself"
                 : "development build: does not update itself");
             // competition files are prepared even while a table runs, except the files that table may be using
-            SessionWatcher? running = null;
             var coordinator = new PinBot.Agent.Nvram.NvramCoordinator(Path.Combine(LocalState.Dir, "nvram"), maps,
                 nv => running?.MayTouch(nv) ?? !SessionWatcher.VpxRunning(), () => DateTime.UtcNow);
             running = new SessionWatcher(maps, inst, tables, state, coordinator, sync, sync is null ? null : outbox, updater, PinBot.Agent.Discovery.TableScriptCache.Default, library);

@@ -24,7 +24,9 @@ public sealed record TableFile(
     // the table's view (POV) for the VPin's view mode ("desktop", "cabinet", "fss"): "Key = value" lines of View… keys
     string? PovMode = null, string? Pov = null,
     // the script changed and the version didn't: the script hash it changed from, and the changed lines (unified diff)
-    string? ScriptBase = null, string? ScriptDiff = null);
+    string? ScriptBase = null, string? ScriptDiff = null,
+    // the file is as the library placed it (docs/LIBRARY.md): the server starts no question and no post for it
+    bool FromLibrary = false);
 
 /// <summary>
 /// Replaces the cabinet's whole inventory. <see cref="Files"/> (newer agents) lists every table file, including tables
@@ -48,8 +50,9 @@ public sealed record AgentCompetition(
 /// <param name="Setups">installs waiting for this cabinet (shared POVs): fetch them from agent/setups when no table runs</param>
 /// <param name="Library">the number of the library's current list (docs/LIBRARY.md); 0: off, or none published yet</param>
 /// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
+/// <param name="LibraryNote">changes when this cabinet should look at the library again (its mode, an answer given in Discord)</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
-    int Setups = 0, long Library = 0, string? LibraryRole = null);
+    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null);
 
 public static class LibraryVPin
 {

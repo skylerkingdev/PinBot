@@ -149,10 +149,14 @@ public static class LibraryFolder
     /// script, settings), their sizes and hashes. A table whose name can't be used on every VPin is left out and named in
     /// <paramref name="skipped"/>.
     /// </summary>
-    public static LibraryList Build(string root, HashCache cache, Func<bool> keepGoing, List<string>? skipped = null)
+    /// <param name="pinmame">a table's ROM name and the PinMAME folders it uses, when both are certain: its ROM and colour files join the list</param>
+    /// <param name="sources">filled with where each listed file is on this VPin, by SHA-256 (for uploading it)</param>
+    public static LibraryList Build(string root, HashCache cache, Func<bool> keepGoing, List<string>? skipped = null,
+        Func<string, (string Rom, PinMamePlace Place)?>? pinmame = null, Dictionary<string, string>? sources = null)
     {
         root = Path.GetFullPath(root).TrimEnd('\\');
         var tables = new List<LibraryTable>();
+        var shared = new Dictionary<string, LibraryFile>(StringComparer.OrdinalIgnoreCase); // PinMAME's files, which tables share
         foreach (var vpx in Tables(root))
         {
             if (LibraryCheck.PlaceProblem(PlaceOf(root, vpx)) is { } why)
@@ -161,11 +165,21 @@ public static class LibraryFolder
                 continue;
             }
             var files = new List<LibraryFile>();
-            void Add(string role, string file)
+            void Add(string role, string file, string? place = null)
             {
                 if (!File.Exists(file)) return;
+                place ??= PlaceOf(root, file);
+                if (place != PlaceOf(root, file) && LibraryCheck.PlaceProblem(place) is not null) return; // a name not every VPin can use
                 var (size, sha) = cache.Get(file, keepGoing);
-                files.Add(new LibraryFile(role, PlaceOf(root, file), size, sha));
+                var entry = new LibraryFile(role, place, size, sha);
+                if (LibraryRoles.InPinMame(role))
+                {
+                    // two tables with the same ROM share its files; if two PinMAME folders disagree, the first one listed wins
+                    if (shared.TryGetValue(role + "|" + place, out var first)) entry = first;
+                    else shared[role + "|" + place] = entry;
+                }
+                files.Add(entry);
+                if (sources is not null && entry.Sha256 == sha) sources.TryAdd(sha, file);
             }
             try
             {
@@ -173,10 +187,50 @@ public static class LibraryFolder
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".directb2s"));
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".vbs"));
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
+                if (pinmame?.Invoke(vpx) is { } pm)
+                {
+                    var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");
+                    Add(LibraryRoles.Rom, zip, Path.GetFileName(zip).ToLowerInvariant());
+                    var colour = Path.Combine(pm.Place.AltColorDir, pm.Rom);
+                    if (Directory.Exists(colour))
+                        foreach (var c in Directory.EnumerateFiles(colour).Order(StringComparer.OrdinalIgnoreCase))
+                            if (LibraryRoles.Extensions(LibraryRoles.Color)!.Contains(Path.GetExtension(c), StringComparer.OrdinalIgnoreCase))
+                                Add(LibraryRoles.Color, c, $"{pm.Rom.ToLowerInvariant()}/{Path.GetFileName(c)}");
+                }
             }
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
             if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files));
         }
         return new LibraryList(tables);
+    }
+}
+
+/// <summary>Where the PinMAME that runs a table looks for ROMs and for colour files (docs/LIBRARY.md).</summary>
+public sealed record PinMamePlace(string RomsDir, string AltColorDir);
+
+public static class PinMameFolders
+{
+    /// <summary>
+    /// The ROM and colour folders for a table at <paramref name="vpxPath"/> (which need not exist yet), or null when
+    /// they are not certain: then no ROM is read or placed, never a guess. A table in a VPX setup's own table folders
+    /// uses that setup's PinMAME; any other table must get the same answer from every VPX setup here. With VPX 10.9's
+    /// PinMAME plugin a table's own <c>pinmame</c> folder (with <c>roms</c>) wins. The ROM folder must exist: PinBot
+    /// never creates a PinMAME folder.
+    /// </summary>
+    public static PinMamePlace? For(string vpxPath, Discovery.Installations inst)
+    {
+        var setups = inst.Setups.Where(s => s.Claims(vpxPath)).ToList();
+        if (setups.Count == 0) setups = inst.Setups.ToList();
+        var places = new List<PinMamePlace>();
+        foreach (var s in setups)
+        {
+            if (s.UsesPlugin && Path.GetDirectoryName(vpxPath) is { } dir && Directory.Exists(Path.Combine(dir, "pinmame", "roms")))
+                places.Add(new(Path.Combine(dir, "pinmame", "roms"), Path.Combine(dir, "pinmame", "altcolor")));
+            else if (s.Problem is not null || s.PinMameDir is null || s.RomsDir is null) return null;
+            else places.Add(new(s.RomsDir, Path.Combine(s.PinMameDir, "altcolor")));
+        }
+        if (setups.Count == 0 && inst.Registration is { BaseDir: { } b, RomsDir: { } r }) places.Add(new(r, Path.Combine(b, "altcolor")));
+        var distinct = places.DistinctBy(p => Path.GetFullPath(p.RomsDir).TrimEnd('\\'), StringComparer.OrdinalIgnoreCase).ToList();
+        return distinct.Count == 1 && Directory.Exists(distinct[0].RomsDir) ? distinct[0] : null;
     }
 }
