@@ -26,7 +26,7 @@ dotnet run --project src/PinBot.Server
 | `PinBot__PairingCodeMinutes` | How long a pairing code works (default 15) |
 | `PinBot__MaxClockSkewMinutes` | How far in the future a VPin's clock may put a game's end (default 5) |
 | `PinBot__AdminToken` | Optional: turns on the admin API with this bearer token; off when unset |
-| `PinBot__UpdaterState` | The updater's state file, read for the info channel's "skipped release" notices |
+| `PinBot__UpdaterState` | The updater's state file, read for the info channel's "skipped release" and "backup stopped" notices |
 | `PinBot__Library__Dir` | The folder for the Library's files ([LIBRARY.md](LIBRARY.md)). Unset, not writable, or (in a container) not a volume: the Library can't be turned on. A folder that stops being usable turns it off until it is back; `/pinbot-admin library` says so |
 | `PinBot__Library__MaxGb`, `__MinFreeGb` | The most the library's files may take together (default 200), and the free space an upload must leave on that disk (default 10) |
 
@@ -142,6 +142,13 @@ container (`pinbot-updater-switch`) that keeps trying, also after a restart of D
 updater. It never installs an older release, keeps only the
 current and previous images, and finally replaces itself with the release's updater. The server posts in the info channel when it was
 updated (the lines starting `Players:` in the maintainer's commit messages), went back, or skipped a release.
+
+Once a week the updater also fetches the tag each other service runs (database, Tailscale, backup) and replaces a
+container whose tag has a newer image (`ImageRefresh.cs`): written down first, checked by the container's own health
+check or by staying up, and taken back if it does not run. It never reads a new `docker-compose.yml`; a new major
+version is the owner's step (DEPLOY-NAS.md). It notes the newest nightly backup in its state file, and the server
+says once in the info channel when backups have stopped or its public address (`PinBot__PublicUrl`) stays
+unreachable for half an hour, and once when each is fine again (`UpkeepNotices.cs`).
 
 A VPin running a release checks the manifest when it starts and whenever the server offers a newer release. When it
 is signed with the same key, and no table is running, it downloads it, checks size, hash and signature, checks again

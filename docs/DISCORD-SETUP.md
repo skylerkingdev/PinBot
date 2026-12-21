@@ -90,7 +90,7 @@ Only server managers see `/pinbot-admin`; both replies are visible only to you.
 | Command | What it does |
 |---|---|
 | `/pinbot-admin channels [challenges] [weekly] [info] [updates] [setups]` | Where PinBot posts: challenge leaderboards, weekly leaderboards, the info channel, members' table updates (off until set), and shared POVs and script fixes (default: the updates channel). Applies to new competitions at once and is kept across restarts; the channel ids in `.env` only seed a new server. Without options it shows the current channels. |
-| `/pinbot-admin weekly enabled:<True/False> [day] [time] [timezone]` | The automatic weekly competition. The first time, give all three, e.g. `enabled:True day:Monday time:19:00 timezone:Eastern (US/Canada)`. Turning it on starts a weekly **right away**, running until the next slot (or the one after, if that is less than 2 days away); then a new game every week. A schedule change while one runs applies after it ends. |
+| `/pinbot-admin weekly enabled:<True/False> [day] [time] [timezone]` | The automatic weekly competition. The first time, give all three, e.g. `enabled:True day:Monday time:19:00 timezone:America/New York`. For the time zone, type a city near you (Paris, New York, Sydney) and pick it from the list. Turning it on starts a weekly **right away**, running until the next slot (or the one after, if that is less than 2 days away); then a new game every week. A schedule change while one runs applies after it ends. |
 
 Server managers may also end any challenge (`/pinbot end`) and start more than 2 at a time.
 

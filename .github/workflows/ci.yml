@@ -127,6 +127,57 @@ jobs:
           test -n "$(renames "$since")"
           compose down
 
+      # Once a week the updater gives the database, Tailscale and the backup service the current image of the tag they
+      # run (src/PinBot.Updater/ImageRefresh.cs). Tried here with the updater's own image against a real Docker: a
+      # newer image replaces the container, one that does not run is taken back and not tried again.
+      - name: The updater image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/updater.Dockerfile
+          load: true
+          tags: pinbot-updater:ci
+
+      - name: The updater refreshes another service's image, and goes back from one that does not run
+        run: |
+          cli=$(sed -n 's/^FROM \(docker:[^ ]*\) AS docker$/\1/p' deploy/updater.Dockerfile)
+          dir="$RUNNER_TEMP/refresh"; mkdir -p "$dir/state"
+          printf 'name: refresh\nservices:\n  db:\n    image: refresh-test:1\n    stop_grace_period: 1s\n' > "$dir/docker-compose.yml"
+          image() { # a new image under the service's tag, as a fetch of a newer one leaves it
+            c=$(docker create --entrypoint "$1" "$cli" ${2:-}); docker commit "$c" refresh-test:1 > /dev/null; docker rm "$c" > /dev/null
+            docker image inspect -f '{{.Id}}' refresh-test:1
+          }
+          runs() { docker inspect -f '{{.Image}} {{.State.Status}}' refresh-db-1; }
+          refresh() {
+            docker run --rm -e PINBOT_REFRESH_STEADY_SECONDS=5 -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$dir:/deploy:ro" -v "$dir/state:/state" pinbot-updater:ci --refresh-images
+          }
+          one=$(image sleep 600)
+          docker compose --project-directory "$dir" -f "$dir/docker-compose.yml" up -d
+          test "$(runs)" = "$one running"
+
+          refresh # nothing newer (and nowhere to fetch this made-up image from): left alone
+          test "$(runs)" = "$one running"
+
+          two=$(image sleep 601)
+          test "$one" != "$two"
+          refresh
+          test "$(runs)" = "$two running"
+
+          three=$(image false)
+          refresh # exits at once: back to the image it had, and the tag with it
+          test "$(runs)" = "$two running"
+          test "$(docker image inspect -f '{{.Id}}' refresh-test:1)" = "$two"
+          grep -q "$three" "$dir/state/updater.json"
+
+          docker tag "$three" refresh-test:1 # fetched again next week: not tried a second time
+          before=$(docker inspect -f '{{.Id}}' refresh-db-1)
+          refresh
+          test "$(docker inspect -f '{{.Id}}' refresh-db-1)" = "$before"
+          test "$(docker image inspect -f '{{.Id}}' refresh-test:1)" = "$two"
+          cat "$dir/state/updater.json"
+          docker compose --project-directory "$dir" -f "$dir/docker-compose.yml" down
+
       # .github/old-releases.jq decides which releases the release workflow deletes. Tried here on made-up releases,
       # then shown (nothing is deleted here) for the releases there are now.
       - name: Which old releases would be removed

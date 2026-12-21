@@ -93,12 +93,12 @@ public sealed class TestServer : IAsyncDisposable
             {
                 s.AddSingleton<TimeProvider>(Clock);
                 if (Discord != null) s.AddSingleton<PinBot.Server.Discord.IDiscordApi>(Discord);
-                // never the network or a real folder: the public address answers, and there is no backups folder
+                // never the network: the public address answers
                 s.AddSingleton(sp =>
                 {
                     var upkeep = Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<PinBot.Server.Discord.UpkeepNotices>(sp);
                     upkeep.Probe = (_, _) => Task.FromResult(true);
-                    upkeep.BackupDir = Path.Combine(Path.GetTempPath(), "pinbot-no-backups-" + Guid.NewGuid().ToString("N"));
+
                     return upkeep;
                 });
                 _services?.Invoke(s);

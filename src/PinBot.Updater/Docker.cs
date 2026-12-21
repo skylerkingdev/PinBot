@@ -4,7 +4,8 @@ namespace PinBot.Updater;
 
 /// <summary>
 /// The docker CLI (and its compose plugin) against the host's Docker through the mounted socket. Only the PinBot
-/// project's server and updater are ever changed; the database, Tailscale and backups keep running.
+/// project's server and updater are changed for a release; the database, Tailscale and backups keep running, and are
+/// replaced only for a newer image of the tag they already run (ImageRefresh).
 /// </summary>
 public sealed class Docker(string composeDir)
 {
@@ -120,6 +121,35 @@ public sealed class Docker(string composeDir)
         return exit == 0 ? await ContainerImageAsync(id, ct) : null;
     }
 
+    /// <summary>The names of the project's services, as its file lists them.</summary>
+    public async Task<IReadOnlyList<string>?> ServicesAsync(CancellationToken ct)
+    {
+        var (exit, output) = await RunAsync(ct, Compose("config", "--services"));
+        return exit == 0 ? output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : null;
+    }
+
+    /// <summary>The service's container: the image name it was created with ("postgres:16-alpine") and the ID of that image, or null.</summary>
+    public async Task<(string Name, string Id)?> ServiceImageNameAsync(string service, CancellationToken ct)
+    {
+        var (exit, id) = await RunAsync(ct, Compose("ps", "-a", "-q", service));
+        id = id.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+        if (exit != 0 || id.Length == 0) return null;
+        var (code, output) = await RunAsync(ct, "inspect", "--format", "{{.Image}} {{.Config.Image}}", id);
+        var parts = output.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return code == 0 && parts.Length == 2 && parts[0].StartsWith("sha256:", StringComparison.Ordinal) ? (parts[1], parts[0]) : null;
+    }
+
+    /// <summary>The service's container: state, restarts, and its own health check's verdict ("none" without one), or null.</summary>
+    public async Task<(string Status, int Restarts, string Health)?> HealthAsync(string service, CancellationToken ct)
+    {
+        var (exit, id) = await RunAsync(ct, Compose("ps", "-a", "-q", service));
+        id = id.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+        if (exit != 0 || id.Length == 0) return null;
+        var (code, state) = await RunAsync(ct, "inspect", "--format",
+            "{{.State.Status}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", id);
+        var parts = state.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return code == 0 && parts.Length == 3 && int.TryParse(parts[1], out var restarts) ? (parts[0], restarts, parts[2]) : null;
+    }
 
     /// <summary>The service's container: its state ("running", "exited", …) and how often Docker restarted it, or null.</summary>
     public async Task<(string Status, int Restarts)?> ContainerStateAsync(string service, CancellationToken ct, bool byName = false)

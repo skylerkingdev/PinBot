@@ -5,6 +5,9 @@ namespace PinBot.Updater;
 /// <summary>A swap that was started and not finished: the release being installed and the image to go back to.</summary>
 public sealed record PendingSwap(long Version, string? PreviousImage);
 
+/// <summary>Another service's container being replaced with a newer image of the same tag: the image to go back to.</summary>
+public sealed record PendingRefresh(string Service, string Image, string PreviousImage);
+
 /// <summary>What this server runs and what it refused, in /state/updater.json (also read by the server for its notices).</summary>
 public sealed class UpdaterState
 {
@@ -19,6 +22,13 @@ public sealed class UpdaterState
     /// failed in between (or the updater was stopped), the server is created at the next check.
     /// </summary>
     public bool ServerRemoved { get; set; }
+    /// <summary>The other services' images (database, Tailscale, backup): a refresh under way, when they were last looked at, and images that did not run.</summary>
+    public PendingRefresh? Refresh { get; set; }
+    public DateTime? ImagesCheckedUtc { get; set; }
+    public List<string> RefusedImages { get; set; } = [];
+    /// <summary>When the backups folder was last looked at and its newest dump: the server says in Discord when backups stop.</summary>
+    public DateTime? BackupSeenUtc { get; set; }
+    public DateTime? BackupNewestUtc { get; set; }
 
     string _path = "";
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -31,6 +41,7 @@ public sealed class UpdaterState
         var s = Read(path) ?? Read(path + ".bak") ?? new();
         s.Refused ??= [];
         s.Failures ??= [];
+        s.RefusedImages ??= [];
         s._path = path;
         return s;
     }
@@ -53,6 +64,16 @@ public sealed class UpdaterState
         Save();
     }
     public void SetUpdater(string image) { Updater = image; Save(); }
+    public void BeginRefresh(string service, string image, string previousImage) { Refresh = new(service, image, previousImage); Save(); }
+    /// <summary>The refresh is over; an image that did not run is remembered, so it is not tried again.</summary>
+    public void EndRefresh(string? refused)
+    {
+        Refresh = null;
+        if (refused is not null) RefusedImages = [.. RefusedImages.Append(refused).Distinct().TakeLast(20)];
+        Save();
+    }
+    public void SetImagesChecked(DateTime utc) { ImagesCheckedUtc = utc; Save(); }
+    public void SetBackup(DateTime seenUtc, DateTime? newestUtc) { BackupSeenUtc = seenUtc; BackupNewestUtc = newestUtc; Save(); }
     public void SetServerRemoved(bool removed) { if (ServerRemoved != removed) { ServerRemoved = removed; Save(); } }
 
     void Save()

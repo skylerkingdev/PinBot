@@ -8,7 +8,7 @@ namespace PinBot.Server.Discord;
 /// Things only the person who runs the server can fix, said in the info channel: once when one goes wrong and stays
 /// wrong, and once when it is fine again. Nothing to set up: each is looked at only where it applies.
 /// - The public address (PinBot__PublicUrl) no longer reaches this server: VPins can't pair or send scores.
-/// - The nightly database backup has stopped (the backups folder, when the server can see it).
+/// - The nightly database backup has stopped (the updater looks at the backups folder and notes it in its state file).
 /// </summary>
 public sealed class UpkeepNotices(DiscordOptions discord, IConfiguration config, TimeProvider clock, IDiscordApi api, ILogger<UpkeepNotices> log)
 {
@@ -20,8 +20,10 @@ public sealed class UpkeepNotices(DiscordOptions discord, IConfiguration config,
 
     /// <summary>Asks the public address for this server's own health answer; replaceable in tests.</summary>
     public Func<string, CancellationToken, Task<bool>> Probe { get; set; } = DefaultProbeAsync;
-    /// <summary>Where the backup container writes its dumps, when that folder is mounted into the server.</summary>
-    public string BackupDir { get; set; } = config["PinBot:Backups"] is { Length: > 0 } dir ? dir : "/backups";
+    /// <summary>The updater's state file (mounted read-only): it notes when it last looked at the backups and the newest one.</summary>
+    public string? UpdaterStatePath { get; set; } = config["PinBot:UpdaterState"];
+    /// <summary>The updater looks every hour: a note older than this is from an updater that no longer runs, and says nothing.</summary>
+    public static readonly TimeSpan BackupNoteMaxAge = TimeSpan.FromHours(6);
 
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
     readonly DateTime _started = clock.GetUtcNow().UtcDateTime;
@@ -53,16 +55,21 @@ public sealed class UpkeepNotices(DiscordOptions discord, IConfiguration config,
                 "✅ PinBot's nightly database backup works again.", ct);
     }
 
-    /// <summary>How old the newest dump is (counted from this server's start when there is none yet); null when the folder is not there.</summary>
+    /// <summary>How old the newest dump is (counted from this server's start when there is none yet); null when nobody looked lately.</summary>
     TimeSpan? BackupAge(DateTime now)
     {
         try
         {
-            if (!Directory.Exists(BackupDir)) return null;
-            var newest = new DirectoryInfo(BackupDir).EnumerateFiles("pinbot-*.dump").Select(f => (DateTime?)f.LastWriteTimeUtc).Max();
+            if (UpdaterStatePath is null || !File.Exists(UpdaterStatePath)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(UpdaterStatePath));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("backupSeenUtc", out var seen)
+                || seen.ValueKind != JsonValueKind.String || !seen.TryGetDateTime(out var seenUtc)
+                || now - seenUtc.ToUniversalTime() > BackupNoteMaxAge) return null;
+            DateTime? newest = doc.RootElement.TryGetProperty("backupNewestUtc", out var n) && n.ValueKind == JsonValueKind.String
+                               && n.TryGetDateTime(out var newestUtc) ? newestUtc.ToUniversalTime() : null;
             return now - (newest ?? _started);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>Posts on the change only: remembered in the database, so a restart never says it twice.</summary>

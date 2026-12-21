@@ -73,24 +73,27 @@ public class InfoTests
         await using var s = await TestServer.StartWithDiscordAsync();
         var info = s.Service<InfoPublisher>();
         var upkeep = s.Service<UpkeepNotices>();
-        await info.RunOnceAsync(); // no backups folder here: nothing to look at
-        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pinbot-backups-" + Guid.NewGuid().ToString("N"))).FullName;
+        await info.RunOnceAsync(); // no updater here: nobody looked, nothing to say
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pinbot-updater-" + Guid.NewGuid().ToString("N"))).FullName;
         try
         {
-            upkeep.BackupDir = dir;
-            var dump = Path.Combine(dir, "pinbot-20261011.dump");
-            File.WriteAllBytes(dump, [1]);
-            File.SetLastWriteTimeUtc(dump, s.Clock.UtcNow.AddHours(-20));
+            // what the updater notes every hour: when it looked, and the newest dump it saw
+            void Note(DateTime seen, DateTime? newest) => File.WriteAllText(upkeep.UpdaterStatePath = Path.Combine(dir, "updater.json"),
+                new JsonObject { ["installed"] = 1, ["backupSeenUtc"] = seen, ["backupNewestUtc"] = newest }.ToJsonString());
+            var dumped = s.Clock.UtcNow.AddHours(-20);
+            Note(s.Clock.UtcNow, dumped);
             await info.RunOnceAsync();
             Assert.Empty(s.Discord!.Notices);
 
-            File.WriteAllBytes(Path.Combine(dir, "pinbot-20261014.dump.tmp"), [1]); // a dump that failed leaves only this
-            s.Clock.Advance(TimeSpan.FromHours(40));
+            s.Clock.Advance(TimeSpan.FromHours(40)); // two nights without a new dump
+            await info.RunOnceAsync(); // the updater's note is 40 hours old: an updater that stopped proves nothing
+            Assert.Empty(s.Discord.Notices);
+            Note(s.Clock.UtcNow, dumped);
             await info.RunOnceAsync();
             await info.RunOnceAsync();
             Assert.Contains("nightly database backup has stopped", Assert.Single(s.Discord.Notices));
 
-            File.SetLastWriteTimeUtc(dump, s.Clock.UtcNow.AddHours(-1));
+            Note(s.Clock.UtcNow, s.Clock.UtcNow.AddHours(-1));
             await info.RunOnceAsync();
             await info.RunOnceAsync();
             Assert.Equal(2, s.Discord.Notices.Count);
