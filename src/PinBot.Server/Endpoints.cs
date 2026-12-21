@@ -16,6 +16,7 @@ public static class Endpoints
     const int MaxEventsPerRequest = 200;
     const int MaxWaitSeconds = 25;
     const int MaxTablesPerInventory = 5000;
+    const int MaxTableName = 260, MaxRomName = 64, MaxReason = 400;
 
     static DateTime Now(this HttpContext ctx) => ctx.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
 
@@ -79,9 +80,11 @@ public static class Endpoints
             var cabinet = ctx.CabinetId();
             var now = ctx.Now();
             var rows = req.Tables
-                .Where(t => !string.IsNullOrWhiteSpace(t.Table) && !string.IsNullOrWhiteSpace(t.RomId))
+                // a table's name is a file name and a ROM's a short word: anything longer is not from PinBot
+                .Where(t => !string.IsNullOrWhiteSpace(t.Table) && !string.IsNullOrWhiteSpace(t.RomId) && t.Table.Length <= MaxTableName && t.RomId.Length <= MaxRomName)
                 .GroupBy(t => t.Table.Trim()).Select(g => g.First())
-                .Select(t => new { cabinet, table = t.Table.Trim(), rom = Competitions.NormalizeRom(t.RomId), t.Eligible, t.Reason, now })
+                .Select(t => new { cabinet, table = t.Table.Trim(), rom = Competitions.NormalizeRom(t.RomId), t.Eligible,
+                                   Reason = t.Reason is { Length: > MaxReason } r ? r[..MaxReason] : t.Reason, now })
                 .ToList();
             await using var conn = await db.OpenAsync();
             await using var tx = await conn.BeginTransactionAsync();

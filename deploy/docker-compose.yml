@@ -61,6 +61,7 @@ services:
       PinBot__Library__MaxGb: ${PINBOT_LIBRARY_MAX_GB:-200}
     volumes:
       - ./data/updater:/updater:ro
+      - ./backups:/backups:ro # read only: the server says in Discord when the nightly backup has stopped
       - library:/library
     ports:
       # LAN only (your router does not forward it): the optional admin API and VPins on your LAN use http://<NAS-IP>:5080

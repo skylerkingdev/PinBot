@@ -10,7 +10,7 @@ namespace PinBot.Server.Discord;
 /// changes, e.g. the weekly schedule or after an update), and a short announcement when a member connects a cabinet.
 /// Until an info channel is set, announcements go to the one-off channel and there is no guide message.
 /// </summary>
-public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord, IConfiguration config, ILogger<InfoPublisher> log)
+public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord, IConfiguration config, ILogger<InfoPublisher> log, UpkeepNotices upkeep)
 {
     /// <summary>This server's release (null for a development build) and the updater's state file: replaceable in tests.</summary>
     public string ReleasePath { get; set; } = ReleaseInfo.DefaultPath;
@@ -22,7 +22,11 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
         var info = await Settings.GetAsync(conn, Settings.InfoChannel);
         if (info != null) await PublishGuideAsync(conn, info, ct);
         if (info != null) await AnnounceReleaseAsync(conn, info, ct);
-        if ((info ?? discord.ChannelId) is { } channel) await AnnounceCabinetsAsync(conn, channel, ct);
+        if ((info ?? discord.ChannelId) is { } channel)
+        {
+            await AnnounceCabinetsAsync(conn, channel, ct);
+            await upkeep.RunOnceAsync(conn, channel, ct);
+        }
     }
 
     /// <summary>Updates only go to the info channel: they are news about PinBot, not about a competition.</summary>

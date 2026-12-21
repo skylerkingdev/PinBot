@@ -55,6 +55,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {tables.Count(t => t.Eligible)} eligible tables");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
+            NoteClock(sync.ServerOffset);
             library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
             if (sync.LatestRelease > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) _updatePending = true;
@@ -196,7 +197,7 @@ public sealed partial class SessionWatcher(
             if (verdicts.GetValueOrDefault(o.NvPath) is not { Counts: true } v || !long.TryParse(v.Id, out var competitionId)) continue;
             foreach (var e in o.Diff!.NewEntries.Where(e => e.Initials != null && e.Score > 0))
             {
-                var ev = new ResultEvent(Guid.NewGuid(), competitionId, s.Id, o.Rom, e.Initials!, e.Score!.Value, exited, MemoryMaps.ParserVersion);
+                var ev = new ResultEvent(Guid.NewGuid(), competitionId, s.Id, o.Rom, e.Initials!, e.Score!.Value, ServerTime(exited), MemoryMaps.ParserVersion);
                 outbox.Enqueue(ev);
                 Log.Info($"[sync] queued {e.Initials} {e.Score:N0} for competition {competitionId} (event {ev.EventId})");
             }
@@ -423,7 +424,10 @@ public sealed partial class SessionWatcher(
         });
         if (!changed) return;
         foreach (var c in applied.Where(c => !before.Contains(c.Id)))
+        {
             Log.Info($"[sync] competition {c.Id}: {c.Table} ({c.Rom}) until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}");
+            if (!File.Exists(c.NvPath)) Log.Warn($"[sync] competition {c.Id}: {c.Table} was {TableInfo.FirstGameNote}. Play it once, then your games count.");
+        }
         _tickSoon = true;
         _readinessChanged = true;
         Wake();
@@ -493,6 +497,8 @@ public sealed partial class SessionWatcher(
                 // shown on the leaderboard card to everyone: what it means for them; the technical reason stays in this PC's log
                 Nvram.CompState.Refused => (CompetitionStates.Refused, "this table's ROM can't be used for competitions yet"),
                 Nvram.CompState.NeedsRecovery => (CompetitionStates.Refused, "needs a check on that VPin (pinbot status)"),
+                // shown on the card: a table nobody has played there yet needs one game before games count
+                null when !File.Exists(c.NvPath) => (CompetitionStates.Waiting, "never played there: the first game creates the score file and does not count"),
                 _ => (CompetitionStates.Waiting, MayTouch(c.NvPath) ? "preparing" : "being played right now"),
             };
             // a cabinet with several revisions of the game is ready once one of them is
@@ -706,6 +712,35 @@ public sealed partial class SessionWatcher(
         if (changed) { _inventorySent = false; _nextSync = DateTime.MinValue; }
     }
 
+    /// <summary>
+    /// How far this PC's clock is from the server's (the server's minus this PC's), once that is more than half a
+    /// minute. A game's end is stamped with the server's time and its deadline judged by it, so a PC whose clock is
+    /// wrong loses no score: the server refuses results from "the future". Remembered, for games played offline.
+    /// </summary>
+    TimeSpan _serverOffset = TimeSpan.FromSeconds(state.ServerOffsetSeconds ?? 0);
+
+    /// <summary>From this much, the owner is told (window and status): Windows should be keeping the clock right.</summary>
+    public static readonly TimeSpan ClockSaid = TimeSpan.FromMinutes(2);
+
+    internal static string ClockText(TimeSpan serverMinusPc) =>
+        $"This PC's clock is {Math.Abs(serverMinusPc.TotalMinutes):0} min {(serverMinusPc < TimeSpan.Zero ? "ahead of" : "behind")} the server's. " +
+        "PinBot stamps your scores with the server's time, so they still count. Set the clock in Windows (Settings, Time & language) to be safe.";
+
+    void NoteClock(TimeSpan? offset)
+    {
+        if (offset is not { } o) return;
+        var use = Math.Abs(o.TotalSeconds) < 30 ? TimeSpan.Zero : o;
+        if (Math.Abs((use - _serverOffset).TotalSeconds) < 30) return;
+        bool wasSaid = _serverOffset.Duration() >= ClockSaid;
+        _serverOffset = use;
+        try { LocalState.Update(s => { s.ServerOffsetSeconds = use == TimeSpan.Zero ? null : use.TotalSeconds; }); } catch (IOException) { }
+        if (use.Duration() >= ClockSaid) Log.Warn(ClockText(use));
+        else if (wasSaid) Log.Good("This PC's clock agrees with the server's again.");
+    }
+
+    /// <summary>A moment on this PC's clock as the server's clock has it.</summary>
+    DateTime ServerTime(DateTime local) => local + _serverOffset;
+
     /// <summary>The competition for this NVRAM file that was running when a game started (it had begun, not ended), if any.</summary>
     internal static LocalCompetition? CompetitionAtStart(IEnumerable<LocalCompetition> competitions, string nvPath, DateTime startedUtc) =>
         competitions.FirstOrDefault(c => string.Equals(c.NvPath, nvPath, StringComparison.OrdinalIgnoreCase)
@@ -714,12 +749,13 @@ public sealed partial class SessionWatcher(
     /// <summary>Whether this session's new entries count for the competition that owns the NVRAM file, if any.</summary>
     (string Id, bool Counts, string Text)? CompetitionVerdict(Session s, DateTime exited, string nvPath)
     {
+        exited = ServerTime(exited); // deadlines are the server's
         var owner = nvram?.Owner(nvPath);
         if (owner is null || owner.State is not (Nvram.CompState.Ready or Nvram.CompState.PendingRestore))
         {
             // the competition had begun but its file was not in place yet (the game started first): the game ran on
             // the table's own high scores, and a new entry there was still earned during the competition
-            var running = s.StartObserved ? CompetitionAtStart(LocalState.Load().Competitions, nvPath, s.StartedUtc) : null;
+            var running = s.StartObserved ? CompetitionAtStart(LocalState.Load().Competitions, nvPath, ServerTime(s.StartedUtc)) : null;
             if (running is null || nvram is null) return null;
             if (exited >= running.EffectiveEndUtc) return (running.Id, false, $"session exited after the deadline {running.EffectiveEndUtc:yyyy-MM-dd HH:mm}Z");
             return (running.Id, true, $"deadline {running.EffectiveEndUtc:yyyy-MM-dd HH:mm}Z; played on the table's own high scores (the competition file was not in place yet)");
@@ -1229,6 +1265,14 @@ public sealed partial class SessionWatcher(
         LearnAssociation(s, changed);
         if (s.TablePath != null) _tablesToRead[s.TablePath] = 0; // a first play can make a table eligible
         Print(s, exited, changed, outcomes, sessionProblems, verdicts, vpxStillOpen: gameEndedUtc is not null);
+        // a table's first game here, during its competition: said plainly, so nobody waits for a score that can't come
+        foreach (var o in outcomes.Where(o => !s.Baseline.Stamps.ContainsKey(o.NvPath)))
+            if (CompetitionAtStart(LocalState.Load().Competitions, o.NvPath, s.StartedUtc) is { } first)
+            {
+                Log.Warn($"[{s.Id}] {first.Table}: this was its first game on this VPin. It created the table's score file and does not count for " +
+                         "the competition. Your next game on it counts.");
+                _readinessChanged = true;
+            }
         QueueResults(s, exited, outcomes, sessionProblems, verdicts);
         AppendJournal(s, exited, outcomes, sessionProblems, verdicts);
         s.ExitedUtc = exited;

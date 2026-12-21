@@ -83,7 +83,7 @@ public class WeeklyTests
 
         s.Clock.UtcNow = Monday1900.AddDays(1); // Tuesday: move it to Wednesday 20:30 Eastern
         var reply = await WeeklyAsync(s, Schedule(day: "Wednesday", time: "20:30", zone: "America/New_York"));
-        Assert.Contains("Wednesday at 20:30 Eastern", reply);
+        Assert.Contains("Wednesday at 20:30 New York time", reply);
         Assert.Contains($"continues until {T(Monday1900.AddDays(7), "f")}", reply);
         var nextStart = new DateTime(2026, 10, 22, 0, 30, 0, DateTimeKind.Utc); // Wed 2026-10-21 20:30 EDT, first slot after it ends
         Assert.Contains($"The next one starts {T(nextStart, "F")}", reply);
@@ -198,6 +198,25 @@ public class WeeklyTests
         }
         Assert.Equal(3, slots.Count); // the week before, that Sunday, the week after: the repeated hour starts nothing twice
         Assert.Equal(U(expected), slots[1]);
+    }
+
+    [Fact]
+    public void Every_time_zone_can_be_picked_by_typing_a_city()
+    {
+        Assert.True(TimeZones.Search("").Count > 100); // all the system knows, not a short list of ours
+        Assert.Equal("Europe/Paris", TimeZones.Search("paris")[0].Id);
+        Assert.Equal("Australia/Sydney", TimeZones.Search("Sydney")[0].Id);
+        Assert.Contains(TimeZones.Search("new york"), z => z.Id == "America/New_York"); // a space for the underscore
+        Assert.Equal("America/New_York", TimeZones.Resolve("America/New York"));
+        Assert.Equal("Asia/Tokyo", TimeZones.Resolve("Asia/Tokyo"));
+        Assert.Equal("Asia/Tokyo", TimeZones.Resolve("tokyo")); // typed, not picked: fine when it fits one zone only
+        Assert.Null(TimeZones.Resolve("nowhere at all"));
+        Assert.Null(TimeZones.Resolve("?"));
+        var paris = TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris");
+        Assert.Equal("Paris time", TimeZones.Name(paris));
+        Assert.Equal("UTC", TimeZones.Name(TimeZoneInfo.Utc));
+        Assert.Equal("Europe/Paris (UTC+02:00)", TimeZones.Choice("Europe/Paris", paris, new DateTime(2027, 7, 1, 12, 0, 0, DateTimeKind.Utc)));
+        Assert.Equal("America/New York (UTC-05:00)", TimeZones.Choice("America/New_York", TimeZoneInfo.FindSystemTimeZoneById("America/New_York"), new DateTime(2027, 1, 5, 12, 0, 0, DateTimeKind.Utc)));
     }
 
     [Fact]

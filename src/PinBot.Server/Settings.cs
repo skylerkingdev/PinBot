@@ -27,6 +27,9 @@ public static class Settings
     /// <summary>The release last announced in the info channel, and the newest skipped release announced.</summary>
     public const string ReleaseAnnounced = "release_announced";
     public const string ReleaseSkipAnnounced = "release_skip_announced";
+    /// <summary>"told" while the info channel has been told the public address is down, or the nightly backup has stopped.</summary>
+    public const string NoticeAddress = "notice_address";
+    public const string NoticeBackup = "notice_backup";
     /// <summary>The curator's VPin (docs/LIBRARY.md), set with /pinbot-admin library; unset or empty: Library is off.</summary>
     public const string LibraryCurator = "library_curator";
     /// <summary>Why the curator's VPin held its last list back (e.g. many tables gone); empty: nothing held.</summary>

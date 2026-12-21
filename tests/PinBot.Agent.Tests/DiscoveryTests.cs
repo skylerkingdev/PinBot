@@ -211,6 +211,43 @@ public class NvramLocationTests
         Assert.Contains("play once", t.Problem);
     }
 
+    [Theory]
+    [InlineData("afm_113b.zip")]
+    [InlineData("afm.zip")] // a merged set: the family's zip holds every revision
+    public void A_table_never_played_here_is_eligible_when_its_ROM_is_installed_and_its_one_folder_is_certain(string zip)
+    {
+        var (vpx, _) = Table();
+        File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Const cGameName = \"afm_113b\"");
+        var pinmame = TestData.TempDir();
+        var nvram = Directory.CreateDirectory(Path.Combine(pinmame, "nvram")).FullName;
+        Directory.CreateDirectory(Path.Combine(pinmame, "roms"));
+        File.WriteAllBytes(Path.Combine(pinmame, "roms", zip), [0x50, 0x4B]);
+        var t = Inventory.Describe(vpx, Inst(nvram), TestData.Maps, new LocalState());
+        Assert.Equal(NvState.NotCreatedYet, t.NvState);
+        Assert.True(t.NeverPlayed);
+        Assert.True(t.Eligible);
+        Assert.Equal(Path.Combine(nvram, "afm_113b.nv"), t.NvPath);
+        Assert.Equal("", t.Problem);
+
+        // its competition waits for the file: nothing is prepared, and nothing is written, until a game has made one
+        var now = new DateTime(2026, 10, 12, 12, 0, 0, DateTimeKind.Utc);
+        var journal = TestData.TempDir();
+        var coordinator = new Nvram.NvramCoordinator(journal, TestData.Maps, _ => true, () => now);
+        var comp = new LocalCompetition("c1", "afm_113b", t.NvPath!, "AFM", now, now.AddHours(24));
+        coordinator.Tick([comp]);
+        Assert.Empty(coordinator.LoadEntries());
+        Assert.False(File.Exists(t.NvPath));
+
+        // the first game made the file: from here it is a competition table like any other, and that file comes back at the end
+        var fresh = TestData.Nv("afm_113b");
+        File.WriteAllBytes(t.NvPath!, fresh);
+        coordinator.Tick([comp]);
+        Assert.Equal(Nvram.CompState.Ready, Assert.Single(coordinator.LoadEntries()).State);
+        now = now.AddHours(25);
+        coordinator.Tick([comp]);
+        Assert.Equal(fresh, File.ReadAllBytes(t.NvPath!));
+    }
+
     [Fact]
     public void Rom_without_initials_is_listed_but_not_eligible()
     {
