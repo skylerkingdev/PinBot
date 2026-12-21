@@ -121,8 +121,10 @@ public static class VpxSetups
     /// <summary>Works out a launch's settings file and NVRAM folder. Reads only that settings file.</summary>
     public static VpxSetup Resolve(VpxLaunch launch, Version? version, PinMameRegistration reg, string appData)
     {
+        // VPinMAME is not registered, and what its leftover settings point at is not there: no place at all
+        var registeredNvram = reg.VpmDir is null && reg.NvramDir is { } left && !Directory.Exists(left) ? null : reg.NvramDir;
         VpxSetup Registered(Version? v, string? ini, IReadOnlyList<string> tables, string why) =>
-            new(launch, v, ini, false, reg.NvramDir, $"registered VPinMAME ({why})", tables, reg.NvramDir is null ? "VPinMAME is not registered for this user" : null,
+            new(launch, v, ini, false, registeredNvram, $"registered VPinMAME ({why})", tables, registeredNvram is null ? "VPinMAME is not registered for this user" : null,
                 reg.BaseDir, reg.RomsDir);
 
         if (version is null) return new(launch, null, null, false, null, "", [], $"cannot read the version of {launch.Exe}");
@@ -140,8 +142,8 @@ public static class VpxSetups
 
         var path = ini.Get("Plugin.PinMAME", "PinMAMEPath");
         if (string.IsNullOrWhiteSpace(path))
-            return new(launch, version, iniPath, true, reg.NvramDir, "PinMAME plugin; PinMAMEPath empty: registered VPinMAME", tables,
-                reg.NvramDir is null ? "PinMAMEPath is empty and VPinMAME is not registered" : null, reg.BaseDir, reg.RomsDir);
+            return new(launch, version, iniPath, true, registeredNvram, "PinMAME plugin; PinMAMEPath empty: registered VPinMAME", tables,
+                registeredNvram is null ? "PinMAMEPath is empty and VPinMAME is not registered" : null, reg.BaseDir, reg.RomsDir);
         if (!Path.IsPathRooted(path))
             return new(launch, version, iniPath, true, null, "", tables, $"PinMAMEPath '{path}' is relative: its folder depends on how VPX was started");
         var pinmame = Path.GetFullPath(path).TrimEnd('\\');
@@ -218,7 +220,7 @@ public static class VpxSetups
     {
         var launches = new List<VpxLaunch>();
         void Add(VpxLaunch l) { if (!launches.Any(x => x.SameAs(l))) launches.Add(l); }
-        foreach (var l in remembered) Add(l);
+        foreach (var l in StillInUse(remembered.ToList(), l => ExeVersion(l.Exe), appData)) Add(l);
         foreach (var l in ShortcutLaunches()) Add(l);
         foreach (var dir in vpxDirs)
         {
@@ -228,6 +230,19 @@ public static class VpxSetups
             foreach (var exe in exes) Add(new VpxLaunch(Path.GetFullPath(exe)));
         }
         return launches.Where(l => File.Exists(l.Exe)).Select(l => Resolve(l, ExeVersion(l.Exe), reg, appData)).ToList();
+    }
+
+    /// <summary>
+    /// The launches seen running that still count. One whose settings file is gone, while the same VPX exe has also
+    /// been seen running with a settings file that is there, is a setup nobody uses any more (its preferences folder
+    /// was removed, and VPX runs without it): it is left out, so nothing waits for a file that will never exist.
+    /// Worked out from the files as they are now each time, so a setup whose file comes back counts again.
+    /// </summary>
+    internal static List<VpxLaunch> StillInUse(IReadOnlyList<VpxLaunch> seen, Func<VpxLaunch, Version?> version, string appData)
+    {
+        bool HasSettings(VpxLaunch l) => version(l) is { } v && v >= Needed && SettingsFile(l, v, appData).Path is { } ini && File.Exists(ini);
+        var has = seen.Select(HasSettings).ToList();
+        return seen.Where((l, i) => has[i] || !seen.Where((o, k) => k != i && has[k] && string.Equals(o.Exe, l.Exe, StringComparison.OrdinalIgnoreCase)).Any()).ToList();
     }
 
     /// <summary>VPX launches in Windows shortcuts: a frontend set up to start VPX with its own settings shows up here.</summary>

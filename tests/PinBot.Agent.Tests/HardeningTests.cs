@@ -187,11 +187,11 @@ public class HardeningTests
     [Fact]
     public void A_report_hides_a_user_folder_with_other_letters_and_a_PC_name_only_where_it_stands_alone()
     {
-        var profile = @"C:\Users\JÃ¶rg O'Brien";
+        var profile = @"C:\Users\Jörg O'Brien";
         var state = new LocalState();
         state.Observed[profile + @"\Tables\AFM.vpx"] = new("afm_113b", profile + @"\nvram\afm_113b.nv", DateTime.UtcNow);
         var json = System.Text.Json.JsonSerializer.Serialize(state); // as PinBot's own files are written: \u00F6, \u0027, \\
-        Assert.DoesNotContain("JÃ¶rg", json);
+        Assert.DoesNotContain("Jörg", json);
         var clean = Commands.WithoutPersonalDetails(json + "\n" + profile + @"\Desktop" + "\n" + profile.Replace(@"\", @"\\"), profile, "VPX");
         Assert.DoesNotContain("rg O", clean);
         Assert.DoesNotContain("Brien", clean);
