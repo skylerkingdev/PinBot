@@ -29,7 +29,7 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
   only what you choose to share is posted.
 - When you press **Install** on a friend's shared POV or script fix, it installs it while Visual Pinball is closed,
   after checking it again itself (see [Files it writes](#files-it-writes-for-a-shared-pov-or-fix)).
-- It updates itself from the PinBot server: signed releases only, and only while Visual Pinball is closed or nobody is at the VPin.
+- It updates itself from the PinBot server: signed releases only, and only while Visual Pinball is closed.
 - If it crashes it restarts itself. After 3 crashes within 10 minutes it stops trying until you next log in to Windows,
   and **PinBot report** in the Start menu collects what happened.
 
@@ -45,17 +45,16 @@ When you move or rename your table folder, or give each table a folder of its ow
 
 PinBot puts nothing into VPX and changes none of its settings. It only watches the folders where PinMAME saves score files. When a table stops, PinMAME saves that table's score file, and PinBot reads it. So every game is read on its own, also when you play one table after another from VPX's own wheel without closing VPX.
 
-You can leave VPX open on its own wheel for as long as you like. PinBot then does its own work while nobody is at the VPin: once no key was pressed for five minutes, it updates itself and installs your community's library, and it stops as soon as someone touches the VPin. A table that stops while PinBot restarts for an update is still read. If your flipper buttons are wired as a game controller and not as keys, Windows can't tell PinBot that you are playing. This work may then run during a game, at low priority, and no score is lost.
-
-Two things still wait until VPX is closed, because VPX holds those files while it is open:
+If you leave VPX open on its own wheel, three things wait until you close it. PinBot updates and library changes wait until VPX is closed; closing it once, or restarting the PC, lets them through.
 
 - A new competition's table is prepared, and a finished one is put back, when VPX is closed. A table you play in the meantime is handled right after that game. [NVRAM-SAFETY.md](NVRAM-SAFETY.md) says what that means for a game played in between.
-- Shared POVs and fixes are installed.
+- PinBot updates itself.
+- Shared POVs, fixes and your community's library are installed.
 
 Earlier releases added a small plugin to VPX 10.9 (`<VPX 10.9 folder>\plugins\pinbot`, and a `[Plugin.PinBot]` section in VPX's settings file). It is no longer used. PinBot removes both by itself the first time Visual Pinball is closed, and `pinbot uninstall` removes them too. A settings file PinBot can't change (a read-only one) is left as it is; the section does nothing without the plugin.
 
 It stays out of the way: below-normal priority in Windows' efficiency mode, about 15–20 MB of memory, asleep while
-VPX is in use. When idle it checks for VPX every 5 seconds and keeps one quiet connection to the server. New or changed
+VPX is open. When idle it checks for VPX every 5 seconds and keeps one quiet connection to the server. New or changed
 tables and saved score files are noticed through Windows file notifications, not by scanning.
 
 ## Commands

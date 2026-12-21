@@ -28,8 +28,6 @@ public sealed class GameTests : IDisposable
         public readonly Dictionary<int, string?> CommandLines = [];
         readonly Dictionary<int, DateTime> _started = [];
         public TimeSpan Skew = TimeSpan.Zero;
-        /// <summary>How long nobody has pressed a key on this VPin: someone is at it unless a test says otherwise.</summary>
-        public TimeSpan Untouched = TimeSpan.Zero;
         public NvramCoordinator Nvram = null!;
         public Outbox Outbox = null!;
         public SessionWatcher Watcher = null!;
@@ -73,7 +71,6 @@ public sealed class GameTests : IDisposable
                 RunningVpx = () => [.. Running],
                 OpenVpx = pid => new SessionWatcher.Vpx { Pid = pid, StartedUtc = _started[pid], CommandLine = CommandLines.GetValueOrDefault(pid), Exe = Path.Combine(Root, "vpx", "VPinballX64.exe") },
                 Now = () => Now,
-                Untouched = () => Untouched,
                 SettleStep = TimeSpan.FromMilliseconds(5),
                 AppData = Path.Combine(Root, "AppData"),
             };
@@ -121,78 +118,6 @@ public sealed class GameTests : IDisposable
         public JournalEntry Entry => Nvram.LoadEntries().Last(e => e.CompetitionId == "7");
         public List<(string Initials, long Score)> Queued => Outbox.Pending().Select(p => (p.Initials, p.Score)).OrderBy(p => p.Score).ToList();
         public bool HoldsCompetitionFile => Nvram.Owner(NvPath) is { State: CompState.Ready } && !Live.SequenceEqual(Original);
-    }
-
-    // ---------------- a VPX that stays open ----------------
-
-    /// <summary>PinBot updates itself while a VPX is open: a table that stops before the new PinBot runs is read by it.</summary>
-    [Fact]
-    public async Task A_table_that_stops_while_PinBot_restarts_is_still_read()
-    {
-        var r = new Rig();
-        r.Compete();
-        await r.Step();
-        Assert.True(r.HoldsCompetitionFile);
-        r.Open(1);
-        Assert.Equal(0, await r.Step());
-
-        r.Watcher.LeaveBaseline(); // PinBot stops; VPX stays open
-        r.Skew += TimeSpan.FromSeconds(20);
-        r.Save("SKY", 9_000_000_000, notice: false); // nobody is watching
-        r.Restart();
-        Assert.Equal(1, await r.Step());
-        Assert.Equal([("SKY", 9_000_000_000L)], r.Queued);
-        Assert.False(File.Exists(Path.Combine(LocalState.Dir, "baseline.json")));
-        // and the next game is read from there on
-        r.Skew += TimeSpan.FromMinutes(5);
-        r.Save("ABC", 9_500_000_000);
-        Assert.Equal(1, await r.Step());
-        Assert.Equal(2, r.Queued.Count);
-    }
-
-    /// <summary>What an earlier PinBot left counts only while the VPX it saw is still open: otherwise the files are taken as they are.</summary>
-    [Fact]
-    public async Task What_an_earlier_PinBot_kept_is_not_used_for_another_VPX()
-    {
-        var r = new Rig();
-        r.Compete();
-        await r.Step();
-        r.Open(1);
-        await r.Step();
-        r.Watcher.LeaveBaseline();
-        r.Close(1);
-        r.Skew += TimeSpan.FromMinutes(1);
-        r.Save("SKY", 9_000_000_000, notice: false); // changed while no PinBot ran and that VPX was gone: nobody's game
-        r.Open(2);
-        r.Restart();
-        Assert.Equal(0, await r.Step());
-        Assert.Empty(r.Queued);
-        Assert.False(File.Exists(Path.Combine(LocalState.Dir, "baseline.json")));
-    }
-
-    /// <summary>With a VPX open, PinBot's own work goes on once nobody is at the VPin. A score file is never part of that.</summary>
-    [Fact]
-    public async Task A_VPin_left_alone_with_VPX_open_rests()
-    {
-        var r = new Rig();
-        r.Compete();
-        r.Open(1);
-        await r.Step();
-        Assert.False(r.Watcher.Resting);
-        r.Untouched = TimeSpan.FromMinutes(10);
-        Assert.False(r.Watcher.Resting); // the VPX opened a moment ago
-        r.Skew += SessionWatcher.RestAfter;
-        Assert.True(r.Watcher.Resting);
-        Assert.False(r.Watcher.MayTouch(r.NvPath));
-        await r.Step();
-        Assert.False(r.HoldsCompetitionFile);
-
-        r.Untouched = TimeSpan.FromSeconds(1); // someone is back
-        Assert.False(r.Watcher.Resting);
-        r.Untouched = TimeSpan.FromMinutes(10);
-        r.Save("SKY", 9_000_000_000); // a table stopped just now (buttons Windows does not count)
-        await r.Step();
-        Assert.False(r.Watcher.Resting);
     }
 
     /// <summary>A VPX that closed this instant, before PinBot noted when: no score file is swapped on the strength of an older exit.</summary>

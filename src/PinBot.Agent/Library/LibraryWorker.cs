@@ -210,7 +210,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         Wake();
     }
 
-    /// <summary>Whether no VPX is open, or one is open on a VPin nobody is using.</summary>
+    /// <summary>Whether no VPX is open.</summary>
     public void SetIdle(bool idle)
     {
         if (idle == _idle) return;
@@ -239,8 +239,8 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     bool _vpxStarted;
 
     /// <summary>
-    /// Asked between files and every megabyte: the VPin may not have come into use. The watch loop says so within
-    /// seconds; it is also looked at here, every two seconds while library work is under way.
+    /// Asked between files and every megabyte: no VPX may have opened. The watch loop says so within seconds; a new
+    /// VPX process is also looked for here, every two seconds while library work is under way.
     /// </summary>
     bool KeepGoing(CancellationToken ct)
     {
@@ -248,8 +248,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         if (DateTime.UtcNow - _checkedVpx > TimeSpan.FromSeconds(2))
         {
             _checkedVpx = DateTime.UtcNow;
-            // with a VPX open the library works only while nobody touches the VPin (SessionWatcher.RestAfter)
-            _vpxStarted = Native.VpxProcessIds().Count > 0 && Native.Untouched() < Sessions.SessionWatcher.RestAfter;
+            _vpxStarted = Native.VpxProcessIds().Count > 0;
         }
         return !_vpxStarted;
     }
