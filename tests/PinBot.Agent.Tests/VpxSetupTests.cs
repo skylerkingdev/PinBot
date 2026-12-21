@@ -386,6 +386,7 @@ public class VpxSetupTests
         Assert.Equal(ini, setup.IniPath);
         Assert.True(setup.UsesPlugin);
         Assert.Contains("not registered", setup.Problem); // still true, for a table without its own folder
+        Assert.True(setup.NoPinMame);
 
         // played before (its own nvram folder has the file), never played (no nvram folder yet), and one with no pinmame folder
         var played = pc.Table(pc.Tables109, "Played");
@@ -418,7 +419,9 @@ public class VpxSetupTests
         Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, null, inst, tables, [], [playedNv])); // started on the wheel
         // and its ROM and colour files, for the library, are its own too
         Assert.Equal(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "roms"), PinBot.Agent.Library.PinMameFolders.For(played, inst)?.RomsDir);
-        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, inst));
+        // a table without one can only ever run from one of its own: that is its place, not there yet (a follower makes it)
+        Assert.Equal(new(Path.Combine(Path.GetDirectoryName(bare)!, "pinmame", "roms"), Path.Combine(Path.GetDirectoryName(bare)!, "pinmame", "altcolor"), Own: true),
+            PinBot.Agent.Library.PinMameFolders.For(bare, inst));
 
         // the same tables in a folder VPX's settings do not name (no TableFolders): still their own folder alone
         var loose = new Installations([], [pc.Tables109], [], [], SetupList: [setup with { TableDirs = [] }], Registration: none);
@@ -430,6 +433,11 @@ public class VpxSetupTests
         var mixed = new Installations([], [pc.Tables109], [pc.RegisteredNvram], [], Registration: pc.Reg,
             SetupList: [setup with { TableDirs = [] }, setup with { UsesPlugin = false, TableDirs = [], NvramDir = pc.RegisteredNvram, Problem = null }]);
         Assert.Equal([playedNv, pc.RegisteredNvram], Inventory.NvramDirsFor(played, mixed));
+        // the library's ROM place for the table without a folder: its own (to be made) whether or not VPX's settings
+        // name the table folder, as with a Tables folder next to VPX; and none while the two VPX here would disagree
+        Assert.True(PinBot.Agent.Library.PinMameFolders.For(bare, loose) is { Own: true } place
+                    && place.RomsDir == Path.Combine(Path.GetDirectoryName(bare)!, "pinmame", "roms"));
+        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, mixed));
 
         // a relative PinMAMEPath is the same kind of problem: only tables without their own folder are affected
         pc.WriteIni(Path.Combine(pc.AppData, "VPinballX", "10.9"), "PinMAMEPath = relative\\pm");
@@ -437,6 +445,9 @@ public class VpxSetupTests
         Assert.False(relative.Certain);
         Assert.Equal(playedNv, relative.NvramFor(played));
         Assert.Null(relative.NvramFor(bare));
+        // and it may well work (a shortcut that starts VPX in its folder): no folder is made for the library's ROM
+        Assert.False(relative.NoPinMame);
+        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, new Installations([], [pc.Tables109], [], [], SetupList: [relative], Registration: none)));
         // a settings file that can't tell whether the plugin is on at all says nothing about any table
         Assert.Null((setup with { UsesPlugin = false }).NvramFor(played));
     }
