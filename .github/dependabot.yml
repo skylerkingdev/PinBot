@@ -1,8 +1,9 @@
 # Keeps the pinned versions fresh: GitHub Actions are pinned by commit and base images by digest, so nothing moves by
-# itself, and these monthly pull requests bring the updates (with CI). Base-image updates that pass CI merge and
-# release themselves (.github/workflows/dependencies.yml); GitHub Actions updates wait for a person, because a
-# workflow may not change workflow files. Security fixes for NuGet packages come separately, as soon as one is
-# published (Dependabot security updates), and wait for a person too (NOTICE.md lists every package version).
+# itself, and these monthly pull requests bring the updates (with CI). Every one of them waits for a person: a merge
+# to master is released to every server and cabinet with nobody looking, so no update of code, images or actions
+# merges itself. Security fixes for NuGet packages come separately, as soon as one is published (Dependabot security
+# updates), and wait for a person too (NOTICE.md lists every package version). Only the weekly memory-maps update
+# (data, tested against the reference corpus) releases itself: see memory-maps.yml.
 version: 2
 updates:
   - package-ecosystem: github-actions
