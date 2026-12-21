@@ -432,6 +432,11 @@ public class VpxSetupTests
         var mixed = new Installations([], [pc.Tables109], [pc.RegisteredNvram], [], Registration: pc.Reg,
             SetupList: [setup with { TableDirs = [] }, setup with { UsesPlugin = false, TableDirs = [], NvramDir = pc.RegisteredNvram, Problem = null }]);
         Assert.Equal([playedNv, pc.RegisteredNvram], Inventory.NvramDirsFor(played, mixed));
+        // the library's ROM place for the table without a folder: its own (to be made) whether or not VPX's settings
+        // name the table folder, as with a Tables folder next to VPX; and none while the two VPX here would disagree
+        Assert.True(PinBot.Agent.Library.PinMameFolders.For(bare, loose) is { Own: true } place
+                    && place.RomsDir == Path.Combine(Path.GetDirectoryName(bare)!, "pinmame", "roms"));
+        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, mixed));
 
         // a relative PinMAMEPath is the same kind of problem: only tables without their own folder are affected
         pc.WriteIni(Path.Combine(pc.AppData, "VPinballX", "10.9"), "PinMAMEPath = relative\\pm");
