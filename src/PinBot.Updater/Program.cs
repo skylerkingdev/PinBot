@@ -75,6 +75,8 @@ if (!docker.Ready)
 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
 var releases = new GitHubReleases(http, repo, Env("PINBOT_UPDATE_TOKEN"));
 var state = UpdaterState.Load(stateDir);
+DateTime? switchingSince = null;
+bool switchStuckSaid = false;
 Log($"watching {repo} releases, {(early ? "early ring: installs each release at once" : $"stable ring: installs a release once it has been out {delay.TotalHours:0} h")}");
 
 try { await RecoverAsync(stop.Token); }
@@ -153,7 +155,16 @@ async Task PassAsync()
     if (state.Pending is not null) await GoBackAsync(ct);
     await RestoreAsync(ct);
     if (state.ServerRemoved) return; // first the server, then anything new
-    if (switching) return; // this updater is being replaced any moment: a swap begun now would be cut off half way
+    // This updater is being replaced any moment: a swap begun now would be cut off half way. A switch that is still
+    // not done after an hour is stuck, and the server's updates do not wait on it any longer.
+    if (switching)
+    {
+        switchingSince ??= DateTime.UtcNow;
+        if (DateTime.UtcNow - switchingSince < TimeSpan.FromHours(1)) return;
+        if (!switchStuckSaid) Log("switching to the updater of this release has not finished in an hour: server updates go on with this updater meanwhile");
+        switchStuckSaid = true;
+    }
+    else { switchingSince = null; switchStuckSaid = false; }
     var current = state.Installed;
     var all = await releases.ListAsync(ct);
     if (Ring.Choose(all, early, delay, DateTime.UtcNow, current, state.Refused) is not { } next) return;
@@ -245,7 +256,9 @@ async Task<long?> RunningReleaseAsync(CancellationToken ct)
     try
     {
         using var doc = JsonDocument.Parse(await http.GetStringAsync("http://server:8080/healthz", ct));
-        return doc.RootElement.TryGetProperty("release", out var rel) && rel.TryGetInt64(out var running) ? running : null;
+        // anything but a number (null, text, not an object at all) is "unknown", never an error
+        return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("release", out var rel)
+               && rel.ValueKind == JsonValueKind.Number && rel.TryGetInt64(out var running) ? running : null;
     }
     catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException) { return null; }
 }

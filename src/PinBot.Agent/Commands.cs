@@ -126,6 +126,17 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
     PinBot.Agent.Nvram.NvramCoordinator Coordinator() =>
         new(Path.Combine(LocalState.Dir, "nvram"), maps, _ => !SessionWatcher.VpxRunning(), () => DateTime.UtcNow);
 
+    /// <summary>What a file that is to get the player's own scores back is really waiting for.</summary>
+    static string WaitsFor(PinBot.Agent.Nvram.JournalEntry e)
+    {
+        var full = Path.GetFullPath(e.NvPath);
+        if (Path.GetPathRoot(full) is { Length: > 0 } drive && !Directory.Exists(drive))
+            return $"waiting for {drive} to be there again to restore the original (kept in {e.BackupPath})";
+        if (Path.GetDirectoryName(full) is { } folder && !Directory.Exists(folder))
+            return $"waiting for its table to be found: {folder} is no longer there. The original is kept in {e.BackupPath}";
+        return "waiting for an idle moment to restore the original";
+    }
+
     public int ListCompetitions()
     {
         var now = DateTime.UtcNow;
@@ -144,7 +155,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
                 {
                     PinBot.Agent.Nvram.CompState.Ready => "competition NVRAM in place",
                     PinBot.Agent.Nvram.CompState.BackedUp => "original backed up; swap pending",
-                    PinBot.Agent.Nvram.CompState.PendingRestore => "waiting for an idle moment to restore the original",
+                    PinBot.Agent.Nvram.CompState.PendingRestore => WaitsFor(e),
                     PinBot.Agent.Nvram.CompState.Restored => "original restored",
                     var s => s.ToString(),
                 };
@@ -154,6 +165,12 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             if (e?.Problem is { } p) Log.Warn($"{"",-28} {p}");
             if (e != null) Log.Out($"{"",-28} journal: {e.Dir}");
         }
+        // files whose competition is no longer listed and that still wait, and scores kept because their table is gone
+        foreach (var e in entries.Where(e => e.State is PinBot.Agent.Nvram.CompState.PendingRestore or PinBot.Agent.Nvram.CompState.Restoring
+                                             && !comps.Any(c => c.Id == e.CompetitionId && string.Equals(c.NvPath, e.NvPath, StringComparison.OrdinalIgnoreCase))))
+            Log.Warn($"{e.CompetitionId} {e.Rom}: {WaitsFor(e)} ({e.NvPath})");
+        foreach (var e in entries.Where(e => e.State == PinBot.Agent.Nvram.CompState.Kept))
+            Log.Out($"{e.CompetitionId} {e.Rom}: its table is no longer on this PC. Your own high scores from before the competition are kept in {e.KeptCopy ?? e.BackupPath}");
         foreach (var e in entries.Where(e => e.State == PinBot.Agent.Nvram.CompState.NeedsRecovery))
             Log.Error($"NEEDS RECOVERY: {e.CompetitionId} {e.NvPath} - {e.Problem}. Backup and journal kept in {e.Dir}");
         foreach (var u in unreadable) Log.Error($"NEEDS RECOVERY: unreadable journal {u}");
@@ -371,7 +388,12 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var ended = LocalState.Update(s => s.Competitions = s.Competitions
             .Select(c => c.IsActive(now) ? c with { EndedEarlyUtc = now } : c).ToList()).Competitions;
         var coordinator = Coordinator();
+        // where the tables are now, so a file whose table moved is followed, and one whose table is gone is closed
+        // (the original kept in PinBot's folder) instead of holding PinBot here for good
+        var (_, tablesNow, _) = Discover();
+        coordinator.WhereNow = rom => tablesNow.Where(t => t.NvPath is not null && string.Equals(t.Rom, rom, StringComparison.OrdinalIgnoreCase)).Select(t => t.NvPath!).ToList();
         coordinator.Tick(ended);
+        coordinator.Tick(ended); // a file found in the first pass is restored in the second
         var (entries, unreadable) = coordinator.LoadAll();
         var inPlace = entries.GroupBy(e => e.NvPath, StringComparer.OrdinalIgnoreCase).Select(g => g.Last())
             .Where(e => e.State is PinBot.Agent.Nvram.CompState.Ready or PinBot.Agent.Nvram.CompState.PendingRestore
@@ -397,6 +419,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");
         else if (told == false) Log.Out("The server could not be told. It leaves this VPin out by itself after 30 days without contact.");
+        foreach (var e in entries.Where(e => e.State == PinBot.Agent.Nvram.CompState.Kept))
+            Log.Warn($"Your own high scores for {e.Rom} from before competition {e.CompetitionId} are in {e.KeptCopy ?? e.BackupPath}: its table was no longer on this PC. Keep that file if you want them.");
         Log.Out($"Its files (program, logs, NVRAM backups) are in {LocalState.Dir}; delete that folder to remove everything.");
         return 0;
     }

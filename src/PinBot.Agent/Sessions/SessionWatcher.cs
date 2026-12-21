@@ -533,6 +533,77 @@ public sealed partial class SessionWatcher(
     /// </summary>
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _foldersChanged = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Look for everything again, as at a start: Windows lost folder events (too many at once), a watched table folder
+    /// is gone (renamed, or its drive went away), or a folder that was absent is there now (a drive or share that came
+    /// back). The VPX setups and table folders are found afresh, every table is looked at, and the folders are watched
+    /// anew. What PinBot learned about tables on a drive that is away is kept, and counts again when it returns.
+    /// </summary>
+    volatile bool _rediscover;
+    IDisposable? _tableWatchers;
+    IReadOnlyList<string> _watchedRoots = [];
+    IReadOnlyList<string>? _absent;
+    Task? _rootCheck;
+    DateTime _nextRootCheck = DateTime.MinValue;
+    static readonly TimeSpan RootCheckInterval = TimeSpan.FromSeconds(60);
+
+    void Rediscover()
+    {
+        if (!_rediscover || !Quiet) return;
+        _rediscover = false;
+        var st = LocalState.Load();
+        try { inst = Installations.Discover(st.TableDirs, st.VpxDirs, st.VpxLaunches); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"[tables] the table folders could not be looked at again ({ex.Message}); tried again in a minute");
+            _nextRootCheck = DateTime.UtcNow + RootCheckInterval;
+            _absent = null;
+            return;
+        }
+        var roots = inst.TableDirs.Where(Directory.Exists).ToList();
+        if (!roots.SequenceEqual(_watchedRoots, StringComparer.OrdinalIgnoreCase))
+            Log.Info($"[tables] table folders now: {(roots.Count > 0 ? string.Join("; ", roots) : "none")}");
+        _tableWatchers?.Dispose();
+        _tableWatchers = WatchTableFolders();
+        foreach (var d in roots) _foldersChanged[d] = 0;
+        // tables a game was watched on, wherever they are (a folder nothing names)
+        foreach (var k in st.Observed.Keys.Where(k => Path.IsPathRooted(k) && File.Exists(k))) _tablesToRead[k] = 0;
+        foreach (var t in _tables) _tablesToRead[t.TablePath] = 0;
+        _allDirs = inst.AllNvramDirs.Concat(_tables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        _absent = null;
+        _tickSoon = true;
+    }
+
+    /// <summary>
+    /// Once a minute while idle, off this loop's thread (a share that is offline can take seconds to say so): are the
+    /// watched table folders still there, and is a folder that was absent there now? Either asks for <see cref="Rediscover"/>.
+    /// </summary>
+    void CheckRoots()
+    {
+        var now = DateTime.UtcNow;
+        if (now < _nextRootCheck || _rootCheck is { IsCompleted: false }) return;
+        _nextRootCheck = now + RootCheckInterval;
+        var watched = _watchedRoots;
+        var before = _absent;
+        var st = state; // as known in memory: nothing is read from disk for this
+        var wanted = st.TableDirs.Concat(st.VpxDirs).Concat(inst.Setups.SelectMany(s => s.TableDirs))
+            .Concat(st.Observed.Keys.Select(k => Path.IsPathRooted(k) ? Path.GetPathRoot(k) : null).OfType<string>())
+            .Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (watched.Count + wanted.Count == 0) return;
+        _rootCheck = Task.Run(() =>
+        {
+            try
+            {
+                var absent = wanted.Where(d => !Directory.Exists(d)).ToList();
+                bool back = before is not null && before.Any(d => !absent.Contains(d, StringComparer.OrdinalIgnoreCase));
+                _absent = absent;
+                if (back || watched.Any(d => !Directory.Exists(d))) { _rediscover = true; Wake(); }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        });
+    }
+
     void TableFolderChanged(string path)
     {
         _foldersChanged[path] = 0;
@@ -551,7 +622,7 @@ public sealed partial class SessionWatcher(
             try
             {
                 if (!Directory.Exists(folder)) continue;
-                foreach (var vpx in Directory.EnumerateFiles(folder, "*.vpx", SearchOption.AllDirectories))
+                foreach (var vpx in Inventory.SafeEnumerate(folder))
                     if (!known.Contains(vpx)) _tablesToRead[vpx] = 0;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // gone again, or closed: its tables show when played
@@ -563,7 +634,7 @@ public sealed partial class SessionWatcher(
     /// Where the score files of a ROM's tables are now, for the coordinator; null while tables are waiting to be read
     /// again (it then decides nothing about a file that moved).
     /// </summary>
-    IReadOnlyList<string>? NvramFilesNow(string rom) => !_foldersChanged.IsEmpty || !_tablesToRead.IsEmpty ? null
+    IReadOnlyList<string>? NvramFilesNow(string rom) => _rediscover || !_foldersChanged.IsEmpty || !_tablesToRead.IsEmpty ? null
         : _tables.Where(t => t.NvPath is not null && string.Equals(t.Rom, rom, StringComparison.OrdinalIgnoreCase)).Select(t => t.NvPath!).ToList();
 
     /// <summary>A shared fix shows its whole change: larger ones are a new version of the table, not a fix.</summary>
@@ -672,7 +743,7 @@ public sealed partial class SessionWatcher(
     readonly Dictionary<int, Session> _active = [];
 
     /// <summary>Every NVRAM folder known: watched by a session whose own folder can't be worked out (one VPX runs at a time).</summary>
-    readonly IReadOnlyList<string> _allDirs = inst.AllNvramDirs
+    IReadOnlyList<string> _allDirs = inst.AllNvramDirs
         .Concat(initialTables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -709,7 +780,8 @@ public sealed partial class SessionWatcher(
         VpxBridge.DeleteStale(_active.Keys.ToList());
         await ApplyBridgeAsync(ct); // a VPX already open: its plugin says whether it sits on the wheel
         await SyncPlayingAsync(ct);
-        using var tableFiles = WatchTableFolders();
+        _tableWatchers = WatchTableFolders();
+        using var tableFiles = new Disposables([new Late(() => _tableWatchers)]);
         using var bridgeFiles = VpxBridge.Watch(Wake);
         _bridgeWatched = bridgeFiles is not null;
         var watching = Task.Run(() => WatchCompetitionsAsync(ct), CancellationToken.None);
@@ -752,6 +824,8 @@ public sealed partial class SessionWatcher(
                 // idle (no VPX, or each one on its wheel): each step checks in-memory flags first and touches disk or
                 // network only when due
                 ApplyLibraryChanges();
+                CheckRoots();
+                Rediscover();
                 RefreshTables();
                 await MaybeSyncAsync(now: false, ct);
                 MaybeInstallPlugin();
@@ -793,10 +867,20 @@ public sealed partial class SessionWatcher(
     /// <summary>
     /// New or changed .vpx files in the table folders: Windows reports them (no scanning); they are read when idle.
     /// </summary>
+    /// <summary>Disposes whatever is there at the end (the watchers are replaced when the table folders change).</summary>
+    sealed class Late(Func<IDisposable?> current) : IDisposable
+    {
+        public void Dispose() => current()?.Dispose();
+    }
+
     IDisposable WatchTableFolders()
     {
         var watchers = new List<FileSystemWatcher>();
-        foreach (var dir in inst.TableDirs.Where(Directory.Exists))
+        var roots = inst.TableDirs.Where(Directory.Exists).ToList();
+        _watchedRoots = roots;
+        // Windows gave up on events (too many changes at once) or the folder is gone: everything is looked at again
+        void Lost(object _, ErrorEventArgs e) { _rediscover = true; Wake(); }
+        foreach (var dir in roots)
         {
             try
             {
@@ -810,6 +894,7 @@ public sealed partial class SessionWatcher(
                 w.Changed += (_, e) => TableFileChanged(e.FullPath);
                 w.Deleted += (_, e) => TableFileChanged(e.FullPath);
                 w.Renamed += (_, e) => { TableFileChanged(e.OldFullPath); TableFileChanged(e.FullPath); };
+                w.Error += Lost;
                 w.EnableRaisingEvents = true;
                 watchers.Add(w);
                 // a folder renamed or moved: Windows says nothing about the table files inside it
@@ -822,6 +907,7 @@ public sealed partial class SessionWatcher(
                 folders.Created += (_, e) => TableFolderChanged(e.FullPath);
                 folders.Deleted += (_, e) => TableFolderChanged(e.FullPath);
                 folders.Renamed += (_, e) => TableFolderChanged(e.FullPath);
+                folders.Error += Lost;
                 folders.EnableRaisingEvents = true;
                 watchers.Add(folders);
                 // a new or replaced backglass changes the table's description (table-update posts), not its competitions
@@ -841,6 +927,7 @@ public sealed partial class SessionWatcher(
                 b.Changed += (_, e) => BackglassChanged(e.FullPath);
                 b.Deleted += (_, e) => BackglassChanged(e.FullPath);
                 b.Renamed += (_, e) => { BackglassChanged(e.OldFullPath); BackglassChanged(e.FullPath); };
+                b.Error += Lost;
                 b.EnableRaisingEvents = true;
                 watchers.Add(b);
                 // a table's .ini holds its view (POV): VPX writes it when a table's settings are saved
@@ -854,6 +941,7 @@ public sealed partial class SessionWatcher(
                 p.Changed += (_, e) => BackglassChanged(e.FullPath);
                 p.Deleted += (_, e) => BackglassChanged(e.FullPath);
                 p.Renamed += (_, e) => { BackglassChanged(e.OldFullPath); BackglassChanged(e.FullPath); };
+                p.Error += Lost;
                 p.EnableRaisingEvents = true;
                 watchers.Add(p);
                 // a sidecar .vbs is the table's script: a fix written next to it changes the table
@@ -867,6 +955,7 @@ public sealed partial class SessionWatcher(
                 v.Changed += (_, e) => BackglassChanged(e.FullPath);
                 v.Deleted += (_, e) => BackglassChanged(e.FullPath);
                 v.Renamed += (_, e) => { BackglassChanged(e.OldFullPath); BackglassChanged(e.FullPath); };
+                v.Error += Lost;
                 v.EnableRaisingEvents = true;
                 watchers.Add(v);
             }

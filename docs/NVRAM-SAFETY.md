@@ -65,6 +65,18 @@ Every row is covered by tests, including a simulated crash at each of 8 steps an
 
 `pinbot status` shows any `NEEDS RECOVERY` entry with its folder. `original.nv` in that folder is the verified original; `entry.json` records its SHA-256 as `OriginalSha256`. With no table running, copy it over the live `.nv` to restore the player's file by hand.
 
+## A table that moves or goes away
+
+- A table that is moved or renamed while its competition file is in place is followed: the player's own scores go back
+  where the table now is. PinBot looks again at every start, after every game and when a folder changes.
+- A table that is gone from the PC when its competition ends closes its entry. The player's own scores are copied to
+  `%LOCALAPPDATA%\PinBot\nvram-kept\<rom> - your scores before competition <n>.nv`, and `pinbot status` says so. Nothing
+  waits on that entry any more. If the table comes back with its competition file, PinBot puts the scores back by itself.
+- A file is never backed up as a player's own when it is another entry's competition file (a copy of the table's
+  folder). The copy gets the player's own scores too when that competition is over.
+- If a table comes back with a file PinBot can't tell from the lost competition file, that one table is not prepared, and
+  the log says why. Copy the kept file over the table's `.nv` and it takes part again.
+
 ## Known limits
 
 - Detection relies on the process name `VPinball*`. Another emulator writing the same `.nv` would not be seen.
