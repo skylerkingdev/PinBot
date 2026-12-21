@@ -27,6 +27,11 @@ public static class Setup
     public static string MenuShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot.lnk");
     /// <summary>Start menu entry: makes the report zip on the desktop and shows it, so nobody needs a terminal for it.</summary>
     public static string ReportShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot report.lnk");
+    /// <summary>Start menu entry: asks once, then does what `pinbot uninstall` does, and leaves its window open.</summary>
+    public static string RemoveShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Remove PinBot.lnk");
+
+    /// <summary>Every shortcut PinBot makes; a finished uninstall removes them all.</summary>
+    internal static string[] Shortcuts => [StartupShortcut, MenuShortcut, ReportShortcut, RemoveShortcut];
 
     public static bool IsWatching()
     {
@@ -183,6 +188,7 @@ public static class Setup
         CreateShortcut(StartupShortcut, InstalledExe, "watch --minimized", minimized: true);
         CreateShortcut(MenuShortcut, InstalledExe, "", minimized: false);
         CreateShortcut(ReportShortcut, InstalledExe, "report", minimized: false);
+        CreateShortcut(RemoveShortcut, InstalledExe, "uninstall --ask", minimized: false);
     }
 
     /// <summary>Starts the installed watcher the same way Windows does at login (minimized).</summary>
@@ -190,7 +196,7 @@ public static class Setup
 
     public static void RemoveShortcuts()
     {
-        foreach (var s in new[] { StartupShortcut, MenuShortcut, ReportShortcut })
+        foreach (var s in Shortcuts)
             if (File.Exists(s)) File.Delete(s);
     }
 

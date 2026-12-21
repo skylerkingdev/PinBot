@@ -87,7 +87,7 @@ try
         case "report":
             return commands.Report();
         case "uninstall":
-            return commands.Uninstall();
+            return args.Contains("--ask") ? commands.UninstallAsked(Console.In) : commands.Uninstall();
         case "notice":
         {
             using var notice = typeof(MemoryMaps).Assembly.GetManifestResourceStream("NOTICE.md")!;

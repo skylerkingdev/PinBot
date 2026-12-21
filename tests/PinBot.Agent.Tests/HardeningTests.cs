@@ -125,6 +125,28 @@ public class HardeningTests
     }
 
     [Fact]
+    public void Remove_PinBot_asks_once_and_does_nothing_without_a_plain_yes()
+    {
+        var commands = new Commands(TestData.Maps, new Dictionary<string, List<string>>());
+        int ran = 0;
+        int Refuses() { ran++; return 1; }
+        foreach (var answer in new[] { "", "n", "no", "j", "yes please", "uninstall" })
+            Assert.Equal(0, commands.UninstallAsked(new StringReader(answer + "\n\n"), Refuses));
+        Assert.Equal(0, commands.UninstallAsked(new StringReader(""), Refuses)); // the window was closed instead
+        Assert.Equal(0, ran);
+
+        // a yes runs the uninstall once, and what it answers (here: it refused) is the result
+        foreach (var answer in new[] { "y", "Y", " yes ", "YES" })
+            Assert.Equal(1, commands.UninstallAsked(new StringReader(answer + "\n\n"), Refuses));
+        Assert.Equal(4, ran);
+
+        // the entry is one of PinBot's shortcuts: a finished uninstall removes it with the others, a refused one none
+        Assert.Contains(Setup.RemoveShortcut, Setup.Shortcuts);
+        Assert.Equal("Remove PinBot.lnk", Path.GetFileName(Setup.RemoveShortcut));
+        Assert.Equal(Path.GetDirectoryName(Setup.ReportShortcut), Path.GetDirectoryName(Setup.RemoveShortcut));
+    }
+
+    [Fact]
     public void A_report_hides_a_user_folder_with_other_letters_and_a_PC_name_only_where_it_stands_alone()
     {
         var profile = @"C:\Users\Jörg O'Brien";

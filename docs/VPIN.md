@@ -66,7 +66,7 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |
 | `pinbot read FILE.nv` | Decode a ROM's high scores |
 | `pinbot diff BEFORE.nv AFTER.nv` | Compare two NVRAM files |
-| `pinbot uninstall` | Put back your own high scores, unpair, and stop starting with Windows |
+| `pinbot uninstall` | Put back your own high scores, unpair, and stop starting with Windows (also **Remove PinBot** in the Start menu) |
 | `pinbot help` | All commands |
 
 Running a different `pinbot.exe` by double-clicking it replaces the installed copy.
@@ -86,10 +86,15 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 
 ## Uninstall
 
-Close Visual Pinball, then run `"%LOCALAPPDATA%\PinBot\pinbot.exe" uninstall`. It puts back your own high scores,
-unpairs, and removes PinBot from Windows startup and the Start menu. It refuses (and changes nothing) if a high-score
-table could not be put back. To remove everything, delete the folder `%LOCALAPPDATA%\PinBot` afterwards. Your VPin stays
-listed on the PinBot server until an admin removes it.
+Close Visual Pinball, then open **Remove PinBot** in the Start menu. It asks once, and its window stays open so you
+can read what happened. It puts back your own high scores, unpairs, removes PinBot from Windows startup and the Start
+menu, and removes its plugin from VPX. It refuses (and changes nothing) if a table is running or a high-score table
+could not be put back; the window says why.
+
+The command `"%LOCALAPPDATA%\PinBot\pinbot.exe" uninstall` does the same without asking.
+
+To remove everything, delete the folder `%LOCALAPPDATA%\PinBot` afterwards. Your VPin stays listed on the PinBot server
+until an admin removes it.
 
 ## Tables
 

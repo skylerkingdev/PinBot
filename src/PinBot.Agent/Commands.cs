@@ -322,6 +322,32 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         return ListCompetitions();
     }
 
+    /// <summary>
+    /// "Remove PinBot" in the Start menu: one question, then <see cref="Uninstall"/> as it is, and the window stays
+    /// open so that what happened (or why nothing did) can be read.
+    /// </summary>
+    public int UninstallAsked(TextReader input, Func<int>? uninstall = null)
+    {
+        Log.Out("Remove PinBot from this PC?");
+        Log.Out("Your own high scores are put back, this VPin is unpaired, PinBot no longer starts with Windows,");
+        Log.Out("and its plugin is removed from VPX.");
+        Log.Out();
+        Console.Write("Type y and press Enter to remove it. Anything else leaves everything as it is: ");
+        int code = 0;
+        if (Confirmed(input.ReadLine()))
+        {
+            Log.Out();
+            code = (uninstall ?? Uninstall)();
+        }
+        else Log.Out("Nothing was changed.");
+        Log.Out();
+        Console.Write("Press Enter to close this window.");
+        input.ReadLine();
+        return code;
+    }
+
+    internal static bool Confirmed(string? answer) => answer?.Trim().ToLowerInvariant() is "y" or "yes";
+
     public int Uninstall()
     {
         if (SessionWatcher.VpxRunning())
