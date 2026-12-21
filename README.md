@@ -1,6 +1,6 @@
 # PinBot
 
-Automated virtual pinball high-score competitions for your Discord community.
+Automated virtual pinball competitions for your Discord community.
 
 Turn on your VPin and play. If a competition is running on that game, your score appears on the Discord leaderboard:
 PinBot reads the high scores from the game itself and matches your initials to your server nickname.
