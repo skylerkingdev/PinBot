@@ -53,7 +53,7 @@ public sealed partial class SessionWatcher(
                 var tables = _tables;
                 await sync.PushInventoryAsync(tables, ct);
                 _inventorySent = true;
-                Log.Info($"[sync] inventory sent: {tables.Count(t => t.Eligible)} eligible tables");
+                Log.Info($"[sync] inventory sent: {Plural.Of(tables.Count(t => t.Eligible), "eligible table")}");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
             NoteClock(sync.ServerOffset);
@@ -636,7 +636,21 @@ public sealed partial class SessionWatcher(
         }
         scriptCache?.Save();
         _tables = list;
-        if (changed) { _inventorySent = false; _nextSync = DateTime.MinValue; }
+        if (!changed) return;
+        _inventorySent = false;
+        // a library pass places table after table: the server hears of them once, when the pass is over
+        if (library is { Working: true }) _inventoryHeld = true;
+        else _nextSync = DateTime.MinValue;
+    }
+
+    /// <summary>Tables changed during a library pass: the list goes to the server when the pass is over.</summary>
+    bool _inventoryHeld;
+
+    void ReleaseInventory()
+    {
+        if (!_inventoryHeld || library is { Working: true }) return;
+        _inventoryHeld = false;
+        _nextSync = DateTime.MinValue;
     }
 
     /// <summary>
@@ -763,6 +777,7 @@ public sealed partial class SessionWatcher(
         CheckRoots();
         Rediscover();
         RefreshTables();
+        ReleaseInventory();
         await MaybeSyncAsync(now: false, ct);
         RemovePluginLeftovers();
         await MaybeUpdateAsync(ct);

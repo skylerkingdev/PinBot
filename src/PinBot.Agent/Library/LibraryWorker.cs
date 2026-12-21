@@ -174,6 +174,10 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
     public bool HasTableChanges => !_tableChanges.IsEmpty;
 
+    /// <summary>A pass is under way. The watch loop tells the server about changed tables once it is over, not table by table.</summary>
+    public bool Working => _working;
+    volatile bool _working;
+
     /// <summary>For the watch loop: the table files the library replaced, removed or moved since it last asked.</summary>
     public List<(string From, string? To)> TakeTableChanges()
     {
@@ -316,6 +320,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 _due = false;
                 lookAgain = DateTime.UtcNow + Again;
                 _folderSeen = LibraryStore.Load().Folder; // what this pass works with: only another choice is news
+                _working = true;
                 try
                 {
                     bool later = role == LibraryVPin.Curator ? await CuratorPassAsync(ct) : await FollowerPassAsync(ct);
@@ -332,6 +337,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                     _due = true; // a table started: continue after it, from the hashes and parts already there
                     Log.Info("[library] paused: a table started");
                 }
+                finally { _working = false; }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
@@ -671,7 +677,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
         var counts = did.Counts;
         if (did.Added + did.Updated + did.Removed > 0)
-            Log.Good($"[library] list {signed.Number}: added {Plural.Of(did.Added, "table")}, updated {did.Updated}, removed {did.Removed} (to the backups)");
+            Log.Good($"[library] list {signed.Number}: added {Plural.Of(did.Added, "table")}, updated {did.Updated}, removed {did.Removed} (to the backups)" +
+                     (installer.Downloaded == 0 ? "" : $"; downloaded {LibraryProgress.Size(installer.Downloaded)}" +
+                         (LibraryProgress.Speed(installer.Downloaded, installer.Fetching) is { } speed ? $" at {LibraryProgress.Size((long)speed)}/s" : "")));
         if (installer.OwnFolders > 0)
             Log.Info($"[library] {installer.OwnFolders} {(installer.OwnFolders == 1 ? "table has its ROM" : "tables have their ROMs")} in a pinmame folder next to the table: " +
                      "this VPX has no PinMAME folder of its own, so that is where it looks");
