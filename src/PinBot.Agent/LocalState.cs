@@ -34,6 +34,8 @@ public sealed class LocalState
     public Sync.ServerLink? Server { get; set; }
 
     /// <summary>When the server answered that it does not know this VPin (removed there, or the server was set up again); cleared by pairing.</summary>
+    /// <summary>The server's clock minus this PC's, in seconds, when they differ by more than half a minute: results are stamped with it.</summary>
+    public double? ServerOffsetSeconds { get; set; }
     public DateTime? ServerRefusedUtc { get; set; }
 
     /// <summary>

@@ -38,6 +38,71 @@ public class InfoTests
     }
 
     [Fact]
+    public async Task A_public_address_that_stays_down_is_said_once_and_once_more_when_it_is_back()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var info = s.Service<InfoPublisher>();
+        var upkeep = s.Service<UpkeepNotices>();
+        bool up = true;
+        int asked = 0;
+        upkeep.Probe = (url, _) => { asked++; Assert.Equal("https://pinbot.example.ts.net", url); return Task.FromResult(up); };
+        await info.RunOnceAsync();
+        await info.RunOnceAsync();
+        Assert.Equal(1, asked); // every few minutes, not at every pass
+        Assert.Empty(s.Discord!.Notices);
+
+        up = false; // a short outage (the NAS restarts) is not worth a word
+        s.Clock.Advance(TimeSpan.FromMinutes(6));
+        await info.RunOnceAsync();
+        s.Clock.Advance(TimeSpan.FromMinutes(20));
+        await info.RunOnceAsync();
+        Assert.Empty(s.Discord.Notices);
+
+        for (int i = 0; i < 4; i++) { s.Clock.Advance(TimeSpan.FromMinutes(6)); await info.RunOnceAsync(); }
+        Assert.Contains("public address can't be reached", Assert.Single(s.Discord.Notices)); // once, however long it lasts
+
+        up = true;
+        for (int i = 0; i < 3; i++) { s.Clock.Advance(TimeSpan.FromMinutes(6)); await info.RunOnceAsync(); }
+        Assert.Equal(2, s.Discord.Notices.Count);
+        Assert.Contains("reachable again", s.Discord.Notices[1]);
+    }
+
+    [Fact]
+    public async Task A_nightly_backup_that_stopped_is_said_once_and_once_more_when_it_works_again()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var info = s.Service<InfoPublisher>();
+        var upkeep = s.Service<UpkeepNotices>();
+        await info.RunOnceAsync(); // no updater here: nobody looked, nothing to say
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pinbot-updater-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            // what the updater notes every hour: when it looked, and the newest dump it saw
+            void Note(DateTime seen, DateTime? newest) => File.WriteAllText(upkeep.UpdaterStatePath = Path.Combine(dir, "updater.json"),
+                new JsonObject { ["installed"] = 1, ["backupSeenUtc"] = seen, ["backupNewestUtc"] = newest }.ToJsonString());
+            var dumped = s.Clock.UtcNow.AddHours(-20);
+            Note(s.Clock.UtcNow, dumped);
+            await info.RunOnceAsync();
+            Assert.Empty(s.Discord!.Notices);
+
+            s.Clock.Advance(TimeSpan.FromHours(40)); // two nights without a new dump
+            await info.RunOnceAsync(); // the updater's note is 40 hours old: an updater that stopped proves nothing
+            Assert.Empty(s.Discord.Notices);
+            Note(s.Clock.UtcNow, dumped);
+            await info.RunOnceAsync();
+            await info.RunOnceAsync();
+            Assert.Contains("nightly database backup has stopped", Assert.Single(s.Discord.Notices));
+
+            Note(s.Clock.UtcNow, s.Clock.UtcNow.AddHours(-1));
+            await info.RunOnceAsync();
+            await info.RunOnceAsync();
+            Assert.Equal(2, s.Discord.Notices.Count);
+            Assert.Contains("works again", s.Discord.Notices[1]);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public async Task The_info_channel_gets_a_pinned_guide_kept_current()
     {
         await using var s = await TestServer.StartWithDiscordAsync();
@@ -58,7 +123,7 @@ public class InfoTests
         await AskAsync(s, Command("weekly", [Opt("enabled", true), Opt("day", "Monday"), Opt("time", "19:00"), Opt("timezone", "America/New_York")], permissions: Manager, command: "pinbot-admin"));
         await info.RunOnceAsync();
         Assert.Equal([guideId], s.Discord.Edits);
-        Assert.Contains("every **Monday at 19:00** Eastern", FakeDiscord.Body(s.Discord.Messages[guideId].Message));
+        Assert.Contains("every **Monday at 19:00** New York time", FakeDiscord.Body(s.Discord.Messages[guideId].Message));
 
         // /pinbot help shows the same guide privately, pointing at the channel
         var help = await AskAsync(s, Command("help"));

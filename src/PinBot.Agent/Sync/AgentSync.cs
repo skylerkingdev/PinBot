@@ -152,6 +152,9 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     }
 
     /// <summary>Server competitions mapped onto this VPin's actual NVRAM files.</summary>
+    /// <summary>The server's clock minus this PC's, as of the last answer (the request's travel time included); null before one.</summary>
+    public TimeSpan? ServerOffset { get; private set; }
+
     public async Task<List<LocalCompetition>> PullCompetitionsAsync(IReadOnlyList<TableInfo> tables, CancellationToken ct = default)
     {
         var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>("api/v1/agent/competitions", ct)
@@ -159,9 +162,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         LatestRelease = resp.LatestRelease;
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
-        var skew = DateTime.UtcNow - resp.ServerTimeUtc;
-        if (Math.Abs(skew.TotalMinutes) > 2)
-            Log.Warn($"this PC's clock differs from the server's by {skew.TotalMinutes:0} min; deadlines are judged by the server clock");
+        ServerOffset = resp.ServerTimeUtc - DateTime.UtcNow;
         return Map(resp.Competitions, tables);
     }
 

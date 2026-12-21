@@ -138,10 +138,28 @@ public class HardeningTests
         Assert.Equal([1, 2, 4, 8, 16, 32, 60, 60, 60], pauses);
         Assert.Equal(TimeSpan.Zero, Sessions.SessionWatcher.NextRediscoverPause(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(30)));
         Assert.Equal(TimeSpan.Zero, Sessions.SessionWatcher.NextRediscoverPause(TimeSpan.Zero, TimeSpan.FromDays(1)));
+        // a clock that is off is said in plain words, with which way
+        Assert.Contains("12 min ahead of the server's", Sessions.SessionWatcher.ClockText(TimeSpan.FromMinutes(-12)));
+        Assert.Contains("3 min behind the server's", Sessions.SessionWatcher.ClockText(TimeSpan.FromMinutes(3)));
         Assert.Contains("/pinbot pair", Setup.NotPairedAnyMore);
         // remembered next to the pairing, so the status says it too, and gone again with a new pairing
         var state = System.Text.Json.JsonSerializer.Deserialize<LocalState>(System.Text.Json.JsonSerializer.Serialize(new LocalState { ServerRefusedUtc = DateTime.UtcNow }))!;
         Assert.NotNull(state.ServerRefusedUtc);
+    }
+
+    [Fact]
+    public void The_session_log_keeps_its_newest_lines_and_stops_growing()
+    {
+        var path = Path.Combine(TestData.TempDir(), "sessions.jsonl");
+        File.WriteAllLines(path, Enumerable.Range(0, 2000).Select(i => $"{{\"session\":{i},\"pad\":\"{new string('x', 80)}\"}}"));
+        long before = new FileInfo(path).Length;
+        Sessions.SessionWatcher.TrimJournal(path, before + 1); // under the limit: untouched
+        Assert.Equal(before, new FileInfo(path).Length);
+        Sessions.SessionWatcher.TrimJournal(path, 100_000);
+        var lines = File.ReadAllLines(path);
+        Assert.InRange(new FileInfo(path).Length, 40_000, 50_000);
+        Assert.All(lines, l => Assert.True(l.StartsWith("{\"session\":") && l.EndsWith("\"}"), l)); // whole lines only
+        Assert.EndsWith("{\"session\":1999,\"pad\":\"" + new string('x', 80) + "\"}", lines[^1]);
     }
 
     [Fact]

@@ -55,6 +55,65 @@ public class VpxSetupTests
         }
     }
 
+    // ---------------- setups nobody uses any more ----------------
+
+    [Fact]
+    public void A_setup_whose_settings_file_is_gone_is_forgotten_once_the_same_VPX_runs_with_another()
+    {
+        var pc = new Pc();
+        var plain = new VpxLaunch(pc.Exe);
+        var other = new VpxLaunch(Path.Combine(pc.Root, "other", "VPinballX_GL64.exe"), PrefPath: Path.Combine(pc.Root, "other", "prefs"));
+        List<VpxLaunch> Left(params VpxLaunch[] seen) => VpxSetups.StillInUse(seen, _ => V109, pc.AppData);
+
+        // neither has a settings file yet (VPX has not run): both are kept, PinBot waits for the files
+        Assert.Equal([pc.Wheel, plain], Left(pc.Wheel, plain));
+        // the wheel's preferences folder was removed, and this VPX has been seen running on its own settings since
+        pc.WriteIni(Path.Combine(pc.AppData, "VPinballX", "10.9"), "PinMAMEPath = ");
+        Assert.Equal([plain], Left(pc.Wheel, plain));
+        Assert.Equal([plain], Left(plain, pc.Wheel)); // whichever was seen first
+        // another VPX's missing file is its own matter: no run of that exe says it is unused
+        Assert.Equal([plain, other], Left(pc.Wheel, plain, other));
+        // seen only with the missing folder: kept (VPX creates the file when it next closes)
+        Assert.Equal([pc.Wheel], Left(pc.Wheel));
+        // the folder is back: the setup counts again, nothing was thrown away
+        pc.WriteIni(pc.Prefs, "PinMAMEPath = ");
+        Assert.Equal([pc.Wheel, plain], Left(pc.Wheel, plain));
+        // a VPX whose version cannot be read is never the reason to forget another
+        File.Delete(Path.Combine(pc.Prefs, "VPinballX.ini"));
+        Assert.Equal([pc.Wheel, plain], VpxSetups.StillInUse([pc.Wheel, plain], _ => null, pc.AppData));
+    }
+
+    [Fact]
+    public void Leftover_settings_of_a_VPinMAME_that_is_gone_are_not_a_place_for_score_files()
+    {
+        var pc = new Pc();
+        pc.WriteIni(pc.Prefs, "PinMAMEPath = ");
+        // VPinMAME is no longer registered; its old settings still name a ROM folder, and nothing is there
+        var gone = new PinMameRegistration(null, null, Path.Combine(pc.Root, "removed", "VPinMAME", "roms"));
+        var setup = VpxSetups.Resolve(pc.Wheel, V109, gone, pc.AppData);
+        Assert.Null(setup.NvramDir);
+        Assert.False(setup.Certain);
+        Assert.Contains("not registered", setup.Problem);
+        // the folder exists (PinMAME made it at the first game): it is the place again
+        var nvram = Directory.CreateDirectory(Path.Combine(pc.Root, "removed", "VPinMAME", "nvram")).FullName;
+        setup = VpxSetups.Resolve(pc.Wheel, V109, gone, pc.AppData);
+        Assert.Equal(nvram, setup.NvramDir);
+        Assert.True(setup.Certain);
+        // a registered VPinMAME that has not written a score file yet stays a place
+        Directory.Delete(pc.RegisteredNvram);
+        Assert.True(pc.Resolve(pc.Wheel).Certain);
+    }
+
+    [Fact]
+    public void The_view_mode_is_read_from_the_settings_file_of_a_setup_PinBot_knows()
+    {
+        var pc = new Pc();
+        var ini = Path.Combine(pc.AppData, "VPinballX", "10.9", "VPinballX.ini"); // not a place the old lookup knew
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        File.WriteAllText(ini, "[Player]\r\nBGSet = 1\r\n");
+        Assert.Equal("cabinet", Pov.FindMode([Path.Combine(pc.Prefs, "VPinballX.ini"), ini], []));
+    }
+
     // ---------------- command line ----------------
 
     [Fact]

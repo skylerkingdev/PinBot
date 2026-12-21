@@ -23,9 +23,11 @@ public static class Pov
     public static string PathFor(string vpxPath) => Path.ChangeExtension(vpxPath, ".ini");
 
     /// <summary>The view mode this VPin plays in, from VPinballX.ini ([Player] BGSet: 0 desktop, 1 cabinet, 2 FSS); null if unknown.</summary>
-    public static string? FindMode(IEnumerable<string> vpxDirs)
+    /// <remarks>The settings files of the VPX setups found come first (in their order: a VPX seen running before the others).</remarks>
+    public static string? FindMode(IEnumerable<string> settingsFiles, IEnumerable<string> vpxDirs)
     {
-        var candidates = new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VPinballX", "VPinballX.ini") }
+        var candidates = settingsFiles
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VPinballX", "VPinballX.ini"))
             .Concat(vpxDirs.Select(d => Path.Combine(d, "VPinballX.ini")));
         foreach (var ini in candidates.Where(File.Exists))
         {

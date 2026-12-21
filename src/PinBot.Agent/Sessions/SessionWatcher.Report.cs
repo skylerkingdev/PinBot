@@ -57,6 +57,27 @@ public sealed partial class SessionWatcher
         Log.Out();
     }
 
+    /// <summary>sessions.jsonl is for looking back a while, not for ever: past this size the older half goes.</summary>
+    internal const long MaxJournalBytes = 4 * 1024 * 1024;
+
+    /// <summary>Keeps the newest lines (about half of <paramref name="max"/>) once the file is larger than <paramref name="max"/>; whole lines only.</summary>
+    internal static void TrimJournal(string path, long max)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length <= max) return;
+        byte[] keep;
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            fs.Seek(-(max / 2), SeekOrigin.End);
+            keep = new byte[max / 2];
+            fs.ReadExactly(keep);
+        }
+        int start = Array.IndexOf(keep, (byte)'\n') + 1; // from the first whole line
+        var tmp = path + ".tmp";
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) fs.Write(keep, start, keep.Length - start);
+        File.Move(tmp, path, overwrite: true);
+    }
+
     /// <summary>One JSON line per session in sessions.jsonl, to trace any result back to what was seen (in pinbot report).</summary>
     static void AppendJournal(Session s, DateTime exited, List<RomOutcome> outcomes, List<string> sessionProblems,
         Dictionary<string, (string Id, bool Counts, string Text)?> verdicts)
@@ -80,7 +101,9 @@ public sealed partial class SessionWatcher
         try
         {
             Directory.CreateDirectory(LocalState.Dir);
-            File.AppendAllText(Path.Combine(LocalState.Dir, "sessions.jsonl"), JsonSerializer.Serialize(record) + Environment.NewLine);
+            var path = Path.Combine(LocalState.Dir, "sessions.jsonl");
+            File.AppendAllText(path, JsonSerializer.Serialize(record) + Environment.NewLine);
+            TrimJournal(path, MaxJournalBytes);
         }
         catch (IOException ex) { Log.Warn($"could not append sessions.jsonl: {ex.Message}"); }
     }

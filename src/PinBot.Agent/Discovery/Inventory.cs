@@ -23,17 +23,29 @@ public sealed record TableInfo(
     PovInfo? Pov = null,
     ScriptChange? Change = null,
     bool InVpxSetupFolder = false,
-    string? NeedsVpx = null)
+    string? NeedsVpx = null,
+    bool RomFound = false)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
 
     /// <summary>
-    /// Could take part in a competition: a decoder for this exact revision, and evidence the ROM really writes this file:
-    /// observed in a session, or a single script ROM corroborated by exactly one existing .nv file.
+    /// Could take part in a competition: a decoder for this exact revision, and a certain place for its score file:
+    /// observed in a session, or a single script ROM with exactly one existing .nv file, or with no file yet, exactly
+    /// one folder it can be created in, and the ROM itself found in that PinMAME's roms folder (a table never played
+    /// here: see <see cref="NeverPlayed"/>). Without the ROM a script's name alone proves nothing: it waits for a game.
     /// </summary>
     public bool Eligible => Rom != null && RomSource is RomSource.Observed or RomSource.Script
-                            && NvState == NvState.Resolved && Supported && NeedsVpx is null;
+                            && (NvState == NvState.Resolved || NeverPlayed) && NvPath is not null && Supported && NeedsVpx is null;
+
+    /// <summary>
+    /// Never played on this VPin, with its ROM installed: there is no score file yet. Its first game creates one, and
+    /// cannot count (there is nothing to compare it with, and no competition file to play on). From the next game on
+    /// it is like any table.
+    /// </summary>
+    public bool NeverPlayed => NvState == NvState.NotCreatedYet && RomFound;
+
+    public const string FirstGameNote = "never played on this VPin: its first game creates the score file and does not count";
 
     public string Problem =>
         NeedsVpx is not null ? NeedsVpx :
@@ -41,7 +53,7 @@ public sealed record TableInfo(
         : !Supported ? $"unsupported ROM: {SupportNote}"
         : NvState == NvState.Ambiguous ? $"ambiguous NVRAM: {string.Join(" | ", NvCandidates)}"
         : NvState == NvState.NoNvramFolder ? "no NVRAM folder found for this ROM"
-        : NvState == NvState.NotCreatedYet ? "never played here (no .nv yet): play once to enable"
+        : NvState == NvState.NotCreatedYet && !RomFound ? "never played here (no .nv yet) and its ROM was not found: play once to enable"
         : "";
 }
 
@@ -126,7 +138,31 @@ public static class Inventory
         bool supported = map is { HasInitials: true, CompetitionBlocker: null };
         var (altColor, altSound) = Extras(rom, vpxPath, inst);
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
-            InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null);
+            InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null,
+            RomFound: nvState == NvState.NotCreatedYet && nvPath is not null && RomInstalled(rom, nvPath, inst));
+    }
+
+    /// <summary>
+    /// Whether the ROM is installed for the PinMAME that would write this score file: its own zip or folder, or the
+    /// zip of its family (afm.zip holds afm_113b in a merged set), in the roms folder next to the NVRAM folder or in a
+    /// roms folder a VPX setup or the registered VPinMAME names.
+    /// </summary>
+    internal static bool RomInstalled(string rom, string nvPath, Installations inst)
+    {
+        var roms = new List<string?> { Path.GetDirectoryName(Path.GetDirectoryName(nvPath)) is { } pinmame ? Path.Combine(pinmame, "roms") : null };
+        roms.AddRange(inst.Setups.Select(s => s.RomsDir));
+        roms.Add(inst.Registration?.RomsDir);
+        string family = rom.Split('_')[0];
+        foreach (var dir in roms.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (File.Exists(Path.Combine(dir, rom + ".zip")) || Directory.Exists(Path.Combine(dir, rom))
+                    || File.Exists(Path.Combine(dir, family + ".zip")) || File.Exists(Path.Combine(dir, rom + ".7z"))) return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
+        return false;
     }
 
     /// <summary>

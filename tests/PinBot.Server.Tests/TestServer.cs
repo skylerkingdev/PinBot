@@ -93,6 +93,14 @@ public sealed class TestServer : IAsyncDisposable
             {
                 s.AddSingleton<TimeProvider>(Clock);
                 if (Discord != null) s.AddSingleton<PinBot.Server.Discord.IDiscordApi>(Discord);
+                // never the network: the public address answers
+                s.AddSingleton(sp =>
+                {
+                    var upkeep = Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<PinBot.Server.Discord.UpkeepNotices>(sp);
+                    upkeep.Probe = (_, _) => Task.FromResult(true);
+
+                    return upkeep;
+                });
                 _services?.Invoke(s);
             });
         });

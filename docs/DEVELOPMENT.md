@@ -44,4 +44,4 @@ A line starting `Players:` in a commit message is posted in every server's info 
 commits are used.
 
 The weekly memory maps workflow merges and releases map updates that only add ROMs; any other map change opens a pull
-request. Dependabot opens monthly pull requests for the pinned GitHub Actions and base images.
+request. Dependabot opens monthly pull requests for the pinned GitHub Actions and base images. They all wait for a person: every merge to `master` is released unattended, so no dependency update merges itself. Only the weekly memory-maps update (data, tested against the reference corpus) releases itself.

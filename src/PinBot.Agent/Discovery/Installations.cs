@@ -131,7 +131,7 @@ public sealed record Installations(
         if (tables.Count == 0) notes.Add("no table folder found; use --tables <dir> once");
         var distinctNvram = Dedupe(nvram);
         if (distinctNvram.Count > 1) notes.Add($"{distinctNvram.Count} global NVRAM folders exist; the active one per ROM is confirmed by observing a session");
-        var mode = Pov.FindMode(vpx);
+        var mode = Pov.FindMode(setups.Where(s => !s.TooOld).Select(s => s.IniPath).OfType<string>(), vpx);
         notes.Add($"VPX view mode: {mode ?? "unknown (no VPinballX.ini found)"}");
         return new(Dedupe(vpx), Dedupe(tables), Dedupe(nvram), notes, aliases, mode, setups, registration);
     }

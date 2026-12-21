@@ -7,10 +7,12 @@ using PinBot.Updater;
 //   pinbot-updater                  check every hour (PINBOT_UPDATE_INTERVAL_MINUTES) and install what is due
 //   pinbot-updater --healthcheck    healthy while the server image is present
 //   pinbot-updater --recreate-self  run in a throwaway container: replaces the updater container with its new image
+//   pinbot-updater --refresh-images look at the other services' images once, now (the weekly look; CI tries it this way)
 // Settings (env): PINBOT_UPDATE_RING early|stable (default stable), PINBOT_UPDATE_DELAY_HOURS (48), PINBOT_UPDATE_REPO
 // (default: the repository this build came from), PINBOT_UPDATE_TOKEN (optional: a GitHub token raises the rate limit).
 // State (installed release, an unfinished swap, refused releases) lives in /state/updater.json; the server reads it to
-// announce skipped releases.
+// announce skipped releases and a nightly backup that stopped.
+// Once a week the other services (database, Tailscale, backup) get the current image of the tag they run (ImageRefresh).
 var composeDir = Environment.GetEnvironmentVariable("PINBOT_COMPOSE_DIR") ?? "/deploy";
 var stateDir = Environment.GetEnvironmentVariable("PINBOT_UPDATE_STATE") ?? "/state";
 var docker = new Docker(composeDir);
@@ -53,6 +55,23 @@ if (args.Contains("--recreate-self"))
     return 0;
 }
 
+if (args.Contains("--refresh-images"))
+{
+    if (!docker.Ready) { Log("cannot find this project's folder on the host: images are not looked at"); return 1; }
+    var once = UpdaterState.Load(stateDir);
+    using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+    await new ImageRefresh(docker, once, Log, async ct =>
+    {
+        try { using var answer = await client.GetAsync("http://server:8080/healthz", ct); return answer.IsSuccessStatusCode; }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { return false; }
+    })
+    {
+        // the waits can be shortened for a trial run
+        Steady = TimeSpan.FromSeconds(double.TryParse(Environment.GetEnvironmentVariable("PINBOT_REFRESH_STEADY_SECONDS"), out var steady) ? steady : 30),
+    }.RunAsync(stop.Token);
+    return once.Refresh is null ? 0 : 1;
+}
+
 static string? Meta(string key) => typeof(Ring).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
     .FirstOrDefault(a => a.Key == key)?.Value is { Length: > 0 } v ? v : null;
 static string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v.Trim() : null;
@@ -77,6 +96,7 @@ var releases = new GitHubReleases(http, repo, Env("PINBOT_UPDATE_TOKEN"));
 var state = UpdaterState.Load(stateDir);
 DateTime? switchingSince = null;
 bool switchStuckSaid = false;
+var images = new ImageRefresh(docker, state, Log, async ct => await RunningReleaseAsync(ct) is not null);
 Log($"watching {repo} releases, {(early ? "early ring: installs each release at once" : $"stable ring: installs a release once it has been out {delay.TotalHours:0} h")}");
 
 try { await RecoverAsync(stop.Token); }
@@ -87,8 +107,11 @@ while (!stop.IsCancellationRequested)
     try { await PassAsync(); }
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
     catch (Exception ex) { Log($"check failed: {ex.Message}"); } // the network, GitHub or Docker: next hour
-    // a server this updater removed and could not create again is the only thing that can't wait for the next hour
-    try { await Task.Delay(state.ServerRemoved || state.Pending is not null ? TimeSpan.FromMinutes(1) : every, stop.Token); } catch (OperationCanceledException) { break; }
+    try { await UpkeepAsync(stop.Token); }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+    catch (Exception ex) { Log($"upkeep failed: {ex.Message}"); }
+    // a server (or another service) this updater removed and could not create again is the only thing that can't wait for the next hour
+    try { await Task.Delay(state.ServerRemoved || state.Pending is not null || state.Refresh is not null ? TimeSpan.FromMinutes(1) : every, stop.Token); } catch (OperationCanceledException) { break; }
 }
 return 0;
 
@@ -98,6 +121,7 @@ async Task RecoverAsync(CancellationToken ct)
 {
     await GoBackAsync(ct);
     await RestoreAsync(ct);
+    await images.GoBackAsync(ct);
     if (state.Installed == 0 && await RunningReleaseAsync(ct) is { } running)
     {
         state.Adopt(running);
@@ -145,6 +169,22 @@ async Task RestoreAsync(CancellationToken ct)
         if (await docker.ContainerStateAsync("server", ct) is not { Status: "running" or "restarting" }) return; // looked at again in a minute
     }
     state.SetServerRemoved(false);
+}
+
+// What is not a release: the newest nightly backup is noted for the server (which says in Discord when backups have
+// stopped), and once a week the other services' images are looked at. Never while the server or this updater is
+// being replaced.
+async Task UpkeepAsync(CancellationToken ct)
+{
+    var backups = Path.Combine(composeDir, "backups"); // where the project's backup service writes (docker-compose.yml)
+    if (Directory.Exists(backups))
+    {
+        var newest = new DirectoryInfo(backups).EnumerateFiles("pinbot-*.dump").Select(f => (DateTime?)f.LastWriteTimeUtc).Max();
+        state.SetBackup(DateTime.UtcNow, newest);
+    }
+    if (state.Pending is not null || state.ServerRemoved || !docker.Ready || !images.Due(DateTime.UtcNow)) return;
+    if (await SelfSwitchAsync(ct)) return; // this updater is replaced any moment: the new one looks
+    await images.RunAsync(ct);
 }
 
 async Task PassAsync()

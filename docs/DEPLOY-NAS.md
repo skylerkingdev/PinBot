@@ -85,7 +85,19 @@ done, members connect their VPins with `/pinbot pair`.
   switches the server over, and if the new server does not start it goes back to the previous one and skips that
   release. Your info channel says when PinBot was updated and what changed. VPins update themselves from your server
   afterwards, when no table is running. Its log: Container Manager → **Container** → `pinbot-updater-1` → **Log**.
-  Database, Tailscale and backups are never touched; the database is kept in `deploy/data/postgres`.
+  The database is kept in `deploy/data/postgres`; an update never changes it.
+- **The other containers stay current too.** Once a week the updater fetches the newest image of the database,
+  Tailscale and the backup container, and replaces a container whose image has a newer build. It stays on the
+  version line your `docker-compose.yml` names: PostgreSQL 16 gets PostgreSQL 16's fixes, never PostgreSQL 17. If
+  a container does not come up with the newer image, the updater puts back the one it had and does not try that
+  image again. The server is unreachable for a few seconds while the database restarts; VPins keep their scores
+  and send them afterwards.
+- **A new PostgreSQL version is the one thing you do by hand, and not before 2028.** PostgreSQL 16 gets fixes until
+  November 2028. A newer PostgreSQL cannot open the old database folder, so the updater never does this step. When
+  the time comes: check that today's file is in `deploy/backups`, stop the project, rename `data/postgres` to
+  `data/postgres-16`, change `postgres:16-alpine` to the new version in both places in `docker-compose.yml`, create
+  an empty `data/postgres`, Build, and restore the backup with the `pg_restore` line below. Delete
+  `data/postgres-16` once everything works.
 - **Changed `docker-compose.yml`** (rare, announced with the release): copy the new one over the old (keep `.env` and
   `data`), then Container Manager → project → **Action → Build** (or `docker compose up -d`).
 - **Synology: Stop or Build fails**, or the container list shows a name like `1a2b3c4d5e6f_pinbot-server-1` that
@@ -96,13 +108,16 @@ done, members connect their VPins with `/pinbot pair`.
   For a moment during an update the server has no container. If Docker fails right then, the updater creates the
   server again by itself, and tries every minute until it is there.
 - **Backups:** `deploy/backups/pinbot-YYYYMMDD.dump`, one per day, 14 days kept. Include the folder in Hyper Backup if
-  you use it. To restore one, open a terminal on the `backup` container (Container Manager → **Container** →
+  you use it. If no new backup has been written for two days, your info channel says so once, and once more when
+  backups work again. To restore one, open a terminal on the `backup` container (Container Manager → **Container** →
   `pinbot-backup-1` → **Action → Open terminal**, or `docker exec -it pinbot-backup-1 sh`) and run:
 
   ```text
   pg_restore -h db -U pinbot -d pinbot --clean /backups/pinbot-YYYYMMDD.dump
   ```
 
+- **If your public address stops working** (Tailscale Funnel is off, or the address changed), the server notices
+  within half an hour and says so once in your info channel, and once more when it is back.
 - **Moving to another host:** copy `deploy/` including `data/` (or restore a dump) and start the same compose file.
   VPins keep working if the public address stays the same; otherwise they pair once more.
 

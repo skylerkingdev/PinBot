@@ -61,6 +61,16 @@ jobs:
             if ($stale) { gh pr close $stale --delete-branch --comment "The pinned maps already match upstream HEAD ($old); closing." }
           }
 
+      # GitHub turns a scheduled workflow off after 60 days without activity in a public repository. Turning it on
+      # again from here, every week, keeps this check running in a quiet year without making commits for it.
+      - name: Keep this schedule on
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow enable memory-maps.yml
+
       - name: Update submodule to upstream HEAD
         if: steps.check.outputs.changed == '1'
         run: |

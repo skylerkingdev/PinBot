@@ -87,11 +87,7 @@ public static class Interactions
                                { "name": "Thursday", "value": "Thursday" }, { "name": "Friday", "value": "Friday" }, { "name": "Saturday", "value": "Saturday" },
                                { "name": "Sunday", "value": "Sunday" } ] },
                 { "type": 3, "name": "time", "description": "Start time, 24-hour HH:MM (e.g. 19:00)", "required": false, "min_length": 4, "max_length": 5 },
-                { "type": 3, "name": "timezone", "description": "Time zone for day and time", "required": false,
-                  "choices": [ { "name": "Eastern (US/Canada)", "value": "America/New_York" }, { "name": "Central (US/Canada)", "value": "America/Chicago" },
-                               { "name": "Mountain (US/Canada)", "value": "America/Denver" }, { "name": "Arizona", "value": "America/Phoenix" },
-                               { "name": "Pacific (US/Canada)", "value": "America/Los_Angeles" }, { "name": "UK", "value": "Europe/London" },
-                               { "name": "Central Europe", "value": "Europe/Berlin" }, { "name": "UTC", "value": "UTC" } ] } ] },
+                { "type": 3, "name": "timezone", "description": "Time zone for day and time: type a city near you (Paris, New York, Sydney)", "required": false, "autocomplete": true } ] },
             { "type": 1, "name": "library", "description": "The table library: pick the curator's VPin to turn it on, or turn it off (leave empty to see)",
               "options": [
                 { "type": 3, "name": "curator", "description": "The VPin whose tables are the library", "required": false, "autocomplete": true },
@@ -644,18 +640,15 @@ public static class Interactions
 
         // nothing runs until a manager has chosen the slot, so the very first weekly is when they want it
         if (on && existing is null && (day is null || time is null || zone is null))
-            return Reply("First set the schedule: include **day**, **time** and **timezone**, e.g. `/pinbot-admin weekly enabled:True day:Monday time:19:00 timezone:Eastern (US/Canada)`.", ephemeral: true);
+            return Reply("First set the schedule: include **day**, **time** and **timezone**, e.g. `/pinbot-admin weekly enabled:True day:Monday time:19:00 timezone:America/New York` (type a city near you and pick it from the list).", ephemeral: true);
 
         DayOfWeek dow = default;
         TimeSpan t = default;
         if (day != null && !Enum.TryParse(day, ignoreCase: true, out dow)) return Reply("Pick a day from the list.", ephemeral: true);
         if (time != null && (!TimeSpan.TryParseExact(time, [@"h\:mm", @"hh\:mm"], CultureInfo.InvariantCulture, out t) || t >= TimeSpan.FromDays(1)))
             return Reply("Time must be 24-hour HH:MM, e.g. 19:00.", ephemeral: true);
-        if (zone != null)
-        {
-            try { TimeZoneInfo.FindSystemTimeZoneById(zone); }
-            catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException) { return Reply("Pick a time zone from the list.", ephemeral: true); }
-        }
+        if (zone is { } asked && (zone = TimeZones.Resolve(asked)) is null)
+            return Reply("Pick a time zone from the list: type a city near you, like Paris, New York or Sydney.", ephemeral: true);
 
         var changed = day != null || time != null || zone != null;
         if (day != null) await Settings.SetAsync(conn, Settings.WeeklyDay, dow.ToString());
@@ -713,6 +706,15 @@ public static class Interactions
         }
         else if (subcommand == "library" && caller.IsManager)
             choices = await Library.LibraryCommands.CuratorChoicesAsync(conn, typed);
+        else if (subcommand == "weekly")
+        {
+            var zones = TimeZones.Search(typed);
+            var shown = zones.Count > MaxChoices ? MaxChoices - 1 : zones.Count;
+            foreach (var (id, zone) in zones.Take(shown))
+                choices.Add(new JsonObject { ["name"] = Trim(TimeZones.Choice(id, zone, now)), ["value"] = id });
+            if (shown < zones.Count)
+                choices.Add(new JsonObject { ["name"] = $"…{zones.Count - shown} more: type a city near you to narrow the list", ["value"] = MoreHint });
+        }
         return Json(new JsonObject { ["type"] = 8, ["data"] = new JsonObject { ["choices"] = choices } });
     }
 

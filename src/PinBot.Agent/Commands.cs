@@ -50,7 +50,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         {
             var name = Path.GetFileNameWithoutExtension(t.TablePath);
             if (name.Length > 43) name = name[..40] + "...";
-            var status = t.Eligible ? (t.RomSource == RomSource.Observed ? "eligible" : "eligible (script + existing .nv)") : t.Problem;
+            var status = t.Eligible ? (t.NeverPlayed ? $"eligible ({TableInfo.FirstGameNote})" : t.RomSource == RomSource.Observed ? "eligible" : "eligible (script + existing .nv)") : t.Problem;
             Log.Out($"{name,-44} {t.Rom ?? "-",-12} {t.RomSource,-9} {(t.Rom is null ? "-" : t.NvState.ToString()),-13} {status}");
         }
         int eligible = tables.Count(t => t.Eligible);
@@ -150,7 +150,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
             var nv = e is null
-                ? (c.IsActive(now) ? "waiting for an idle moment (or the table has never been played: no .nv yet)" : "never prepared: nothing to restore")
+                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : File.Exists(c.NvPath) ? "waiting for an idle moment" : TableInfo.FirstGameNote)
                 : e.State switch
                 {
                     PinBot.Agent.Nvram.CompState.Ready => "competition NVRAM in place",
@@ -323,6 +323,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out(PinBot.Agent.Sync.AutoUpdate.Enabled
             ? $"version:    release {PinBot.Agent.Sync.AutoUpdate.Version} ({ReleaseDate(PinBot.Agent.Sync.AutoUpdate.Version)}; updates itself from the server)"
             : "version:    development build (does not update itself)");
+        if (state.ServerOffsetSeconds is { } off && Math.Abs(off) >= SessionWatcher.ClockSaid.TotalSeconds)
+            Log.Warn($"clock:      {SessionWatcher.ClockText(TimeSpan.FromSeconds(off))}");
         if (state is { Server: { } gone, ServerRefusedUtc: not null }) Log.Warn($"server:     {gone.Url} - not paired any more. {Setup.NotPairedAnyMore}");
         else Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (open 'PinBot' from the Start menu and paste the line from /pinbot pair)");
         Log.Out($"running:    {(Setup.IsWatching() ? "yes" : "no")}");

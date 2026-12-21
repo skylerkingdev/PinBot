@@ -10,16 +10,67 @@ public sealed record WeeklySchedule(DayOfWeek Day, TimeSpan Time, TimeZoneInfo Z
 {
     public override string ToString() => $"{Day} at {Time:hh\\:mm} {ZoneName}";
 
-    /// <summary>The time zone as members picked it ("Eastern"), not its system id ("America/New_York").</summary>
-    public string ZoneName => ZoneNames.GetValueOrDefault(Zone.Id, Zone.Id);
+    /// <summary>The time zone in words ("New York time"), from its id ("America/New_York").</summary>
+    public string ZoneName => TimeZones.Name(Zone);
+}
 
-    /// <summary>The names of the time zones offered by /pinbot-admin weekly (Interactions.CommandDefinitions).</summary>
-    static readonly Dictionary<string, string> ZoneNames = new(StringComparer.OrdinalIgnoreCase)
+/// <summary>
+/// Every time zone the system knows, by its IANA id (Europe/Paris, America/New_York, Australia/Sydney): the list
+/// /pinbot-admin weekly offers as you type. Nothing here names a zone; a new one in the system's data is simply there.
+/// </summary>
+public static class TimeZones
+{
+    static readonly Lazy<IReadOnlyList<(string Id, TimeZoneInfo Zone)>> Known = new(() =>
+        TimeZoneInfo.GetSystemTimeZones()
+            .Select(z => (Id: Iana(z), Zone: z)).Where(z => z.Id is not null).Select(z => (z.Id!, z.Zone))
+            .Append(("UTC", TimeZoneInfo.Utc))
+            .DistinctBy(z => z.Item1, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(z => z.Item1, StringComparer.OrdinalIgnoreCase).ToList());
+
+    /// <summary>The zone's IANA id; a Windows host names its zones differently, and each has an IANA id too.</summary>
+    static string? Iana(TimeZoneInfo z) =>
+        z.Id.Contains('/') || z.Id.Equals("UTC", StringComparison.OrdinalIgnoreCase) ? z.Id
+        : TimeZoneInfo.TryConvertWindowsIdToIanaId(z.Id, out var iana) ? iana : null;
+
+    public static string Name(TimeZoneInfo z)
     {
-        ["America/New_York"] = "Eastern", ["America/Chicago"] = "Central", ["America/Denver"] = "Mountain",
-        ["America/Phoenix"] = "Arizona", ["America/Los_Angeles"] = "Pacific", ["Europe/London"] = "UK time",
-        ["Europe/Berlin"] = "Central European time", ["UTC"] = "UTC",
-    };
+        var id = Iana(z) ?? z.Id;
+        return id.Contains('/') ? id[(id.LastIndexOf('/') + 1)..].Replace('_', ' ') + " time" : id;
+    }
+
+    /// <summary>How a zone reads in the list: its id in words and what its clock is ahead of or behind UTC right now.</summary>
+    public static string Choice(string id, TimeZoneInfo zone, DateTime nowUtc)
+    {
+        var offset = zone.GetUtcOffset(nowUtc);
+        return $"{id.Replace('_', ' ')} (UTC{(offset < TimeSpan.Zero ? "-" : "+")}{offset:hh\\:mm})";
+    }
+
+    /// <summary>Zones whose id or name contains what was typed (spaces and underscores alike); all of them for nothing typed.</summary>
+    public static IReadOnlyList<(string Id, TimeZoneInfo Zone)> Search(string typed)
+    {
+        static string Plain(string s) => s.Replace('_', ' ').Trim();
+        var want = Plain(typed);
+        if (want.Length == 0) return Known.Value;
+        return Known.Value.Where(z => Plain(z.Id).Contains(want, StringComparison.OrdinalIgnoreCase)
+                                      || z.Zone.StandardName.Contains(want, StringComparison.OrdinalIgnoreCase)
+                                      || z.Zone.DaylightName.Contains(want, StringComparison.OrdinalIgnoreCase)
+                                      || z.Zone.DisplayName.Contains(want, StringComparison.OrdinalIgnoreCase))
+            // what was typed at the start of a city's name first: "Paris" before "Europe/Paris"-like matches elsewhere
+            .OrderBy(z => !Plain(z.Id[(z.Id.LastIndexOf('/') + 1)..]).StartsWith(want, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>The zone id for what a manager sent: an id as picked from the list, or text that fits exactly one zone.</summary>
+    public static string? Resolve(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0) return null;
+        var exact = Known.Value.FirstOrDefault(z => z.Id.Equals(text.Replace(' ', '_'), StringComparison.OrdinalIgnoreCase));
+        if (exact.Id is not null) return exact.Id;
+        try { TimeZoneInfo.FindSystemTimeZoneById(text); return text; }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException) { }
+        var found = Search(text);
+        return found.Count == 1 ? found[0].Id : null;
+    }
 }
 
 /// <summary>

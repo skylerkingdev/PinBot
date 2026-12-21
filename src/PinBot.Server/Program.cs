@@ -26,6 +26,7 @@ builder.Services.AddSingleton(sp => new Db(sp.GetRequiredService<IConfiguration>
 builder.Services.AddSingleton(sp => DiscordOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<IDiscordApi>(sp => new DiscordRestApi(sp.GetRequiredService<DiscordOptions>()));
 builder.Services.AddSingleton<LeaderboardPublisher>();
+builder.Services.AddSingleton<UpkeepNotices>();
 builder.Services.AddSingleton<InfoPublisher>();
 builder.Services.AddSingleton<CompetitionChanges>();
 builder.Services.AddSingleton<MemberSync>();
