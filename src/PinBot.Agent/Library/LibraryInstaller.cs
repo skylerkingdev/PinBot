@@ -161,7 +161,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         public List<Item> Place = [];
         public List<string> Retire = [];
         public List<(string Path, string Backup)> Retired = [];
-        public string Place0 => Table.Files.First(f => f.Role == LibraryRoles.Table).Place;
+        public string Place0 => (Table.Files.FirstOrDefault(f => f.Role == LibraryRoles.Table) ?? Table.Files[0]).Place;
     }
 
     /// <summary>What is at a file's destination: nothing, the same content, a file of the library's that may be replaced, or the member's own.</summary>
@@ -182,7 +182,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         return info.LastWriteTimeUtc.Ticks == rec.Modified || cache.Get(path, keepGoing).Sha256 == rec.Sha256;
     }
 
-    static bool InFolder(string role) => role is LibraryRoles.Table or LibraryRoles.Sidecar or LibraryRoles.Ini;
+    static bool InFolder(string role) => role is LibraryRoles.Table or LibraryRoles.Sidecar or LibraryRoles.Ini or LibraryRoles.Playlist;
 
     Plan PlanFor(LibraryTable t, bool forced)
     {
@@ -216,6 +216,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             plan.Place.Add(new Item(ini, iniDest, false));
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
         var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
+        if (shared.Count > 0 && pinmame(plan.Vpx) is not { }) RomMissing++;
+        bool kept = false;
         if (shared.Count > 0 && pinmame(plan.Vpx) is { } pm)
             foreach (var f in shared)
             {
@@ -228,12 +230,19 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                         if (f.Role == LibraryRoles.Rom && RomHeld?.Invoke(Path.GetFileNameWithoutExtension(f.Place)) == true) _later = true;
                         else plan.Place.Add(new Item(f, dest, true));
                         break;
+                    case Found.Theirs: kept = true; break;
                 }
             }
+        if (kept) RomKept++;
         return plan;
     }
 
     bool _later;
+
+    /// <summary>After a pass: tables whose ROM could not be placed, because it is not certain where this VPin keeps ROMs.</summary>
+    public int RomMissing { get; private set; }
+    /// <summary>After a pass: tables for which a ROM or colour file of the member's own, with other content, was left as it is.</summary>
+    public int RomKept { get; private set; }
 
     /// <summary>
     /// One pass. With <paramref name="install"/> false (manual mode) nothing is written except what the member said yes
@@ -242,10 +251,11 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public async Task<InstallOutcome> RunAsync(LibraryList list, bool install, IReadOnlySet<string>? forced = null, CancellationToken ct = default)
     {
         _later = false;
+        (RomMissing, RomKept) = (0, 0);
         string? problem = null;
         int added = 0, updated = 0, removed = 0, waiting = 0;
         var own = new List<LibraryOwn>();
-        var wanted = list.Tables.SelectMany(t => t.Files).Where(f => InFolder(f.Role)).Select(f => LibraryFolder.FileAt(_root, f.Place))
+        var wanted = list.AllFiles().Where(f => InFolder(f.Role)).Select(f => LibraryFolder.FileAt(_root, f.Place))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tmpKept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -289,6 +299,29 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     problem ??= $"{t.Name}: {ex.Message}";
                     _later = true;
                     if (plan.Kind == Kind.Get) toGet++; else if (plan.Kind == Kind.Update) differ++; else same++;
+                }
+            }
+
+            // playlist files belong to no table: placed where the curator has them, replaced only while they are still
+            // what the library placed; one the member has there with other content is theirs and stays
+            foreach (var f in install ? list.Files ?? [] : [])
+            {
+                if (!keepGoing()) throw new LibraryPausedException();
+                var dest = LibraryFolder.FileAt(_root, f.Place);
+                var plan = new Plan(new LibraryTable(f.Place, [f]), dest);
+                try
+                {
+                    var found = Look(dest, f);
+                    if (found == Found.Same && !records.Untouched(dest)) records.Set(dest, f, f.Place, adopted: !records.Files.ContainsKey(dest));
+                    if (found is Found.Same or Found.Theirs) continue;
+                    plan.Place.Add(new Item(f, dest, found == Found.Ours));
+                    tmpKept.Add(plan.Place[0].Tmp);
+                    await PlaceAsync(plan, wanted, used, ct);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
+                {
+                    problem ??= $"{f.Place}: {ex.Message}";
+                    _later = true;
                 }
             }
 

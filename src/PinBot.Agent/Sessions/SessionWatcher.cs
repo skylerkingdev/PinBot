@@ -333,6 +333,17 @@ public sealed partial class SessionWatcher(
     /// forgotten, or go with the file when it only moved, and the table is read again. Done here, in the loop that
     /// owns this state; the library's task only says what it changed.
     /// </summary>
+    /// <summary>Whether the table file now at <paramref name="vpx"/> names <paramref name="rom"/> in its script (after VPMAlias). False when it can't be read.</summary>
+    internal static bool StillUses(string vpx, string rom, Installations inst)
+    {
+        try
+        {
+            if (!File.Exists(vpx) || TableScript.Read(vpx).Script is not { } script) return false;
+            return TableScript.FindRoms(script).Select(inst.ResolveAlias).Contains(rom, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+    }
+
     void ApplyLibraryChanges()
     {
         if (library is not { HasTableChanges: true }) return;
@@ -340,13 +351,19 @@ public sealed partial class SessionWatcher(
         {
             foreach (var (from, to) in library.TakeTableChanges())
             {
-                if (state.Observed.Remove(from, out var seen) && to is not null) state.Observed[to] = seen;
-                LocalState.Update(st =>
+                // a replaced table whose script still names the ROM PinBot saw it use: that is still true, so it is kept
+                // (and the table stays in its competitions); anything else is forgotten until the table is played again
+                bool keep = to is null && state.Observed.TryGetValue(from, out var known) && StillUses(from, known.Rom, inst);
+                if (!keep)
                 {
-                    if (!st.Observed.Remove(from, out var kept)) return false; // nothing was remembered: no disk write
-                    if (to is not null) st.Observed[to] = kept;
-                    return true;
-                });
+                    if (state.Observed.Remove(from, out var seen) && to is not null) state.Observed[to] = seen;
+                    LocalState.Update(st =>
+                    {
+                        if (!st.Observed.Remove(from, out var kept)) return false; // nothing was remembered: no disk write
+                        if (to is not null) st.Observed[to] = kept;
+                        return true;
+                    });
+                }
                 _tablesToRead[from] = 0;
                 if (to is not null) _tablesToRead[to] = 0;
             }

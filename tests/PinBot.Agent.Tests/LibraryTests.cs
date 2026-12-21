@@ -326,7 +326,7 @@ public class LibraryWorkerTests
                 {
                     if (NoRoom is not null) return new(HttpStatusCode.InsufficientStorage) { Content = JsonContent.Create(new { why = NoRoom }) };
                     var next = (await request.Content!.ReadFromJsonAsync<LibraryPublishRequest>(ct))!;
-                    var needs = LibraryList.Parse(next.List.List)!.Tables.SelectMany(t => t.Files).DistinctBy(f => f.Sha256)
+                    var needs = LibraryList.Parse(next.List.List)!.AllFiles().DistinctBy(f => f.Sha256)
                         .Where(f => !Files.ContainsKey(f.Sha256))
                         .Select(f => new LibraryNeed(f.Sha256, f.Size, Parts.TryGetValue(f.Sha256, out var p) ? p.Length : 0)).ToList();
                     return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryUploadPlan(needs)) };
@@ -334,7 +334,7 @@ public class LibraryWorkerTests
                 case ("PUT", api + "list"):
                 {
                     var next = (await request.Content!.ReadFromJsonAsync<LibraryPublishRequest>(ct))!;
-                    if (LibraryList.Parse(next.List.List)!.Tables.SelectMany(t => t.Files).Any(f => !Files.ContainsKey(f.Sha256)))
+                    if (LibraryList.Parse(next.List.List)!.AllFiles().Any(f => !Files.ContainsKey(f.Sha256)))
                         return new(HttpStatusCode.Conflict);
                     Published = next;
                     return new(HttpStatusCode.NoContent);
@@ -631,7 +631,7 @@ public class LibraryWorkerTests
         var follower = new VPin(server);
         File.WriteAllText(Path.Combine(follower.Roms, "mm_109c.zip"), "the member's own rom");
         await follower.PassAsync(LibraryVPin.Follower, 1);
-        Assert.Equal(new LibraryReport(1, Same: 5, Added: 5), server.Reports[^1]);
+        Assert.Equal(new LibraryReport(1, Same: 5, Added: 5, RomKept: 1), server.Reports[^1]); // MM keeps the member's own ROM, and says so
         Assert.Equal("rom afm_113b", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
         Assert.Equal("the member's own rom", File.ReadAllText(Path.Combine(follower.Roms, "mm_109c.zip")));
         Assert.Equal("palette", File.ReadAllText(Path.Combine(follower.PinMame, "altcolor", "afm_113b", "pin2dmd.pal")));
@@ -719,6 +719,139 @@ public class LibraryWorkerTests
         // switched to automatic: it gets the table
         await follower.PassAsync(LibraryVPin.Follower, 1, "auto:0");
         Assert.Equal("table B", follower.Read("B.vpx"));
+    }
+
+    [Fact]
+    public async Task Playlist_files_are_placed_updated_and_removed_like_the_curators_and_belong_to_no_table()
+    {
+        const string All = "All.multiball-playlist.json", Em = "Lists/EM.multiball-playlist.json", Mine = "Mine.multiball-playlist.json";
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        curator.Put(All, "playlist: all");
+        curator.Put(Em, "playlist: em");
+        curator.Put(Mine, "the curator's Mine");
+        curator.Put("_wip/Draft.multiball-playlist.json", "not shared");
+        curator.Put("Private/nosync", "");
+        curator.Put("Private/P.multiball-playlist.json", "not shared");
+        curator.Put("notes.json", "not a playlist");
+        follower.Put(Mine, "the member's own Mine");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+
+        // they are listed apart from the tables, as their own kind, and PinBot never reads what is in them
+        var list = LibraryList.Parse(server.Published!.List.List)!;
+        Assert.Null(LibraryCheck.ListProblem(list));
+        Assert.Equal(["A.vpx"], list.Tables.SelectMany(t => t.Files).Select(f => f.Place));
+        Assert.Equal([All, Em, Mine], list.Files!.Select(f => f.Place));
+        Assert.All(list.Files!, f => Assert.Equal(LibraryRoles.Playlist, f.Role));
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("playlist: all", follower.Read(All));
+        Assert.Equal("playlist: em", follower.Read(Em));
+        Assert.Equal("the member's own Mine", follower.Read(Mine)); // theirs: left alone
+        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1), server.Reports[^1]); // a playlist is no table, and makes none "the member's own"
+        Assert.Empty(follower.Backups());
+
+        // the curator changes one and drops another
+        curator.Put(All, "playlist: all, version 2");
+        File.Delete(curator.At(Em));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        Assert.Equal(2, server.Published!.List.Number);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("playlist: all, version 2", follower.Read(All));
+        Assert.Null(follower.Read(Em));
+        Assert.Equal(["All.multiball-playlist.json.pinbot-bak", "EM.multiball-playlist.json.pinbot-bak"], follower.Backups());
+        Assert.Equal(new LibraryReport(2, Same: 1), server.Reports[^1]);
+
+        // one the member edited is theirs from then on: neither replaced nor removed
+        follower.Put(All, "the member edited this");
+        curator.Put(All, "playlist: all, version 3");
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal("the member edited this", follower.Read(All));
+        File.Delete(curator.At(All));
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        await follower.PassAsync(LibraryVPin.Follower, 4);
+        Assert.Equal("the member edited this", follower.Read(All));
+        Assert.Equal(2, follower.Backups().Length);
+
+        // in manual mode they wait for the member's yes, like everything else
+        var manual = new VPin(server);
+        await manual.PassAsync(LibraryVPin.Follower, 4, "manual:0");
+        Assert.Null(manual.Read(Mine));
+        server.Installs.Add(new LibraryInstall(9, LibraryInstallModes.Changes, [], 4));
+        await manual.PassAsync(LibraryVPin.Follower, 4, "manual:1");
+        Assert.Equal("the curator's Mine", manual.Read(Mine));
+    }
+
+    [Fact]
+    public void A_playlist_entry_must_be_a_playlist_file_at_a_usable_place()
+    {
+        var table = new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "T.vpx", 1, new string('a', 64))]);
+        LibraryList With(string role, string place) => new([table], [new LibraryFile(role, place, 1, new string('b', 64))]);
+        Assert.Null(LibraryCheck.ListProblem(With(LibraryRoles.Playlist, "Lists/All.multiball-playlist.json")));
+        Assert.Contains("unknown kind", LibraryCheck.ListProblem(With("wheel", "T.png")));
+        Assert.Contains("unknown kind", LibraryCheck.ListProblem(With(LibraryRoles.Table, "U.vpx")));
+        Assert.Contains("a playlist can't be", LibraryCheck.ListProblem(With(LibraryRoles.Playlist, "All.json")));
+        Assert.Contains("a playlist can't be", LibraryCheck.ListProblem(With(LibraryRoles.Playlist, "evil.multiball-playlist.json.exe")));
+        Assert.Contains("leaves its folder", LibraryCheck.ListProblem(With(LibraryRoles.Playlist, "../All.multiball-playlist.json")));
+        Assert.Contains("listed twice", LibraryCheck.ListProblem(new([table], [new LibraryFile(LibraryRoles.Playlist, "a.multiball-playlist.json", 1, new string('b', 64)),
+            new LibraryFile(LibraryRoles.Playlist, "A.multiball-playlist.json", 1, new string('c', 64))])));
+        // a list without playlist files reads exactly as it did before there were any
+        Assert.DoesNotContain("\"files\":null", new LibraryList([table]).ToJson());
+    }
+
+    [Fact]
+    public async Task A_list_with_a_kind_this_PinBot_does_not_know_is_refused_once_and_quietly()
+    {
+        var server = new FakeServer();
+        var follower = new VPin(server);
+        var (priv, pub) = UpdateSigning.NewKey();
+        var list = new LibraryList([new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "T.vpx", 1, new string('a', 64))])],
+            [new LibraryFile("wheel-image", "T.png", 1, new string('b', 64))]);
+        server.Serve = new LibraryListResponse(pub, UpdateSigning.SignLibrary(priv, 1, list.ToJson()));
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Contains("unknown kind of file 'wheel-image'", Assert.Single(server.Reports).Problem);
+        Assert.Null(follower.Read("T.vpx")); // refused whole: not even its tables
+        // looked at again: nothing more is said, and the pass does not ask to be run again
+        Assert.False(await follower.In(() => follower.Worker.FollowerPassAsync(default)));
+        Assert.Single(server.Reports);
+    }
+
+    [Fact]
+    public async Task A_follower_says_which_tables_came_without_a_ROM()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        foreach (var (table, rom) in new[] { ("AFM", "afm_113b"), ("MM", "mm_109c") })
+        {
+            curator.Put(table + ".vpx", "table " + table);
+            curator.Uses(table + ".vpx", rom);
+            File.WriteAllText(Path.Combine(curator.Roms, rom + ".zip"), "rom " + rom);
+        }
+        curator.Put("EM.vpx", "a table without a ROM");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        var follower = new VPin(server, pinmame: false); // PinBot can't tell where this VPin keeps ROMs
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 3, Added: 3, RomMissing: 2), server.Reports[^1]);
+    }
+
+    [Fact]
+    public void What_PinBot_saw_a_replaced_table_use_is_kept_when_its_new_script_names_the_same_ROM()
+    {
+        var dir = TestData.TempDir();
+        var inst = new Installations([], [dir], [], [], new Dictionary<string, string> { ["afm_PUP"] = "afm_113b" });
+        var same = TableMetadataTests.Vpx(dir, "Same", null, "Const cGameName = \"afm_113b\"");
+        var alias = TableMetadataTests.Vpx(dir, "Alias", null, "Const cGameName = \"afm_PUP\"");
+        var other = TableMetadataTests.Vpx(dir, "Other", null, "Const cGameName = \"afm_113\"");
+        var broken = Path.Combine(dir, "Broken.vpx");
+        File.WriteAllText(broken, "not a table file");
+        Assert.True(PinBot.Agent.Sessions.SessionWatcher.StillUses(same, "AFM_113B", inst));
+        Assert.True(PinBot.Agent.Sessions.SessionWatcher.StillUses(alias, "afm_113b", inst));
+        Assert.False(PinBot.Agent.Sessions.SessionWatcher.StillUses(other, "afm_113b", inst));
+        Assert.False(PinBot.Agent.Sessions.SessionWatcher.StillUses(broken, "afm_113b", inst));
+        Assert.False(PinBot.Agent.Sessions.SessionWatcher.StillUses(Path.Combine(dir, "Gone.vpx"), "afm_113b", inst));
     }
 
     [Fact]

@@ -89,6 +89,16 @@ public static class LibraryCheck
                 if (!places.Add(f.Place)) return $"{f.Place} is listed twice";
             }
         }
+        // files that belong to no table: playlists, anywhere under the library folder
+        foreach (var f in list.Files ?? [])
+        {
+            if (f is null) return "an empty file entry";
+            if (PlaceProblem(f.Place) is { } why) return $"{f.Place}: {why}";
+            if (f.Role != LibraryRoles.Playlist) return $"unknown kind of file '{f.Role}'";
+            if (!f.Place.EndsWith(LibraryRoles.PlaylistSuffix, StringComparison.OrdinalIgnoreCase)) return $"a playlist can't be '{f.Place}'";
+            if (f.Size < 0 || f.Sha256 is not { Length: 64 } || !f.Sha256.All(Uri.IsHexDigit)) return $"{f.Place} has no valid size or hash";
+            if (!places.Add(f.Place)) return $"{f.Place} is listed twice";
+        }
         return null;
     }
 
@@ -118,7 +128,7 @@ public static class LibraryCheck
 
     /// <summary>The first place of the list that a link would lead out of the library folder, or null.</summary>
     public static string? LinksProblem(LibraryList list, string root) =>
-        list.Tables.SelectMany(t => t.Files).Where(f => !LibraryRoles.InPinMame(f.Role)).Select(f => LinkProblem(root, f.Place)).FirstOrDefault(p => p is not null);
+        list.AllFiles().Where(f => !LibraryRoles.InPinMame(f.Role)).Select(f => LinkProblem(root, f.Place)).FirstOrDefault(p => p is not null);
 
     /// <summary>
     /// Compares a checked list with the tables under <paramref name="root"/>. Reads only: nothing is written to the

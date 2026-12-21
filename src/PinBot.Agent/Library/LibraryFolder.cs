@@ -116,7 +116,13 @@ public static class LibraryFolder
     /// Every table (.vpx) under <paramref name="root"/>, except in a folder whose name starts with <c>_</c> or that holds
     /// a file named <c>nosync</c>: that folder and everything under it stay out. Folders that are links are not entered.
     /// </summary>
-    public static List<string> Tables(string root)
+    public static List<string> Tables(string root) => Files(root, "*.vpx");
+
+    /// <summary>Every playlist file under <paramref name="root"/>, by the same rules as <see cref="Tables"/>.</summary>
+    public static List<string> Playlists(string root) =>
+        Files(root, "*" + LibraryRoles.PlaylistSuffix).Where(f => f.EndsWith(LibraryRoles.PlaylistSuffix, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    static List<string> Files(string root, string pattern)
     {
         var found = new List<string>();
         void Walk(string dir, int depth)
@@ -124,7 +130,7 @@ public static class LibraryFolder
             if (depth > 0 && (Path.GetFileName(dir).StartsWith('_') || File.Exists(Path.Combine(dir, NoSyncFile)))) return;
             try
             {
-                found.AddRange(Directory.EnumerateFiles(dir, "*.vpx"));
+                found.AddRange(Directory.EnumerateFiles(dir, pattern));
                 if (depth >= MaxDepth) return;
                 foreach (var sub in Directory.EnumerateDirectories(dir))
                     if (!File.GetAttributes(sub).HasFlag(FileAttributes.ReparsePoint)) Walk(sub, depth + 1);
@@ -201,7 +207,25 @@ public static class LibraryFolder
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
             if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files));
         }
-        return new LibraryList(tables);
+        // playlist files belong to no table; PinBot never reads what is in them
+        var loose = new List<LibraryFile>();
+        foreach (var file in Playlists(root))
+        {
+            var place = PlaceOf(root, file);
+            if (LibraryCheck.PlaceProblem(place) is { } why)
+            {
+                skipped?.Add($"{file}: {why}");
+                continue;
+            }
+            try
+            {
+                var (size, sha) = cache.Get(file, keepGoing);
+                loose.Add(new LibraryFile(LibraryRoles.Playlist, place, size, sha));
+                sources?.TryAdd(sha, file);
+            }
+            catch (FileNotFoundException) { } // removed while the folder was read
+        }
+        return new LibraryList(tables, loose.Count > 0 ? loose : null);
     }
 }
 

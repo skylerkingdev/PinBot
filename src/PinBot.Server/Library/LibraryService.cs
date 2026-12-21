@@ -152,7 +152,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     static Dictionary<string, long>? FilesOf(LibraryList list)
     {
         var files = new Dictionary<string, long>();
-        foreach (var f in list.Tables.SelectMany(t => t?.Files ?? []))
+        foreach (var f in list.Tables.SelectMany(t => t?.Files ?? []).Concat(list.Files ?? []))
         {
             if (f is null || !LibraryStorage.IsHash(f.Sha256) || f.Size is < 0 or > LibraryStorage.MaxFileBytes) return null;
             if (files.TryGetValue(f.Sha256, out var size) && size != f.Size) return null;
@@ -226,7 +226,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         if (cabinet != state.Curator) return (PublishResult.NotCurator, null);
         if (req is not { PublicKey.Length: > 0 and <= 400, List: { Number: > 0, List.Length: > 0 and <= MaxListChars, Signature.Length: > 0 and <= 400 } signed })
             return (PublishResult.Invalid, null);
-        if (LibraryList.Parse(signed.List) is not { Tables.Count: <= MaxTables } list || list.Tables.Any(t => t?.Files is null))
+        if (LibraryList.Parse(signed.List) is not { Tables.Count: <= MaxTables } list || list.Tables.Any(t => t?.Files is null) || list.Files?.Count > MaxTables)
             return (PublishResult.Invalid, null);
         if (FilesOf(list) is not { } files) return (PublishResult.Invalid, null);
         if (!UpdateSigning.VerifyLibrary(signed, req.PublicKey)) return (PublishResult.BadSignature, null);
@@ -347,10 +347,11 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         }
         await conn.ExecuteAsync("""
             UPDATE library_follow SET reported_number = @Number, to_get = @toGet, differ = @differ, same = @same, problem = @problem, reported_at_utc = @now,
-                added = added + @added, updated = updated + @updated, removed = removed + @removed
+                added = added + @added, updated = updated + @updated, removed = removed + @removed, rom_missing = @romMissing, rom_kept = @romKept
             WHERE cabinet_id = @cabinet
             """, new
         {
+            romMissing = Math.Clamp(r.RomMissing, 0, MaxTables), romKept = Math.Clamp(r.RomKept, 0, MaxTables),
             cabinet, r.Number, toGet = Math.Max(0, r.ToGet), differ = Math.Max(0, r.Differ), same = Math.Max(0, r.Same), problem, now,
             added = Math.Clamp(r.Added, 0, MaxTables), updated = Math.Clamp(r.Updated, 0, MaxTables), removed = Math.Clamp(r.Removed, 0, MaxTables),
         });

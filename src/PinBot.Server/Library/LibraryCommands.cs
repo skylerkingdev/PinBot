@@ -124,8 +124,8 @@ public static class LibraryCommands
             state = library.Current;
         }
 
-        var follows = (await conn.QueryAsync<(string Cabinet, string Mode, long? Number, int? ToGet, int? Differ, int? Same, string? Problem)>(
-                "SELECT cabinet_id, mode, reported_number, to_get, differ, same, problem FROM library_follow WHERE cabinet_id = ANY(@ids)",
+        var follows = (await conn.QueryAsync<(string Cabinet, string Mode, long? Number, int? ToGet, int? Differ, int? Same, string? Problem, int RomMissing, int RomKept)>(
+                "SELECT cabinet_id, mode, reported_number, to_get, differ, same, problem, rom_missing, rom_kept FROM library_follow WHERE cabinet_id = ANY(@ids)",
                 new { ids = mine.Select(m => m.Id).ToArray() })).ToDictionary(r => r.Cabinet);
         var sb = new StringBuilder(saved);
         foreach (var (id, name) in mine)
@@ -141,6 +141,7 @@ public static class LibraryCommands
                     : row.Number != state.Number ? "not up to date with the newest list yet (it works on it when no table is running)"
                     : Comparison(row.ToGet ?? 0, row.Differ ?? 0, row.Same ?? 0);
                 sb.AppendLine($"{cab} follows the library ({mode}): {found}.");
+                if (row.Number == state.Number && state.Number > 0) sb.Append(RomNotes(row.RomMissing, row.RomKept));
             }
         }
         sb.Append(await StatusAsync(conn, state));
@@ -157,6 +158,11 @@ public static class LibraryCommands
         if (same > 0) parts.Add($"{same} already the same");
         return string.Join(", ", parts);
     }
+
+    /// <summary>What a follower must look at themselves: ROMs PinBot could not place, and files of their own it left.</summary>
+    internal static string RomNotes(int missing, int kept) =>
+        (missing > 0 ? $"- {Count(missing, "table")} came without {(missing == 1 ? "its" : "their")} ROM: PinBot is not sure where this VPin keeps ROMs. Add {(missing == 1 ? "it" : "them")} yourself if {(missing == 1 ? "it is" : "they are")} missing.\n" : "")
+        + (kept > 0 ? $"- {Count(kept, "table")} keep{(kept == 1 ? "s" : "")} a ROM or colour file of your own that differs from the library's. PinBot left it as it is.\n" : "");
 
     static string Count(int n, string noun) => $"{n} {noun}{(n == 1 ? "" : "s")}";
 }

@@ -165,6 +165,15 @@ public class LibraryTests
         said = await Say(s, "pinbot", "u2", 0);
         Assert.Contains("**Garage** follows the library (automatic): 3 tables to get, 2 differ from the library, 1 already the same.", said);
         Assert.Contains($"List 3: 4 tables", said);
+        Assert.DoesNotContain("ROM", said);
+        // what the VPin could not do for ROMs is said there too, for as long as it is so
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(3, Same: 6, RomMissing: 2, RomKept: 1));
+        said = await Say(s, "pinbot", "u2", 0);
+        Assert.Contains("2 tables came without their ROM: PinBot is not sure where this VPin keeps ROMs. Add them yourself if they are missing.", said);
+        Assert.Contains("1 table keeps a ROM or colour file of your own that differs from the library's. PinBot left it as it is.", said);
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(3, ToGet: 3, Differ: 2, Same: 1));
+        said = await Say(s, "pinbot", "u2", 0);
+        Assert.DoesNotContain("ROM", said);
         Assert.Contains($"Curator key `{UpdateSigning.ShortKey(pub)}`", said);
         Assert.Contains("1 VPin follows it", said);
         Assert.Contains("is the curator's VPin", await Say(s, "pinbot", "u1", 0));
@@ -285,8 +294,14 @@ public class LibraryTests
         Assert.Contains("0 GB on this server", await Say(s, "pinbot-admin", "u9", Manager));
 
         // a new list: only its files stay on the server
-        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, List("A", "C")), "A", "C"));
-        Assert.Equal(new[] { ShaOf("A"), ShaOf("C") }.Order(StringComparer.Ordinal), Kept(s));
+        // a playlist file is one more file of the list: it must be here before the list is published, and followers get it
+        var withPlaylist = new LibraryList(LibraryList.Parse(List("A", "C"))!.Tables,
+            [new LibraryFile(LibraryRoles.Playlist, "Lists/P.multiball-playlist.json", Content("P").Length, ShaOf("P"))]).ToJson();
+        Assert.Equal(HttpStatusCode.Conflict, (await curator.PutAsJsonAsync(ListUrl, new LibraryPublishRequest(pub, UpdateSigning.SignLibrary(priv, 2, withPlaylist)))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, withPlaylist), "A", "C", "P"));
+        Assert.Equal(new[] { ShaOf("A"), ShaOf("C"), ShaOf("P") }.Order(StringComparer.Ordinal), Kept(s));
+        Assert.Equal(Content("P"), await follower.GetByteArrayAsync($"{FileUrl}/{ShaOf("P")}"));
+        Assert.Contains("List 2: 2 tables", await Say(s, "pinbot-admin", "u9", Manager)); // a playlist is no table
         Assert.Equal(HttpStatusCode.NotFound, (await follower.GetAsync($"{FileUrl}/{ShaOf("B")}")).StatusCode);
 
         // the size limit and the free space the disk must keep: refused before a byte is sent, with the reason

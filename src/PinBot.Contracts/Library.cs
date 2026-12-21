@@ -17,6 +17,13 @@ public static class LibraryRoles
     public const string Rom = "rom";
     /// <summary>A colour file for that ROM (altcolor, Serum). Its place is <c>&lt;rom&gt;/&lt;file&gt;</c> under PinMAME's altcolor folder.</summary>
     public const string Color = "color";
+    /// <summary>
+    /// A playlist file (<c>*.multiball-playlist.json</c>) anywhere under the library folder. It belongs to no table and
+    /// is listed apart from them (<see cref="LibraryList.Files"/>). PinBot never reads it: it is one more file to place.
+    /// </summary>
+    public const string Playlist = "playlist";
+    /// <summary>What a playlist file's name ends with.</summary>
+    public const string PlaylistSuffix = ".multiball-playlist.json";
 
     /// <summary>PinMAME's files: placed by role where the VPin's PinMAME looks, not under the library folder.</summary>
     public static bool InPinMame(string? role) => role is Rom or Color;
@@ -41,8 +48,14 @@ public sealed record LibraryFile(string Role, string Place, long Size, string Sh
 public sealed record LibraryTable(string Name, IReadOnlyList<LibraryFile> Files);
 
 /// <summary>Everything in the library, as the curator's VPin found it.</summary>
-public sealed record LibraryList(IReadOnlyList<LibraryTable> Tables)
+/// <param name="Files">files that belong to no table (playlists); left out of the text when there are none</param>
+public sealed record LibraryList(IReadOnlyList<LibraryTable> Tables,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<LibraryFile>? Files = null)
 {
+    /// <summary>Every file the list names: each table's, then those that belong to none.</summary>
+    public IEnumerable<LibraryFile> AllFiles() => Tables.SelectMany(t => t.Files).Concat(Files ?? []);
+
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>The exact text that is hashed and signed. It is sent as it is, never written again from the parsed list.</summary>
@@ -88,8 +101,10 @@ public sealed record LibraryListResponse(string? PublicKey, SignedLibraryList? L
 /// <param name="Removed">tables it just moved to its backups, because they left the library</param>
 /// <param name="Own">tables the member changed: the library has another version, offered instead of installed</param>
 /// <param name="Waiting">a follower in manual mode: tables that would be added, updated or removed once the member says so</param>
+/// <param name="RomMissing">tables whose ROM could not be placed, because it is not certain where this VPin's PinMAME keeps ROMs</param>
+/// <param name="RomKept">tables for which a ROM or colour file of the member's own, with other content, was left as it is</param>
 public sealed record LibraryReport(long Number, int ToGet = 0, int Differ = 0, int Same = 0, string? Problem = null, string? Confirm = null,
-    int Added = 0, int Updated = 0, int Removed = 0, IReadOnlyList<LibraryOwn>? Own = null, int Waiting = 0);
+    int Added = 0, int Updated = 0, int Removed = 0, IReadOnlyList<LibraryOwn>? Own = null, int Waiting = 0, int RomMissing = 0, int RomKept = 0);
 
 /// <summary>A table the member changed. <paramref name="Sha256"/> is the library's .vpx, so an offer names one exact version.</summary>
 public sealed record LibraryOwn(string Place, string Name, string Sha256);

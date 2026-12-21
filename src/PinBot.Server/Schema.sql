@@ -393,3 +393,8 @@ CREATE TABLE IF NOT EXISTS library_install (
     decided_at_utc timestamptz
 );
 CREATE INDEX IF NOT EXISTS library_install_cabinet ON library_install (cabinet_id);
+
+-- v28: Library (docs/LIBRARY.md): what a follower's VPin could not do for the ROMs of the library's tables, shown by
+-- /pinbot library: tables whose ROM it could not place, and tables that keep a ROM or colour file of the member's own.
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_missing int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_kept int NOT NULL DEFAULT 0;

@@ -465,10 +465,11 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         var cache = new HashCache(CachePath);
         var records = LibraryRecords.Load();
         InstallOutcome did;
+        LibraryInstaller installer;
         bool again = false;
         try
         {
-            var installer = new LibraryInstaller(dir, records, cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
+            installer = new LibraryInstaller(dir, records, cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
                 (file, tmp, c) => FetchAsync(file, tmp, c))
             {
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
@@ -520,7 +521,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             Log.Good($"[library] list {signed.Number}: added {did.Added} tables, updated {did.Updated}, removed {did.Removed} (to the backups)");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
         var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
-            Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting);
+            Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting, RomMissing: installer.RomMissing, RomKept: installer.RomKept);
         if (JsonSerializer.Serialize(report) != _reported)
             Log.Info($"[library] list {signed.Number}: {counts.ToGet} tables to get, {counts.Differ} differ, {counts.Same} the same");
         await ReportOnceAsync(report, ct);
