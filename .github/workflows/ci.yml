@@ -88,3 +88,71 @@ jobs:
           echo "the server runs as uid $uid"
           test "$uid" = 0
           docker run --rm --entrypoint sh pinbot-server:ci -c 'test ! -e /library'
+
+      # The updater replaces the server with "compose rm", then "compose up" (src/PinBot.Updater/Docker.cs), using the
+      # docker CLI its image carries. Shown here against a real Docker: the container comes back under its own name and
+      # is never renamed. A recreate in place does rename it for a moment, which Synology's Container Manager can't
+      # follow (it then shows "<id>_pinbot-server-1" and can neither stop nor build the project).
+      - name: Replacing a container the updater's way never renames it
+        run: |
+          cli=$(sed -n 's/^FROM \(docker:[^ ]*\) AS docker$/\1/p' deploy/updater.Dockerfile)
+          test -n "$cli"
+          if grep -n 'force-recreate' src/PinBot.Updater/Docker.cs | grep -v '///'; then echo "the updater recreates in place again"; exit 1; fi
+          dir="$RUNNER_TEMP/replace"; mkdir -p "$dir"
+          printf 'name: replace\nservices:\n  server:\n    image: %s\n    entrypoint: ["sleep", "600"]\n    stop_grace_period: 1s\n' "$cli" > "$dir/docker-compose.yml"
+          compose() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$dir:$dir" "$cli" \
+              compose --project-directory "$dir" -f "$dir/docker-compose.yml" "$@"
+          }
+          renames() {
+            docker events --since "$1" --until "$(date +%s)" --filter type=container --filter event=rename \
+              --format '{{.Actor.Attributes.oldName}} -> {{.Actor.Attributes.name}}'
+          }
+          compose up -d
+          first=$(docker inspect -f '{{.Id}}' replace-server-1)
+
+          since=$(date +%s)
+          compose rm -s -f server
+          compose up -d --no-deps --pull never server
+          second=$(docker inspect -f '{{.Id}}' replace-server-1)
+          test "$first" != "$second"
+          sleep 2
+          echo "renames while replacing the updater's way: [$(renames "$since")]"
+          test -z "$(renames "$since")"
+
+          since=$(date +%s)
+          compose up -d --no-deps --force-recreate --pull never server
+          sleep 2
+          echo "renames while recreating in place: [$(renames "$since")]"
+          test -n "$(renames "$since")"
+          compose down
+
+      # .github/old-releases.jq decides which releases the release workflow deletes. Tried here on made-up releases,
+      # then shown (nothing is deleted here) for the releases there are now.
+      - name: Which old releases would be removed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          now=$(date +%s)
+          made_up() { # ages in hours -> [{tagName, publishedAt}], plus one tag that is no PinBot release
+            for h in "$@"; do
+              t=$((now - h * 3600))
+              printf '{"tagName":"%s","publishedAt":"%s"}\n' "$(date -u -d "@$t" +v%Y%m%d%H%M%S)" "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ)"
+            done | jq -s '. + [{"tagName":"nightly","publishedAt":"2020-01-01T00:00:00Z"}]'
+          }
+          old() { jq -r --argjson now "$now" -f .github/old-releases.jq; }
+          tag() { date -u -d "@$((now - $1 * 3600))" +v%Y%m%d%H%M%S; }
+
+          # one release every two days for 24 days: the newest 10 stay, then the two older than 14 days go, oldest first
+          got=$(made_up 24 72 120 168 216 264 312 360 408 456 504 552 | old | tr '\n' ' ')
+          test "$got" = "$(tag 552) $(tag 504) " || { echo "unexpected: $got"; exit 1; }
+          # 12 releases in two days after a quiet month: the 3 newest that are out 48 hours stay for stable servers
+          got=$(made_up 1 2 3 4 5 6 7 8 9 10 11 12 720 744 768 792 816 | old | tr '\n' ' ')
+          test "$got" = "$(tag 816) $(tag 792) " || { echo "unexpected: $got"; exit 1; }
+          # few releases, however old: nothing goes
+          test -z "$(made_up 1000 2000 3000 4000 5000 6000 7000 8000 9000 10000 | old)"
+
+          gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName,publishedAt > "$RUNNER_TEMP/releases.json"
+          echo "releases now: $(jq length "$RUNNER_TEMP/releases.json"); the next release would remove:"
+          old < "$RUNNER_TEMP/releases.json"

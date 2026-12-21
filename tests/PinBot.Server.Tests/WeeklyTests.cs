@@ -177,6 +177,29 @@ public class WeeklyTests
         Assert.Equal(U(next), WeeklyScheduler.NextSlot(w, U(now)));
     }
 
+    [Theory]
+    [InlineData("America/New_York", "02:30", "2027-03-14", "2027-03-14T07:30:00")] // 02:30 does not exist that night: 03:30 EDT
+    [InlineData("Europe/Berlin", "02:30", "2027-03-28", "2027-03-28T01:30:00")]    // 03:30 CEST
+    [InlineData("America/New_York", "01:30", "2027-11-07", "2027-11-07T05:30:00")] // 01:30 comes twice: the first one, EDT
+    [InlineData("Europe/Berlin", "02:30", "2027-10-31", "2027-10-31T00:30:00")]    // the first one, CEST
+    public void A_slot_in_the_hour_the_clocks_skip_or_repeat_is_one_slot_and_never_fails(string zone, string time, string sunday, string expected)
+    {
+        var w = new WeeklySchedule(DayOfWeek.Sunday, TimeSpan.Parse(time, System.Globalization.CultureInfo.InvariantCulture), TimeZoneInfo.FindSystemTimeZoneById(zone));
+        static DateTime U(string s) => DateTime.SpecifyKind(DateTime.Parse(s, System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Utc);
+        var day = U(sunday);
+        var slots = new List<DateTime>();
+        for (var now = day.AddDays(-3); now < day.AddDays(10); now = now.AddMinutes(10))
+        {
+            var slot = WeeklyScheduler.CurrentSlot(w, now); // threw all week before
+            Assert.True(slot <= now, $"{now:O}: slot {slot:O} is still to come");
+            Assert.True(now - slot < TimeSpan.FromDays(7) + TimeSpan.FromHours(2), $"{now:O}: slot {slot:O} is too old");
+            Assert.True(WeeklyScheduler.NextSlot(w, now) >= now);
+            if (slots.Count == 0 || slots[^1] != slot) slots.Add(slot);
+        }
+        Assert.Equal(3, slots.Count); // the week before, that Sunday, the week after: the repeated hour starts nothing twice
+        Assert.Equal(U(expected), slots[1]);
+    }
+
     [Fact]
     public void Slots_keep_local_time_across_daylight_saving_changes()
     {

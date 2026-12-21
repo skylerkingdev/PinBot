@@ -442,6 +442,102 @@ public class LibraryTests
     }
 
     [Fact]
+    public async Task A_VPin_with_several_table_folders_has_its_owner_choose_the_librarys_in_Discord()
+    {
+        const string FolderUrl = $"{ApiV1.Prefix}/agent/library/folder";
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var library = s.Service<PinBot.Server.Library.LibraryService>();
+        var (curatorId, curator, _) = await s.PairCabinetAsync("Curator PC");
+        var (followerId, follower, _) = await s.PairCabinetAsync("Garage");
+        var (_, other, _) = await s.PairCabinetAsync("Someone else");
+        await OwnAsync(s, curatorId, "u1");
+        await OwnAsync(s, followerId, "u2");
+        Assert.Equal(HttpStatusCode.NotFound, (await follower.GetAsync(FolderUrl)).StatusCode); // off: it does not exist
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("curator", curatorId));
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "auto"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync(FolderUrl)).StatusCode);
+        var (priv, pub) = UpdateSigning.NewKey();
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 1, List("A")), "A"));
+
+        // the follower's VPin can't tell: its owner is asked once, with one button per folder
+        string[] folders = [@"C:\vPinball\Tables 10.9", @"C:\vPinball\VisualPinball\Tables"];
+        var unsure = new LibraryReport(1, Problem: "this VPin has 2 table folders, and PinBot can't tell which one is for the library", Folders: folders);
+        await follower.PutAsJsonAsync(ReportUrl, unsure);
+        await library.NotifyOnceAsync(default);
+        await follower.PutAsJsonAsync(ReportUrl, unsure); // said again after a restart: the question stands
+        await library.NotifyOnceAsync(default);
+        var question = Assert.Single(s.Discord!.Messages.Values, m => m.Channel == "dm-u2").Message;
+        Assert.Contains("**Garage** has 2 table folders", question["content"]!.GetValue<string>());
+        Assert.Contains(@"2. `C:\vPinball\VisualPinball\Tables`", question["content"]!.GetValue<string>());
+        var buttons = question["components"]![0]!["components"]!.AsArray().Select(c => (Id: c!["custom_id"]!.GetValue<string>(), Label: c["label"]!.GetValue<string>())).ToList();
+        Assert.Equal(folders, buttons.Select(b => b.Label));
+        Assert.Contains("can't tell which one", await Say(s, "pinbot", "u2", 0));
+        Assert.Null((await follower.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+        Assert.Equal("auto:0", (await Poll(follower))!.LibraryNote);
+
+        // only the VPin's owner answers, and only with one of the folders the VPin named
+        Assert.Contains("can't be answered", await PressAsync(s, buttons[1].Id, "u1"));
+        Assert.Contains("can't be answered", await PressAsync(s, buttons[1].Id[..^1] + "7", "u2"));
+        Assert.Null((await follower.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+        Assert.Contains(@"**Garage** uses `C:\vPinball\VisualPinball\Tables` for the library", await PressAsync(s, buttons[1].Id, "u2"));
+        Assert.Contains("already answered", await PressAsync(s, buttons[0].Id, "u2"));
+
+        // the VPin hears of it at once (its note changed) and is given the folder; no other VPin is
+        Assert.StartsWith("auto:0:folder:", (await Poll(follower))!.LibraryNote);
+        Assert.Null((await Poll(curator))!.LibraryNote);
+        Assert.Equal(folders[1], (await follower.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+        Assert.Null((await curator.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+
+        // it has its folder now and reports as always: the question is gone
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Same: 1));
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_folder"));
+        Assert.Equal("auto:0", (await Poll(follower))!.LibraryNote);
+
+        // other folders are another question; a long folder keeps its end on the button
+        var deep = @"D:\" + new string('x', 90) + @"\Tables";
+        await follower.PutAsJsonAsync(ReportUrl, unsure with { Folders = [folders[0], deep] });
+        await library.NotifyOnceAsync(default);
+        var second = s.Discord.Messages.Values.Where(m => m.Channel == "dm-u2").Select(m => m.Message).Last();
+        var label = second["components"]![0]!["components"]![1]!["label"]!.GetValue<string>();
+        Assert.Equal(80, label.Length);
+        Assert.EndsWith(@"\Tables", label);
+        Assert.Contains("can't be answered", await PressAsync(s, buttons[1].Id, "u2")); // the first question's button names nothing now
+
+        // the curator's VPin asks the same way; publishing a list settles it
+        await curator.PutAsJsonAsync(ReportUrl, unsure);
+        await library.NotifyOnceAsync(default);
+        var asked = Assert.Single(s.Discord.Messages.Values, m => m.Channel == "dm-u1").Message;
+        Assert.Contains("become the library", asked["content"]!.GetValue<string>());
+        Assert.Contains("Held back on the curator's VPin", await Say(s, "pinbot-admin", "u9", Manager));
+        var first = asked["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>();
+        Assert.Contains(@"uses `C:\vPinball\Tables 10.9`", await PressAsync(s, first, "u1"));
+        Assert.StartsWith("folder:", (await Poll(curator))!.LibraryNote);
+        Assert.Equal(folders[0], (await curator.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, List("A", "B")), "A", "B"));
+        Assert.Null((await Poll(curator))!.LibraryNote);
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM library_folder")); // the follower's second question is still open
+
+        // a VPin nobody paired through Discord has no certain owner: nobody is shown its folders, and nobody may choose
+        // (the member with scores on it is only a guess; the folder is then chosen on the VPin itself)
+        await using (var conn = new NpgsqlConnection(s.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE cabinet SET paired_by = NULL WHERE id = @followerId", new { followerId });
+        }
+        var open = second["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>();
+        Assert.Contains("can't be answered", await PressAsync(s, open, "u2"));
+        int dms = s.Discord.Messages.Values.Count(m => m.Channel == "dm-u2");
+        await follower.PutAsJsonAsync(ReportUrl, unsure with { Folders = [@"D:\One", @"D:\Two"] });
+        await library.NotifyOnceAsync(default);
+        Assert.Equal(dms, s.Discord.Messages.Values.Count(m => m.Channel == "dm-u2"));
+        Assert.Null((await follower.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+
+        // Library off: nothing is left to ask
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("off", true));
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_folder"));
+    }
+
+    [Fact]
     public async Task The_curator_is_asked_before_a_list_that_lost_much_is_published_and_followers_are_told_what_changed()
     {
         await using var s = await TestServer.StartWithDiscordAsync();

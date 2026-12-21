@@ -88,6 +88,13 @@ done, members connect their VPins with `/pinbot pair`.
   Database, Tailscale and backups are never touched; the database is kept in `deploy/data/postgres`.
 - **Changed `docker-compose.yml`** (rare, announced with the release): copy the new one over the old (keep `.env` and
   `data`), then Container Manager → project → **Action → Build** (or `docker compose up -d`).
+- **Synology: Stop or Build fails**, or the container list shows a name like `1a2b3c4d5e6f_pinbot-server-1` that
+  "does not exist". Container Manager lost track of a container that an earlier PinBot updater replaced. The server
+  itself is running. Restart Container Manager once: Package Center → *Container Manager* → **Stop**, then **Run**
+  (or restart the NAS). All containers on the NAS stop for a moment and start again. After that, Stop and Build work.
+  The updater now replaces the server in a way Container Manager can follow, so this should not come back.
+  For a moment during an update the server has no container. If Docker fails right then, the updater creates the
+  server again by itself, and tries every minute until it is there.
 - **Backups:** `deploy/backups/pinbot-YYYYMMDD.dump`, one per day, 14 days kept. Include the folder in Hyper Backup if
   you use it. To restore one, open a terminal on the `backup` container (Container Manager → **Container** →
   `pinbot-backup-1` → **Action → Open terminal**, or `docker exec -it pinbot-backup-1 sh`) and run:
@@ -114,9 +121,11 @@ it keeps and sends.
   disk. When either limit is reached nothing is lost: the library stays as it was and `/pinbot-admin library` says
   why.
 - **A server set up before the Library** has no `library` volume yet, and the updater never changes your
-  `docker-compose.yml`. The command then answers that the library stays off. To add it, once: copy the new
-  `docker-compose.yml` over the old one (keep `.env` and `data`), then Container Manager → project →
-  **Action → Build** (or `docker compose up -d`), and run the command again. Competitions are not affected either way.
+  `docker-compose.yml`. The command then answers that the library stays off. To add it, once: download
+  `pinbot-deploy.zip` from the [latest release](https://github.com/skylerkingdev/PinBot/releases/latest) and copy its
+  `docker-compose.yml` over the old one in File Station (keep `.env` and `data`). Then Container Manager → project →
+  **Action → Stop**, then **Action → Build** (or `docker compose up -d`), and run the command again. If Stop or Build
+  fails, see "Synology: Stop or Build fails" above. Competitions are not affected either way.
 - **To keep the files on a disk of your choice**, replace `library:/library` under `server:` with a folder, for
   example `/volume2/pinbot-library:/library`, and remove the `volumes:` section at the end of the file. The server
   must be allowed to write to that folder.

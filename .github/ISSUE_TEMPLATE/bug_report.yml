@@ -29,21 +29,21 @@ body:
     id: table
     attributes:
       label: Table and ROM
-      description: If a table is involved. The ROM is shown by `pinbot scan`, e.g. afm_113b.
+      description: If a table is involved. The ROM name, e.g. afm_113b, if you know it (`pinbot scan` shows it).
       placeholder: "Attack from Mars, afm_113b"
   - type: input
     id: release
     attributes:
       label: Release
-      description: "`pinbot status` on the VPin shows its release. `/pinbot status` in Discord shows whether each VPin is up to date."
+      description: "Open PinBot from the Start menu of the VPin: the first line is its release. `/pinbot status` in Discord shows whether each VPin is up to date."
       placeholder: "20261021004511"
   - type: textarea
     id: report
     attributes:
       label: PinBot report
       description: |
-        For anything on a VPin, run `pinbot report` there and attach the zip it puts on the desktop (drag it in here).
-        It holds logs, high scores and PinBot's state, never your server credential. For the server, paste the last
+        For anything on a VPin, open "PinBot report" in its Start menu (or run `pinbot report`) and attach the zip it puts on the desktop (drag it in here).
+        It holds logs, high scores and PinBot's state, never your server credential, the name of your Windows user folder or your PC's name. For the server, paste the last
         lines of the `pinbot-server-1` or `pinbot-updater-1` container log.
   - type: textarea
     id: more

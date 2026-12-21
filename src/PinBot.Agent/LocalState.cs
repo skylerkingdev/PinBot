@@ -33,6 +33,9 @@ public sealed class LocalState
     /// <summary>Set by `pinbot pair`; when present, competitions come from the server and results are uploaded.</summary>
     public Sync.ServerLink? Server { get; set; }
 
+    /// <summary>When the server answered that it does not know this VPin (removed there, or the server was set up again); cleared by pairing.</summary>
+    public DateTime? ServerRefusedUtc { get; set; }
+
     /// <summary>
     /// ROMs that reset their high-score table on a competition file (the ROM rejected it): not offered for competitions
     /// on this cabinet until a release lists the ROM in <see cref="RejectedRom.FixedInThisRelease"/>.

@@ -61,12 +61,26 @@ public sealed partial class SessionWatcher(
             if (sync.PendingSetups > 0) _setupsPending = true;
             if (_syncFailures > 0) Log.Good("[sync] server reachable again");
             _syncFailures = 0;
+            if (_refused) { _refused = _refusedTold = false; try { LocalState.Update(s => { s.ServerRefusedUtc = null; }); } catch (IOException) { } }
             _nextSync = left > 0 || !_liveConnection ? DateTime.UtcNow + RetryInterval : DateTime.MaxValue;
             if (left > 0) Log.Warn($"[sync] {left} results still queued");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
             if (ct.IsCancellationRequested) return;
+            // only the PinBot server's own answer counts: a proxy or sign-in page in front of it that says 401 (and
+            // then does not let the server's open address through either) is the server being unreachable
+            if (Setup.NoLongerPaired(ex) && await sync.ServerAnswersAsync(ct))
+            {
+                // not "unreachable": the server answered, and does not know this VPin. Said once, shown by status, and
+                // asked again now and then (a server put back from a backup knows it again). Score files: as ever.
+                _syncFailures++;
+                _nextSync = DateTime.UtcNow + MaxSyncBackoff;
+                if (!_refusedTold) Log.Error(Setup.NotPairedAnyMore);
+                _refusedTold = true;
+                if (!_refused) { _refused = true; try { LocalState.Update(s => { s.ServerRefusedUtc ??= DateTime.UtcNow; }); } catch (IOException) { } }
+                return;
+            }
             _syncFailures++;
             var backoff = TimeSpan.FromSeconds(Math.Min(MaxSyncBackoff.TotalSeconds, RetryInterval.TotalSeconds * Math.Pow(2, _syncFailures - 1)));
             _nextSync = DateTime.UtcNow + backoff;
@@ -74,6 +88,8 @@ public sealed partial class SessionWatcher(
             Log.Warn($"[sync] server unreachable ({ex.Message}); {queued} results queued; retry in {backoff.TotalMinutes:0.#} min");
         }
     }
+
+    bool _refused = state.ServerRefusedUtc is not null, _refusedTold;
 
     volatile bool _setupsPending;
 
@@ -120,7 +136,7 @@ public sealed partial class SessionWatcher(
         }
         foreach (var s in pending)
         {
-            // the copy whose description the server has (the preferred one when 10.8 and 10.9 both have the table)
+            // the copy whose description the server has (the preferred one when several VPX installs have the table)
             var table = Inventory.SharedByName(_tables).FirstOrDefault(g => g[0].Name.Equals(s.Table, StringComparison.OrdinalIgnoreCase))?[0];
             SetupInstallResult result;
             if (s.Kind is not ("pov" or "fix")) result = new("refused", $"this PinBot can't install a {s.Kind} yet");
@@ -159,7 +175,7 @@ public sealed partial class SessionWatcher(
         _updatePending = false;
         try
         {
-            // VPX 10.8 (or 10.9 without PinBot's plugin): only with VPX closed, as always. A 10.9 wheel left open with
+            // VPX without PinBot's plugin: only with VPX closed. A wheel left open with
             // the plugin no longer holds updates back: the new PinBot picks the wheel up where this one leaves it
             await updater.MaybeUpdateAsync(ct, () => Quiet && NoTableRunning());
             if (updater.Deferred) _updatePending = true; // a table started during the download: after it closes
@@ -229,7 +245,7 @@ public sealed partial class SessionWatcher(
 
     /// <summary>
     /// No table can be running: no VPX, or every one sits on its wheel (VPX 10.9 with PinBot's plugin). What updates and
-    /// shared setups wait for; with VPX 10.8 (no plugin) that is still "VPX is closed".
+    /// shared setups wait for; without PinBot's plugin that is still "VPX is closed".
     /// </summary>
     bool NoTableRunning()
     {
@@ -509,13 +525,56 @@ public sealed partial class SessionWatcher(
         Wake();
     }
 
+    /// <summary>
+    /// Folders inside the table folders that were renamed, moved in or removed. Windows reports only the folder, not
+    /// the files inside, so the tables are looked at again: those whose file is gone, and those in the folder as it is
+    /// now. What PinBot learned about a moved table goes with it (<see cref="Inventory.Follow"/>), and so does a
+    /// competition file that was in place (the coordinator, asked at once).
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _foldersChanged = new(StringComparer.OrdinalIgnoreCase);
+
+    void TableFolderChanged(string path)
+    {
+        _foldersChanged[path] = 0;
+        Wake();
+    }
+
+    void ReadChangedFolders()
+    {
+        if (_foldersChanged.IsEmpty) return;
+        var folders = _foldersChanged.Keys.ToList();
+        foreach (var f in folders) _foldersChanged.TryRemove(f, out _);
+        var known = _tables.Select(t => t.TablePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var gone in known.Where(p => !File.Exists(p))) _tablesToRead[gone] = 0;
+        foreach (var folder in folders)
+        {
+            try
+            {
+                if (!Directory.Exists(folder)) continue;
+                foreach (var vpx in Directory.EnumerateFiles(folder, "*.vpx", SearchOption.AllDirectories))
+                    if (!known.Contains(vpx)) _tablesToRead[vpx] = 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // gone again, or closed: its tables show when played
+        }
+        _tickSoon = true; // a competition file that moved with its table is followed now, not at the next game
+    }
+
+    /// <summary>
+    /// Where the score files of a ROM's tables are now, for the coordinator; null while tables are waiting to be read
+    /// again (it then decides nothing about a file that moved).
+    /// </summary>
+    IReadOnlyList<string>? NvramFilesNow(string rom) => !_foldersChanged.IsEmpty || !_tablesToRead.IsEmpty ? null
+        : _tables.Where(t => t.NvPath is not null && string.Equals(t.Rom, rom, StringComparison.OrdinalIgnoreCase)).Select(t => t.NvPath!).ToList();
+
     /// <summary>A shared fix shows its whole change: larger ones are a new version of the table, not a fix.</summary>
     const int MaxFixDiff = 16_000;
 
     /// <summary>Re-reads only the tables that changed; the server hears about it only if the list really changed.</summary>
     void RefreshTables()
     {
-        if (_tablesToRead.IsEmpty || !Quiet) return;
+        if (!Quiet) return;
+        ReadChangedFolders();
+        if (_tablesToRead.IsEmpty) return;
         var paths = _tablesToRead.Keys.ToList();
         foreach (var p in paths) _tablesToRead.TryRemove(p, out _);
         var current = LocalState.Load();
@@ -617,7 +676,7 @@ public sealed partial class SessionWatcher(
         .Concat(initialTables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-    /// <summary>The folders a VPX using the registered VPinMAME (10.8, or 10.9 without its plugin) may write: as before 10.9 support.</summary>
+    /// <summary>The folders a VPX using the registered VPinMAME (its PinMAME plugin turned off) may write.</summary>
     readonly IReadOnlyList<string> _registeredDirs = inst.GlobalNvramDirs
         .Concat(initialTables.Where(t => !inst.Setups.Any(s => s.Claims(t.TablePath))).SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -633,13 +692,15 @@ public sealed partial class SessionWatcher(
     {
         Log.Info($"watching for VPinball*.exe; NVRAM folders watched: {_allDirs.Count}");
         foreach (var d in _allDirs) Log.Info($"  nvram: {d}");
-        if (_allDirs.Count == 0) Log.Warn("no NVRAM folder known: sessions will be observed but no scores can be read");
+        if (inst.OnlyOldVpx) Log.Warn($"Only VPX {inst.Setups[0].VersionText} was found on this PC, so no scores are read and no competition is prepared. {VpxSetups.NeedsNewerVpx}.");
+        else if (_allDirs.Count == 0) Log.Warn("no NVRAM folder known: sessions will be observed but no scores can be read");
 
         if (nvram != null)
         {
             // the coordinator runs on this loop's thread, like everything that reads _active
             nvram.Replaced = path => { foreach (var s in _active.Values) s.ReplacedByPinBot.Add(path); };
             nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst));
+            nvram.WhereNow = NvramFilesNow;
             nvram.Recover();
             Log.Info($"competition NVRAM: journal at {nvram.Root}; a table's file changes only while that table is closed");
         }
@@ -751,6 +812,18 @@ public sealed partial class SessionWatcher(
                 w.Renamed += (_, e) => { TableFileChanged(e.OldFullPath); TableFileChanged(e.FullPath); };
                 w.EnableRaisingEvents = true;
                 watchers.Add(w);
+                // a folder renamed or moved: Windows says nothing about the table files inside it
+                var folders = new FileSystemWatcher(dir)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.DirectoryName,
+                    InternalBufferSize = 8192,
+                };
+                folders.Created += (_, e) => TableFolderChanged(e.FullPath);
+                folders.Deleted += (_, e) => TableFolderChanged(e.FullPath);
+                folders.Renamed += (_, e) => TableFolderChanged(e.FullPath);
+                folders.EnableRaisingEvents = true;
+                watchers.Add(folders);
                 // a new or replaced backglass changes the table's description (table-update posts), not its competitions
                 var b = new FileSystemWatcher(dir, "*.directb2s")
                 {
@@ -856,7 +929,7 @@ public sealed partial class SessionWatcher(
         var expected = info is null ? [] : info.ScriptRoms.Concat(info.Rom is null ? [] : [info.Rom])
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var setup = ResolveSetup(p, cmd);
-        var dirs = SessionDirs(setup, table, inst, _tables, _registeredDirs, _allDirs);
+        var dirs = setup is { TooOld: true } ? [] : WithRemembered(SessionDirs(setup, table, inst, _tables, _registeredDirs, _allDirs), table);
 
         var s = new Session
         {
@@ -879,7 +952,10 @@ public sealed partial class SessionWatcher(
         if (cmd is null) Log.Warn($"[{s.Id}] command line unavailable (access denied?) - table identity unknown");
         else if (table is null)
             Log.Info($"[{s.Id}] no .vpx on the command line ({(setup?.IniPath is { } ini ? $"table read from {ini} when its NVRAM changes" : "table unknown; scores still read from NVRAM")}): {cmd}");
-        if (setup is null) Log.Warn($"[{s.Id}] VPX setup unknown: watching every known NVRAM folder ({dirs.Count})");
+        if (setup is { TooOld: true }) Log.Warn($"[{s.Id}] VPX {setup.VersionText}: this game's scores are not read. {VpxSetups.NeedsNewerVpx}.");
+        else if (setup is null) Log.Warn($"[{s.Id}] VPX setup unknown: watching every known NVRAM folder ({dirs.Count})");
+        else if (!setup.Certain && table is not null && setup.NvramFor(table) is { } ownFolder)
+            Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } own ? $" settings {own}" : "")}; NVRAM {ownFolder} [the table's own pinmame folder]; every known NVRAM folder is watched too ({dirs.Count})");
         else if (!setup.Certain) Log.Warn($"[{s.Id}] VPX {setup.VersionText} NVRAM folder unknown ({setup.Problem}): watching every known NVRAM folder ({dirs.Count})");
         else Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } i ? $" settings {i}" : "")}; NVRAM {string.Join(", ", dirs)} [{setup.NvramSource}]");
         return s;
@@ -898,6 +974,13 @@ public sealed partial class SessionWatcher(
         var setup = VpxSetups.Resolve(launch, VpxSetups.ExeVersion(launch.Exe), inst.Registration ?? new PinMameRegistration(null),
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
         if (!inst.Setups.Any(x => x.Launch.SameAs(launch)) && !_seenSetups.Any(x => x.Launch.SameAs(launch))) _seenSetups.Add(setup);
+        // the first VPX new enough, on a PC that had only older ones: it counts from now on, not after a restart
+        if (WithNewerVpx(inst, setup) is { } now)
+        {
+            inst = now;
+            foreach (var t in _tables) _tablesToRead[t.TablePath] = 0;
+            Log.Good($"VPX {setup.VersionText} found: PinBot reads scores again, and tables can take part in competitions.");
+        }
         if (!state.VpxLaunches.Any(l => l.SameAs(launch)))
         {
             state.VpxLaunches.Add(launch);
@@ -907,16 +990,34 @@ public sealed partial class SessionWatcher(
         return setup;
     }
 
+    /// <summary>What is known about this PC once a VPX new enough was seen running where only older ones were found, or null.</summary>
+    internal static Installations? WithNewerVpx(Installations inst, VpxSetup seen) =>
+        inst.OnlyOldVpx && !seen.TooOld && seen.Version is not null ? inst with { SetupList = [.. inst.Setups, seen] } : null;
+
+    /// <summary>
+    /// Also the folder this table's game wrote to the last time it was watched, so that what PinBot remembers and
+    /// what it works out can never look past each other: whichever file the game changes is seen, and remembered.
+    /// </summary>
+    IReadOnlyList<string> WithRemembered(IReadOnlyList<string> dirs, string? table) => WithRemembered(dirs, table, state);
+
+    internal static IReadOnlyList<string> WithRemembered(IReadOnlyList<string> dirs, string? table, LocalState state) =>
+        table is not null && state.Observed.TryGetValue(table, out var seen) && Path.GetDirectoryName(seen.NvPath) is { } dir
+        && Directory.Exists(dir) && !dirs.Contains(dir, StringComparer.OrdinalIgnoreCase)
+            ? [.. dirs, dir]
+            : dirs;
+
     /// <summary>
     /// The NVRAM folders to baseline and diff for one VPX session. A VPX running its own PinMAME plugin writes only its
     /// setup's folder (the table's own pinmame folder when it has one): exactly that, or, with the table not known yet
     /// (started on the 10.9 wheel), that folder plus the table-own folders of its tables. A VPX using the registered
-    /// VPinMAME: the registered folders, as always. Unknown setup: every known folder.
+    /// VPinMAME: the registered folders, as always. Unknown setup, or one whose shared folder is not certain: every
+    /// known folder, and the table's own.
     /// </summary>
     internal static IReadOnlyList<string> SessionDirs(VpxSetup? setup, string? table, Installations inst, IReadOnlyList<TableInfo> tables,
         IReadOnlyList<string> registeredDirs, IReadOnlyList<string> allDirs)
     {
         static List<string> Distinct(IEnumerable<string> d) => d.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (setup is { TooOld: true }) return []; // nothing is read from a VPX before 10.9; the game still keeps files off limits
         if (setup is not { Certain: true })
             return Distinct(table is null ? allDirs : allDirs.Concat(Inventory.NvramDirsFor(table, inst)));
         if (setup.UsesPlugin)

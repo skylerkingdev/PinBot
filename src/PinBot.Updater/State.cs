@@ -14,6 +14,11 @@ public sealed class UpdaterState
     public List<Refused> Refused { get; set; } = [];
     /// <summary>Failed attempts per release that were not the release's fault (Docker errors).</summary>
     public Dictionary<long, int> Failures { get; set; } = [];
+    /// <summary>
+    /// The updater removed the server's container to replace it and has not seen the new one created yet. If Docker
+    /// failed in between (or the updater was stopped), the server is created at the next check.
+    /// </summary>
+    public bool ServerRemoved { get; set; }
 
     string _path = "";
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -48,6 +53,7 @@ public sealed class UpdaterState
         Save();
     }
     public void SetUpdater(string image) { Updater = image; Save(); }
+    public void SetServerRemoved(bool removed) { if (ServerRemoved != removed) { ServerRemoved = removed; Save(); } }
 
     void Save()
     {

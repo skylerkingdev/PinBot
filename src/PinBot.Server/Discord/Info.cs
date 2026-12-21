@@ -148,10 +148,11 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
             {weeklyLine}
             • You are only pinged when someone passes your score, and when you finish on the podium.
 
-            **Connect your own VPin** (any Windows PC with Visual Pinball X)
+            **Connect your own VPin** (any Windows PC with Visual Pinball X 10.9 or newer)
             • `/pinbot pair` (only you see the reply): download **pinbot.exe**, double-click it, paste the line. It runs by itself from then on.
             • Your own high scores are backed up before a competition and put back after it.
             • PinBot and every connected VPin update themselves; this channel says when, and what changed.
+            • Not working? Open **PinBot** in the Start menu of your VPin to see what it is doing. **PinBot report** there makes a zip for a bug report.
             {(updatesChannel is null ? "" : $"""
 
             **Share your setup**

@@ -32,18 +32,82 @@ public sealed class LibraryStore
     public static string FilePath => Path.Combine(LocalState.Dir, "library.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
+    /// <summary>The folder the file named when this was read: a save tells from it whether the folder was chosen meanwhile.</summary>
+    string? _loadedFolder;
+
     public static LibraryStore Load()
     {
-        try { return File.Exists(FilePath) ? JsonSerializer.Deserialize<LibraryStore>(File.ReadAllText(FilePath), Json) ?? new() : new(); }
-        catch (JsonException) { return new(); }
+        var store = Read();
+        store._loadedFolder = store.Folder;
+        return store;
     }
 
-    public void Save()
+    static LibraryStore Read()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return new();
+            // another PinBot (pinbot scan --library) may replace the file this moment: reading never stands in its way
+            using var fs = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs);
+            return JsonSerializer.Deserialize<LibraryStore>(reader.ReadToEnd(), Json) ?? new();
+        }
+        catch (JsonException) { return new(); }
+        catch (FileNotFoundException) { return new(); }
+    }
+
+    /// <summary>
+    /// Saves what the running PinBot knows. A folder that was chosen on the VPin since this was read
+    /// (<see cref="Choose"/>, by <c>pinbot scan --library</c> in another process) is kept: the owner's choice is never
+    /// undone by a save that started before it.
+    /// </summary>
+    public void Save() => Locked(() =>
+    {
+        var onDisk = Read().Folder;
+        if (!string.Equals(onDisk, _loadedFolder, StringComparison.OrdinalIgnoreCase)) Folder = onDisk;
+        Write();
+    });
+
+    /// <summary>The owner's choice of the library folder: changes nothing else in the file, whatever the running PinBot saves meanwhile.</summary>
+    public static void Choose(string folder) => Locked(() =>
+    {
+        var store = Read();
+        store.Folder = folder;
+        store.Write();
+    });
+
+    void Write()
     {
         Directory.CreateDirectory(LocalState.Dir);
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
-        File.Move(tmp, FilePath, overwrite: true);
+        var tmp = $"{FilePath}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+            for (int tries = 0; ; tries++)
+            {
+                try { File.Move(tmp, FilePath, overwrite: true); break; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && tries < 20) { Thread.Sleep(25); } // read or replaced this moment
+            }
+            _loadedFolder = Folder;
+        }
+        finally { try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+    }
+
+    /// <summary>
+    /// One writer at a time, across processes (a lock file next to library.json). A lock that can't be had within two
+    /// seconds is not waited for: the library must never stop PinBot.
+    /// </summary>
+    static void Locked(Action write)
+    {
+        Directory.CreateDirectory(LocalState.Dir);
+        FileStream? held = null;
+        for (int tries = 0; tries < 40 && held is null; tries++)
+        {
+            try { held = new FileStream(FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(50); }
+        }
+        try { write(); }
+        finally { held?.Dispose(); }
     }
 
     /// <summary>The curator key of this VPin, made the first time it is needed. A key this Windows user can't read is replaced.</summary>
@@ -191,9 +255,34 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         return !_vpxStarted;
     }
 
+    /// <summary>
+    /// How often library.json is looked at while nothing is due: a folder chosen on this VPin by another PinBot
+    /// (<c>pinbot scan --library</c>) is acted on after at most this long.
+    /// </summary>
+    public TimeSpan StoreLook { get; init; } = TimeSpan.FromSeconds(30);
+    DateTime _storeSeen;
+    string? _folderSeen;
+
+    /// <summary>Whether library.json names another library folder than the last pass knew.</summary>
+    bool FolderChosenElsewhere()
+    {
+        try
+        {
+            var written = File.GetLastWriteTimeUtc(LibraryStore.FilePath);
+            if (written == _storeSeen) return false;
+            _storeSeen = written;
+            var folder = LibraryStore.Load().Folder;
+            if (string.Equals(folder, _folderSeen, StringComparison.OrdinalIgnoreCase)) return false;
+            _folderSeen = folder;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; } // being written: looked at again
+    }
+
     public async Task RunAsync(CancellationToken ct)
     {
         var notBefore = DateTime.MinValue;
+        var lookAgain = DateTime.MaxValue; // the curator's VPin: when its folder is next read by itself
         string? lastFailure = null;
         while (!ct.IsCancellationRequested)
         {
@@ -203,19 +292,32 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 var start = settle > notBefore ? settle : notBefore;
                 // nothing to do without a part in the library; otherwise a pass when due, idle and settled; the curator's
                 // VPin also looks at its folder every hour
+                // with nothing due, only library.json is looked at now and then (a folder chosen with pinbot scan); a
+                // follower otherwise works only when something changed
+                bool nothingDue = _role is not null && !_due;
                 var wait = _role is null ? Timeout.InfiniteTimeSpan
-                    : !_due ? (_role == LibraryVPin.Curator ? Again : Timeout.InfiniteTimeSpan) // a follower works only when something changed
+                    : nothingDue ? StoreLook
                     : !_idle || _vpxStarted ? TimeSpan.FromSeconds(30)
                     : start > DateTime.UtcNow ? start - DateTime.UtcNow : TimeSpan.Zero;
                 if (wait != TimeSpan.Zero)
                 {
                     var signalled = await _wake.WaitAsync(wait, ct);
-                    if (!signalled && wait == Again) _due = true;
+                    if (nothingDue && !signalled && _role is not null)
+                    {
+                        if (FolderChosenElsewhere())
+                        {
+                            Log.Info("[library] the library folder was chosen on this VPin: looking again");
+                            _due = true;
+                        }
+                        else if (_role == LibraryVPin.Curator && DateTime.UtcNow >= lookAgain) _due = true;
+                    }
                     _vpxStarted = false;
                     continue; // decide again with what is true now
                 }
                 if (_role is not { } role) continue;
                 _due = false;
+                lookAgain = DateTime.UtcNow + Again;
+                _folderSeen = LibraryStore.Load().Folder; // what this pass works with: only another choice is news
                 try
                 {
                     bool later = role == LibraryVPin.Curator ? await CuratorPassAsync(ct) : await FollowerPassAsync(ct);
@@ -263,6 +365,33 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     }
 
     /// <summary>
+    /// The library folder of this VPin (<see cref="LibraryFolder.Pick"/>). When PinBot can't tell which of several it
+    /// is, the VPin's owner is asked in Discord: their answer comes from the server, and counts only when it is one of
+    /// the folders this VPin itself named, so a server can never point the library at a folder of its choosing.
+    /// </summary>
+    async Task<FolderPick> PickAsync(LibraryStore store, CancellationToken ct)
+    {
+        _folderSeen = store.Folder;
+        var pick = LibraryFolder.Pick(inst.TableDirs, store.Folder, inst.Setups.SelectMany(s => s.TableDirs));
+        if (pick.Dir is not null || pick.Choices is not { Count: > 1 } choices) return pick;
+        using var r = await http.GetAsync("api/v1/agent/library/folder", ct);
+        if (!r.IsSuccessStatusCode) return pick; // off, no part in it, or a server from before this
+        var answer = (await r.Content.ReadFromJsonAsync<LibraryFolderAnswer>(cancellationToken: ct))?.Folder?.Trim().TrimEnd('\\');
+        return choices.FirstOrDefault(c => c.Equals(answer, StringComparison.OrdinalIgnoreCase)) is { } chosen
+            ? new(chosen, null, Why: "chosen by this VPin's owner in Discord")
+            : pick;
+    }
+
+    /// <summary>A folder found for the first time is kept, so the library's folder never changes by itself.</summary>
+    void Keep(LibraryStore store, FolderPick pick)
+    {
+        if (store.Folder is not null || pick.Dir is null) return;
+        store.Folder = _folderSeen = pick.Dir;
+        store.Save();
+        Log.Info($"[library] library folder: {pick.Dir}{(pick.Why is null ? "" : $" ({pick.Why})")}");
+    }
+
+    /// <summary>
     /// Lists the library folder, sends the server the files it lacks, and publishes the list when it changed. Nothing is
     /// published when the folder can't be reached or more than a fifth of the tables are gone (an unplugged drive must
     /// never empty the library): that is reported, and the curator is asked in Discord whether to publish anyway.
@@ -271,19 +400,14 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     internal async Task<bool> CuratorPassAsync(CancellationToken ct)
     {
         var store = LibraryStore.Load();
-        var (dir, problem) = LibraryFolder.Pick(inst.TableDirs, store.Folder);
-        if (dir is null) { await HoldAsync(problem!, null, ct); return false; }
+        var pick = await PickAsync(store, ct);
+        if (pick.Dir is not { } dir) { await HoldAsync(pick.Problem!, null, ct, pick.Choices); return false; }
         if (!Directory.Exists(dir))
         {
             await HoldAsync($"the library folder {dir} can't be reached: nothing was published", null, ct);
             return false;
         }
-        if (store.Folder is null)
-        {
-            store.Folder = dir;
-            store.Save();
-            Log.Info($"[library] library folder: {dir}");
-        }
+        Keep(store, pick);
         var pem = store.CuratorKeyPem();
 
         var cache = new HashCache(CachePath);
@@ -377,27 +501,41 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
     /// <summary>
     /// Why a new list must not be published by itself, or null: more than a fifth of the tables of the list before
-    /// are not in it.
+    /// are not at their place in it. The curator is asked either way; the words tell a move from a removal. A table
+    /// whose file name is in the new list at a place the list before did not have counts as moved: followers' VPins
+    /// move such a table too when the file is the same, and download nothing.
     /// </summary>
     internal static string? LostMuch(IReadOnlyCollection<string> published, IReadOnlyCollection<string> now)
     {
         if (published.Count == 0) return null;
-        var gone = published.Except(now, StringComparer.OrdinalIgnoreCase).Count();
-        return gone * 5 > published.Count
-            ? $"{gone} of {published.Count} tables would be removed from everyone: the list was not published"
-            : null;
+        static string Name(string place) => place[(place.LastIndexOfAny(['/', '\\']) + 1)..];
+        var gone = published.Except(now, StringComparer.OrdinalIgnoreCase).ToList();
+        if (gone.Count * 5 <= published.Count) return null;
+        // each new place stands for one moved table at most
+        var fresh = now.Except(published, StringComparer.OrdinalIgnoreCase).GroupBy(Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        int moved = 0;
+        foreach (var name in gone.Select(Name))
+            if (fresh.TryGetValue(name, out var left) && left > 0) { fresh[name] = left - 1; moved++; }
+        int removed = gone.Count - moved;
+        return removed == 0
+            ? $"{moved} of {published.Count} tables are in a new place in the library folder (moved, none taken out): the list was not published"
+            : moved == 0
+                ? $"{removed} of {published.Count} tables would be removed from everyone: the list was not published"
+                : $"{removed} of {published.Count} tables would be removed from everyone, and {moved} are in a new place: the list was not published";
     }
 
     /// <summary>
     /// Logs why a list is held back and tells the server (shown by /pinbot library); null takes it back. With
     /// <paramref name="confirm"/> (the held list's hash) the curator is asked in Discord whether to publish it anyway.
     /// </summary>
-    async Task HoldAsync(string? why, string? confirm, CancellationToken ct)
+    /// <param name="folders">the table folders the VPin's owner is asked to choose the library's from</param>
+    async Task HoldAsync(string? why, string? confirm, CancellationToken ct, IReadOnlyList<string>? folders = null)
     {
-        var key = why is null ? null : $"{why}|{confirm}";
+        var key = why is null ? null : $"{why}|{confirm}|{(folders is null ? "" : string.Join('|', folders))}";
         if (key == _held) return;
         if (why is not null) Log.Warn($"[library] {why}");
-        await ReportAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: why, Confirm: confirm), ct);
+        await ReportAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: why, Confirm: confirm, Folders: folders), ct);
         _held = key;
     }
 
@@ -418,19 +556,16 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     {
         if (Interlocked.Read(ref _number) == 0) return false; // the curator's VPin has not published a list yet
         var store = LibraryStore.Load();
-        var (dir, problem) = LibraryFolder.Pick(inst.TableDirs, store.Folder);
-        if (dir is not null && !Directory.Exists(dir)) (dir, problem) = (null, $"the library folder {dir} can't be reached");
-        if (dir is null)
+        var pick = await PickAsync(store, ct);
+        if (pick.Dir is { } found && !Directory.Exists(found)) pick = new(null, $"the library folder {found} can't be reached");
+        if (pick.Dir is not { } dir)
         {
-            await ReportOnceAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: problem), ct);
+            if (JsonSerializer.Serialize(new LibraryReport(Interlocked.Read(ref _number), Problem: pick.Problem, Folders: pick.Choices)) != _reported)
+                Log.Warn($"[library] {pick.Problem}");
+            await ReportOnceAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: pick.Problem, Folders: pick.Choices), ct);
             return false;
         }
-        if (store.Folder is null)
-        {
-            store.Folder = dir;
-            store.Save();
-            Log.Info($"[library] library folder: {dir}");
-        }
+        Keep(store, pick);
 
         using var resp = await http.GetAsync("api/v1/agent/library/list", ct);
         if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return false; // off, or no longer following

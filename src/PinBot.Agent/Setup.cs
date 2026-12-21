@@ -20,11 +20,25 @@ public static class Setup
     public static string InstalledExe => Path.Combine(LocalState.Dir, "pinbot.exe");
 
     /// <summary>What to do when something needs a person: the same words wherever PinBot says it.</summary>
-    public const string ReportHint = "Run 'pinbot report' and attach the zip from your desktop to a bug report: " +
+    public const string ReportHint = "Open 'PinBot report' from the Start menu (or run 'pinbot report') and attach the zip from your desktop to a bug report: " +
                                      "https://github.com/skylerkingdev/PinBot/issues/new/choose (or give it to your server's admin).";
+    /// <summary>What PinBot says when its server answers that it does not know this VPin.</summary>
+    public const string NotPairedAnyMore = "The server no longer knows this VPin (it was removed there, or the server was set up again), so scores are not sent. " +
+                                           "In Discord, run /pinbot pair, then open 'PinBot' from the Start menu and paste the line it gives you.";
+
+    /// <summary>The server's answer "I don't know this VPin" (401), as opposed to a server that can't be reached.</summary>
+    internal static bool NoLongerPaired(Exception ex) => ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized };
+
     public static string StartupShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "PinBot.lnk");
     /// <summary>Start menu entry: opens pinbot.exe without arguments, which shows the status.</summary>
     public static string MenuShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot.lnk");
+    /// <summary>Start menu entry: makes the report zip on the desktop and shows it, so nobody needs a terminal for it.</summary>
+    public static string ReportShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot report.lnk");
+    /// <summary>Start menu entry: asks once, then does what `pinbot uninstall` does, and leaves its window open.</summary>
+    public static string RemoveShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Remove PinBot.lnk");
+
+    /// <summary>Every shortcut PinBot makes; a finished uninstall removes them all.</summary>
+    internal static string[] Shortcuts => [StartupShortcut, MenuShortcut, ReportShortcut, RemoveShortcut];
 
     public static bool IsWatching()
     {
@@ -133,7 +147,11 @@ public static class Setup
             Log.Warn("plain http: the VPin credential will cross the network unencrypted. Use https outside a test LAN.");
         using var http = new HttpClient { BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(20) };
         HttpResponseMessage resp;
-        try { resp = await http.PostAsJsonAsync("api/v1/pair/redeem", new PairRedeemRequest(code, name)); }
+        // paired with this same server before: its credential says which VPin this is, so no second one appears there
+        string? held = null;
+        try { if (LocalState.Load().Server is { } before && before.Url == url.TrimEnd('/')) held = before.Credential(); }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or FormatException) { }
+        try { resp = await http.PostAsJsonAsync("api/v1/pair/redeem", new PairRedeemRequest(code, name, held)); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             Log.Error($"cannot reach {url}: {ex.Message}");
@@ -154,12 +172,35 @@ public static class Setup
         }
         var link = ServerLink.Create(url, paired.CabinetId, paired.Credential);
         LocalState? previous = null;
-        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.Competitions = []; });
+        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.ServerRefusedUtc = null; s.Competitions = []; });
         if (previous?.Server is { } old && (old.Url != link.Url || old.CabinetId != link.CabinetId)
             && new Outbox(OutboxDir).SetAside($"unsent-{old.CabinetId}") is { } aside)
             Log.Warn($"results queued for the previous server ({old.Url}) are not sent to this one; kept in {aside}");
         Log.Good($"paired with {link.Url} as '{name}' ({link.CabinetId})");
         return true;
+    }
+
+    /// <summary>
+    /// Tells the server this VPin is leaving (uninstall), so it is no longer listed there. Best effort: a server that
+    /// can't be reached, or one from before this, leaves the VPin out by itself after 30 days without contact.
+    /// </summary>
+    public static bool Unpair(Sync.ServerLink link)
+    {
+        try
+        {
+            using var http = link.CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(10);
+            // results of games that were not sent yet go first: after the goodbye the server takes nothing from this VPin
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                new Sync.AgentSync(http, new Sync.Outbox(OutboxDir)).FlushOutboxAsync(limit.Token).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or InvalidDataException or System.Text.Json.JsonException) { }
+            using var r = http.DeleteAsync("api/v1/agent/cabinet").GetAwaiter().GetResult();
+            return r.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Security.Cryptography.CryptographicException or FormatException) { return false; }
     }
 
     public static string OutboxDir => Path.Combine(LocalState.Dir, "outbox");
@@ -180,6 +221,8 @@ public static class Setup
         }
         CreateShortcut(StartupShortcut, InstalledExe, "watch --minimized", minimized: true);
         CreateShortcut(MenuShortcut, InstalledExe, "", minimized: false);
+        CreateShortcut(ReportShortcut, InstalledExe, "report", minimized: false);
+        CreateShortcut(RemoveShortcut, InstalledExe, "uninstall --ask", minimized: false);
     }
 
     /// <summary>Starts the installed watcher the same way Windows does at login (minimized).</summary>
@@ -187,7 +230,7 @@ public static class Setup
 
     public static void RemoveShortcuts()
     {
-        foreach (var s in new[] { StartupShortcut, MenuShortcut })
+        foreach (var s in Shortcuts)
             if (File.Exists(s)) File.Delete(s);
     }
 

@@ -103,8 +103,14 @@ public sealed record LibraryListResponse(string? PublicKey, SignedLibraryList? L
 /// <param name="Waiting">a follower in manual mode: tables that would be added, updated or removed once the member says so</param>
 /// <param name="RomMissing">tables whose ROM could not be placed, because it is not certain where this VPin's PinMAME keeps ROMs</param>
 /// <param name="RomKept">tables for which a ROM or colour file of the member's own, with other content, was left as it is</param>
+/// <param name="Folders">with a <paramref name="Problem"/>: the VPin has these table folders and can't tell which is the library's; its owner is asked to choose one</param>
 public sealed record LibraryReport(long Number, int ToGet = 0, int Differ = 0, int Same = 0, string? Problem = null, string? Confirm = null,
-    int Added = 0, int Updated = 0, int Removed = 0, IReadOnlyList<LibraryOwn>? Own = null, int Waiting = 0, int RomMissing = 0, int RomKept = 0);
+    int Added = 0, int Updated = 0, int Removed = 0, IReadOnlyList<LibraryOwn>? Own = null, int Waiting = 0, int RomMissing = 0, int RomKept = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<string>? Folders = null);
+
+/// <summary>The folder a VPin's owner chose in Discord for the library, from those the VPin named. Null: no answer yet.</summary>
+public sealed record LibraryFolderAnswer(string? Folder);
 
 /// <summary>A table the member changed. <paramref name="Sha256"/> is the library's .vpx, so an offer names one exact version.</summary>
 public sealed record LibraryOwn(string Place, string Name, string Sha256);

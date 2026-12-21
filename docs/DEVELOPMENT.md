@@ -36,6 +36,8 @@ accept.
 Push to `master`. A push that changes what ships (`src/`, `deploy/`, the maps, `publish.ps1`, the signing tool,
 `NOTICE.md` or the setup guides) becomes a signed release once the checks pass; servers install it and their VPins
 follow. Other pushes (docs, tests) make no release. To stop a bad release, delete it on GitHub within 48 hours.
+Each release also removes old releases from GitHub: the newest 10 and everything younger than 14 days stay
+(`.github/old-releases.jq`; their tags are kept).
 
 A line starting `Players:` in a commit message is posted in every server's info channel when that release arrives, e.g.
 `Players: /pinbot guest lets a friend's scores count for 24 hours.` Only the maintainer's and the maps workflow's

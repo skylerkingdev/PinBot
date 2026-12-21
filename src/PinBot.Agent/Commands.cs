@@ -22,10 +22,9 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // the folder a community's library uses (docs/LIBRARY.md): asked for only when this VPin has several table folders
         if (Opt("library") is { } libraryDir)
         {
-            var store = PinBot.Agent.Library.LibraryStore.Load();
-            store.Folder = Path.GetFullPath(libraryDir).TrimEnd('\\');
-            store.Save();
-            Log.Info($"library folder: {store.Folder}{(Directory.Exists(store.Folder) ? "" : " (does not exist)")}");
+            var chosen = Path.GetFullPath(libraryDir).TrimEnd('\\');
+            PinBot.Agent.Library.LibraryStore.Choose(chosen);
+            Log.Info($"library folder: {chosen}{(Directory.Exists(chosen) ? "" : " (does not exist)")}");
         }
 
         var inst = Installations.Discover(state.TableDirs, state.VpxDirs, state.VpxLaunches);
@@ -79,7 +78,10 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var others = g.Skip(1).Select(x => Path.GetFileName(x.Launch.Exe)).ToList();
             Log.Out($"  VPX {s.VersionText,-8} {s.Launch}{(others.Count > 0 ? $"  (also {string.Join(", ", others)})" : "")}");
             if (s.IniPath != null) Log.Out($"           settings {s.IniPath}{(File.Exists(s.IniPath) ? "" : " (not created yet: VPX defaults)")}");
-            if (s.Problem != null) Log.Warn($"           NVRAM    unknown: {s.Problem} (competitions refused for its tables)");
+            if (s.TooOld) Log.Warn($"           too old: {VpxSetups.NeedsNewerVpx}");
+            else if (s.Problem != null && s.UsesPlugin)
+                Log.Out($"           NVRAM    each table's own pinmame folder. For a table without one: unknown ({s.Problem}), so no competitions for that table");
+            else if (s.Problem != null) Log.Warn($"           NVRAM    unknown: {s.Problem} (competitions refused for its tables)");
             else Log.Out($"           NVRAM    {s.NvramDir}{(Directory.Exists(s.NvramDir) ? "" : " (missing)")}   [{s.NvramSource}]");
             if (s.TableDirs.Count > 0) Log.Out($"           tables   {string.Join("; ", s.TableDirs)}");
         }
@@ -132,7 +134,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         if (comps.Count == 0 && entries.Count == 0) Log.Out("no competitions");
         foreach (var c in comps.OrderBy(c => c.StartsUtc))
         {
-            // one competition is prepared in each NVRAM file a table of that ROM uses here (VPX 10.8 and 10.9 keep their own)
+            // one competition is prepared in each NVRAM file a table of that ROM uses here (each VPX install can keep its own)
             var e = entries.LastOrDefault(x => x.CompetitionId == c.Id && string.Equals(x.NvPath, c.NvPath, StringComparison.OrdinalIgnoreCase));
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
@@ -164,7 +166,12 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out("PinBot - automatic pinball competitions for your Discord server");
         Log.Out();
         var state = LocalState.Load();
-        if (state.Server is null)
+        if (state.Server is not null && state.ServerRefusedUtc is not null)
+        {
+            Log.Warn("The server no longer knows this VPin (it was removed there, or the server was set up again). Pair it again:");
+            Log.Out();
+        }
+        if (state.Server is null || state.ServerRefusedUtc is not null)
         {
             string? name = null;
             while (true)
@@ -193,10 +200,10 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var (inst, tables, _) = Discover();
         var eligible = tables.Count(t => t.Eligible);
         // VPX 10.9: PinBot's plugin tells it each game played from the VPX wheel; it is turned on in VPX's settings file
-        // when that entry is unset (a VPX open now: the watcher does it once closed). Nothing for VPX 10.8.
+        // when that entry is unset (a VPX open now: the watcher does it once closed).
         VpxPlugin.EnsureAll(inst.Setups);
         if (tables.Count == 0)
-            Log.Warn("No Visual Pinball tables were found. If VPX is installed somewhere unusual, run:  pinbot scan --vpx \"C:\\path\\to\\VisualPinball\"");
+            Log.Warn("No Visual Pinball tables were found yet. Start a table in VPX 10.9 once: PinBot then finds VPX and your tables by itself.");
         else Log.Good($"{tables.Count} tables found; {eligible} can be used in competitions.");
 
         if (!Setup.StopRunning(TimeSpan.FromSeconds(30)))
@@ -299,13 +306,18 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out(PinBot.Agent.Sync.AutoUpdate.Enabled
             ? $"version:    release {PinBot.Agent.Sync.AutoUpdate.Version} ({ReleaseDate(PinBot.Agent.Sync.AutoUpdate.Version)}; updates itself from the server)"
             : "version:    development build (does not update itself)");
-        Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (run pinbot and paste the line from /pinbot pair)");
+        if (state is { Server: { } gone, ServerRefusedUtc: not null }) Log.Warn($"server:     {gone.Url} - not paired any more. {Setup.NotPairedAnyMore}");
+        else Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (open 'PinBot' from the Start menu and paste the line from /pinbot pair)");
         Log.Out($"running:    {(Setup.IsWatching() ? "yes" : "no")}");
         Log.Out($"autostart:  {(File.Exists(Setup.StartupShortcut) ? "yes, minimized when you log in to Windows" : "no")}");
         var outbox = Setup.OutboxDir;
         var waiting = Directory.Exists(outbox) ? Directory.GetFiles(outbox, "*.json").Length : 0;
         Log.Out($"to upload:  {(waiting == 0 ? "nothing" : $"{waiting} result(s) waiting for the server")}");
         Log.Out($"files:      {LocalState.Dir}  (logs in {Log.LogDir})");
+        // from what PinBot remembers, nothing is searched or read here: every VPX it saw running is older than it needs
+        var seen = state.VpxLaunches.Select(l => VpxSetups.ExeVersion(l.Exe)).OfType<Version>().ToList();
+        if (seen.Count > 0 && seen.All(v => v < VpxSetups.Needed))
+            Log.Warn($"VPX:        only VPX {seen.Max()!.ToString(2)} was seen running, so no scores are read. {VpxSetups.NeedsNewerVpx}.");
         if (File.Exists(PinBot.Agent.Library.LibraryStore.FilePath) && PinBot.Agent.Library.LibraryStore.Load() is { Folder: { } libraryFolder } lib)
             Log.Out($"library:    {libraryFolder}" +
                     (lib.PublicKey is { } own ? $"  (curator key {PinBot.Contracts.UpdateSigning.ShortKey(own)}, list {lib.Number})" : "") +
@@ -315,6 +327,32 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out();
         return ListCompetitions();
     }
+
+    /// <summary>
+    /// "Remove PinBot" in the Start menu: one question, then <see cref="Uninstall"/> as it is, and the window stays
+    /// open so that what happened (or why nothing did) can be read.
+    /// </summary>
+    public int UninstallAsked(TextReader input, Func<int>? uninstall = null)
+    {
+        Log.Out("Remove PinBot from this PC?");
+        Log.Out("Your own high scores are put back, this VPin is unpaired, PinBot no longer starts with Windows,");
+        Log.Out("and its plugin is removed from VPX.");
+        Log.Out();
+        Console.Write("Type y and press Enter to remove it. Anything else leaves everything as it is: ");
+        int code = 0;
+        if (Confirmed(input.ReadLine()))
+        {
+            Log.Out();
+            code = (uninstall ?? Uninstall)();
+        }
+        else Log.Out("Nothing was changed.");
+        Log.Out();
+        Console.Write("Press Enter to close this window.");
+        input.ReadLine();
+        return code;
+    }
+
+    internal static bool Confirmed(string? answer) => answer?.Trim().ToLowerInvariant() is "y" or "yes";
 
     public int Uninstall()
     {
@@ -344,7 +382,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             Log.Error("Some original NVRAM could not be restored (above), so PinBot stays installed. Nothing was deleted.");
             return 1;
         }
-        LocalState.Update(s => { s.Server = null; s.Competitions = []; });
+        bool? told = LocalState.Load().Server is { } link ? Setup.Unpair(link) : null;
+        LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; });
         Setup.RemoveShortcuts();
         var (inst, _, _) = Discover();
         foreach (var folder in VpxPlugin.Targets(inst.Setups).Where(VpxPlugin.IsOurs))
@@ -356,41 +395,93 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             if (VpxPlugin.RemoveSetting(ini) is { } why)
                 Log.Warn($"[{VpxPlugin.Section}] could not be removed from {ini} ({why}): it is harmless without the plugin, or delete that section yourself with VPX closed");
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
+        if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");
+        else if (told == false) Log.Out("The server could not be told. It leaves this VPin out by itself after 30 days without contact.");
         Log.Out($"Its files (program, logs, NVRAM backups) are in {LocalState.Dir}; delete that folder to remove everything.");
         return 0;
     }
 
+    /// <summary>
+    /// Text as it goes into a report: this Windows user's folder reads %USERPROFILE% and the PC's name "(this PC)", in
+    /// plain text and inside JSON. Nobody needs either to understand a problem.
+    /// </summary>
+    internal static string WithoutPersonalDetails(string text, string? profile = null, string? pc = null)
+    {
+        profile ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        pc ??= Environment.MachineName;
+        if (profile.Length > 3)
+        {
+            // as JSON writes it (\\ for \, and \u00F6 or \u0027 for letters and signs outside plain ASCII), with only
+            // the backslashes doubled, and as it is
+            var forms = new[] { System.Text.Json.JsonSerializer.Serialize(profile)[1..^1], profile.Replace(@"\", @"\\"), profile };
+            foreach (var form in forms.Distinct().OrderByDescending(f => f.Length))
+                text = text.Replace(form, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+        }
+        if (pc.Length == 0) return text;
+        // the PC's name only where it stands alone: a PC called VPX must not turn "AFM.vpx" or a folder into "(this PC)"
+        var name = System.Text.RegularExpressions.Regex.Escape(pc);
+        foreach (var form in new[] { System.Text.RegularExpressions.Regex.Escape(System.Text.Json.JsonSerializer.Serialize(pc)[1..^1]), name }.Distinct())
+            // alone, as \\PC\share (also as JSON writes it) and as PC\user; never a folder of that name inside a path
+            text = System.Text.RegularExpressions.Regex.Replace(text, $@"(?:(?<![\w.\\/-])|(?<=(?<![\w.:\\/-])(?:\\{{2}}|\\{{4}}))){form}(?![\w/-]|\.\w)", "(this PC)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return text;
+    }
+
     // Everything needed to understand a problem on this PC, in one file on the desktop: recent logs, sessions, journal
-    // entries, diagnostics and the state file without the server credential. High scores are the only game data in it.
+    // entries, diagnostics, the library's notes and the state file, without the server credential, the curator key,
+    // this Windows user's folder name or the PC's name. High scores are the only game data in it.
     public int Report()
     {
         var zipPath = Path.Combine(Opt("out") ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"PinBot-report-{DateTime.Now:yyyyMMdd-HHmm}.zip");
         using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
         {
+            void AddText(string name, string text)
+            {
+                using var w = new StreamWriter(zip.CreateEntry(name.Replace(Path.DirectorySeparatorChar, '/')).Open());
+                w.Write(WithoutPersonalDetails(text));
+            }
             void Add(string path, string name)
             {
-                try { System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, path, name.Replace(Path.DirectorySeparatorChar, '/')); }
-                catch (IOException) { } // in use or gone: the rest still helps
+                try
+                {
+                    if (Path.GetExtension(path).ToLowerInvariant() is ".log" or ".json" or ".jsonl" or ".txt")
+                    {
+                        // the running PinBot may be writing it: read what is there
+                        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var reader = new StreamReader(fs);
+                        AddText(name, reader.ReadToEnd());
+                    }
+                    else System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, path, name.Replace(Path.DirectorySeparatorChar, '/'));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // in use or gone: the rest still helps
             }
             string Rel(string path) => Path.GetRelativePath(LocalState.Dir, path);
             if (Directory.Exists(Log.LogDir))
                 foreach (var log in Directory.GetFiles(Log.LogDir, "pinbot-*.log").OrderDescending().Take(3)) Add(log, Rel(log));
-            foreach (var name in new[] { "sessions.jsonl", "crashes.txt", "tables-cache.json" })
+            foreach (var name in new[] { "sessions.jsonl", "crashes.txt", "tables-cache.json", "library-cache.json" })
                 if (File.Exists(Path.Combine(LocalState.Dir, name))) Add(Path.Combine(LocalState.Dir, name), name);
             foreach (var dir in new[] { "nvram", "diagnostics", "outbox" }.Select(d => Path.Combine(LocalState.Dir, d)).Where(Directory.Exists))
                 foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) Add(file, Rel(file));
             var state = LocalState.Load();
             state.Server = state.Server is { } s ? s with { ProtectedCredential = "(removed)" } : null; // never leaves this PC
-            var entry = zip.CreateEntry("state.json");
-            using (var w = new StreamWriter(entry.Open()))
-                w.Write(System.Text.Json.JsonSerializer.Serialize(state, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-            var info = zip.CreateEntry("about.txt");
-            using (var w = new StreamWriter(info.Open()))
-                w.Write($"{(PinBot.Agent.Sync.AutoUpdate.Enabled ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}" : "development build")}\n" +
-                        $"Windows {Environment.OSVersion.Version}, {Environment.ProcessorCount} CPUs\nwatching: {Setup.IsWatching()}\n");
+            var indented = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+            AddText("state.json", System.Text.Json.JsonSerializer.Serialize(state, indented));
+            if (File.Exists(PinBot.Agent.Library.LibraryStore.FilePath))
+            {
+                var library = PinBot.Agent.Library.LibraryStore.Load();
+                if (library.ProtectedKey is not null) library.ProtectedKey = "(removed)"; // the curator key never leaves this PC
+                AddText("library.json", System.Text.Json.JsonSerializer.Serialize(library, indented));
+            }
+            AddText("about.txt", $"{(PinBot.Agent.Sync.AutoUpdate.Enabled ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}" : "development build")}\n" +
+                                 $"Windows {Environment.OSVersion.Version}, {Environment.ProcessorCount} CPUs\nwatching: {Setup.IsWatching()}\n");
         }
         Log.Good($"Report saved: {zipPath}");
-        Log.Out("Attach it to a bug report (https://github.com/skylerkingdev/PinBot/issues/new/choose) or give it to your server's admin. It holds logs and high scores, never your server credential.");
+        Log.Out("Attach it to a bug report (https://github.com/skylerkingdev/PinBot/issues/new/choose) or give it to your server's admin. " +
+                "It holds logs and high scores, never your server credential, the name of your Windows user folder or your PC's name.");
+        // started from the Start menu ("PinBot report"): show the file, since this window closes
+        if (Opt("out") is null && Environment.UserInteractive)
+            try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{zipPath}\"")?.Dispose(); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
         return 0;
     }
 }

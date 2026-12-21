@@ -53,6 +53,8 @@ public static class LibraryCommands
     {
         if (id == LibraryService.KeepButton) return "The library stays as it is. Put the tables back and the curator's VPin carries on by itself.";
         if (id.Split(':') is ["lib", "publish", var sha]) return await library.ConfirmAsync(conn, sha, userId);
+        if (id.Split(':') is ["lib", "folder", var q, var i] && long.TryParse(q, out var question) && int.TryParse(i, out var index))
+            return await library.FolderAnswerAsync(conn, question, index, userId);
         if (id.Split(':') is ["lib", "go" or "no" or "undo", var n] parts && long.TryParse(n, out var install))
             return await library.AnswerAsync(conn, parts[1], install, userId, now);
         return "This can't be answered any more.";

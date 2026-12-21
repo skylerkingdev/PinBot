@@ -355,6 +355,264 @@ public class CoordinatorTests
         Assert.Equal(r.Original, r.Live);
     }
 
+    /// <summary>
+    /// A competition file is in place, and then PinBot stops supporting what the PC has (only a VPX older than it needs):
+    /// the player's own file goes back once when the competition ends, and nothing is prepared after that.
+    /// </summary>
+    [Fact]
+    public void A_file_prepared_before_the_setup_stopped_being_supported_is_restored_once_and_nothing_new_is_prepared()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        r.Tick();
+        Assert.Equal(CompState.Ready, r.Entry().State);
+
+        var replaced = new List<string>();
+        var refusing = new NvramCoordinator(r.Root, TestData.Maps, _ => true, () => r.Now)
+            { Replaced = replaced.Add, TargetCheck = _ => "PinBot needs VPX 10.9 or newer" };
+        refusing.Recover();
+        refusing.Tick(r.Comps);
+        Assert.Equal(CompState.Ready, r.Entry().State); // still running: left in place, as the journal says
+        Assert.Empty(replaced);
+
+        r.Now = r.Now.AddHours(25);
+        for (int i = 0; i < 4; i++) refusing.Tick(r.Comps);
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal([r.NvPath], replaced); // put back once, not again and again
+
+        // a new competition on that file is not prepared, and the file stays the player's own
+        r.Start("c2", hours: 24);
+        for (int i = 0; i < 3; i++) refusing.Tick(r.Comps);
+        Assert.DoesNotContain(refusing.LoadEntries(), e => e.CompetitionId == "c2");
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal([r.NvPath], replaced);
+
+        // ended early by uninstall while a file is in place: the same restore, whatever VPX is there
+        var u = new Rig();
+        u.Start(hours: 24);
+        u.Tick();
+        var ended = u.Comps.Select(c => c with { EndedEarlyUtc = u.Now }).ToList();
+        new NvramCoordinator(u.Root, TestData.Maps, _ => true, () => u.Now) { TargetCheck = _ => "PinBot needs VPX 10.9 or newer" }.Tick(ended);
+        Assert.Equal(u.Original, u.Live);
+    }
+
+    // ---------------- a table that moves while its competition file is in place ----------------
+
+    /// <summary>The table's folder (with its own pinmame folder) is moved or renamed; PinBot then maps the competition to the new place.</summary>
+    static void Move(Rig r, string? to = null, bool remap = true)
+    {
+        to ??= Path.Combine(TestData.TempDir(), "moved");
+        Directory.Move(r.NvDir, to);
+        r.NvDir = to;
+        r.NvPath = Path.Combine(to, Path.GetFileName(r.NvPath));
+        if (remap) r.Comps = r.Comps.Select(c => c with { NvPath = r.NvPath }).ToList();
+    }
+
+    [Fact]
+    public void A_table_moved_during_its_competition_gets_the_players_own_scores_back_where_it_now_is()
+    {
+        var r = new Rig();
+        string first = r.NvDir;
+        r.Start(hours: 24);
+        r.Tick();
+        r.PlayGame("SKY", 900_000_000);
+        var played = r.Live;
+
+        Move(r);
+        for (int i = 0; i < 3; i++) r.Tick();
+        var e = Assert.Single(r.Coordinator().LoadEntries()); // no second entry, no second "original"
+        Assert.Equal((CompState.Ready, r.NvPath), (e.State, e.NvPath));
+        Assert.Equal(played, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(e.BackupPath));
+
+        // moved back, and away again to a folder with another name: followed each time
+        Move(r, first);
+        r.Tick();
+        Assert.Equal(r.NvPath, Assert.Single(r.Coordinator().LoadEntries()).NvPath);
+        Move(r);
+        r.Tick();
+
+        r.Now = r.Now.AddHours(25);
+        r.Tick();
+        e = Assert.Single(r.Coordinator().LoadEntries());
+        Assert.Equal((CompState.Restored, r.NvPath), (e.State, e.NvPath));
+        Assert.Equal(r.Original, r.Live);
+        Assert.False(Directory.Exists(first));
+    }
+
+    [Theory]
+    [InlineData("swap.moved")]        // died right after the competition file went in
+    [InlineData("restore.journaled")] // died as the restore began
+    [InlineData("restore.moved")]     // died right after the original went back
+    public void A_table_moved_after_a_crash_is_still_restored_to_the_players_own_scores(string point)
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        bool restoring = point.StartsWith("restore");
+        if (restoring) { r.Tick(); r.Now = r.Now.AddHours(25); }
+        Assert.Throws<SimulatedCrash>(() => r.Tick(r.Coordinator(p => { if (p == point) throw new SimulatedCrash(p); })));
+
+        Move(r);
+        var fresh = r.Coordinator(); // PinBot starts again
+        fresh.Recover();
+        fresh.Tick(r.Comps);
+        if (!restoring)
+        {
+            Assert.Equal((CompState.Ready, r.NvPath), (r.Entry().State, r.Entry().NvPath));
+            r.Now = r.Now.AddHours(25);
+            fresh.Tick(r.Comps);
+        }
+        var e = Assert.Single(r.Coordinator().LoadEntries(), x => x.State != CompState.Abandoned);
+        Assert.Equal((CompState.Restored, r.NvPath), (e.State, e.NvPath));
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    [Fact]
+    public void A_moved_file_PinBot_has_not_been_told_about_waits_and_is_never_overwritten_or_backed_up_again()
+    {
+        // the competition ends (or PinBot is being removed) while its file is gone and nothing says where it went
+        var r = new Rig();
+        string first = r.NvDir;
+        r.Start(hours: 24);
+        r.Tick();
+        var competitionFile = r.Live;
+        Move(r, remap: false);
+        r.Now = r.Now.AddHours(25);
+        for (int i = 0; i < 3; i++) r.Tick();
+        Assert.Equal(CompState.PendingRestore, r.Entry().State); // waits; nothing was written anywhere
+        Assert.False(Directory.Exists(first));
+        Assert.Equal(competitionFile, r.Live);
+
+        // moved back: restored as if nothing had happened
+        Move(r, first, remap: false);
+        r.Tick();
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    [Fact]
+    public void A_file_at_the_new_place_that_is_not_the_competition_file_is_left_alone_and_said_plainly()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        r.Tick();
+        // the table's folder is gone, and a file of the same ROM with someone's own scores is where the table now is
+        Directory.Delete(r.NvDir, recursive: true);
+        r.NvDir = TestData.TempDir();
+        r.NvPath = Path.Combine(r.NvDir, "afm_113b.nv");
+        var other = (byte[])r.Original.Clone();
+        TestData.SetEntry(other, TestData.Map("afm_113b"), 0, "ZZZ", 123_456_789);
+        File.WriteAllBytes(r.NvPath, other);
+        r.Comps = r.Comps.Select(c => c with { NvPath = r.NvPath }).ToList();
+
+        for (int i = 0; i < 3; i++) r.Tick();
+        var e = Assert.Single(r.Coordinator().LoadEntries()); // never a second "original"
+        Assert.Equal(CompState.NeedsRecovery, e.State);
+        Assert.Contains("not certainly", e.Problem);
+        Assert.Contains(e.BackupPath, e.Problem);
+        Assert.Equal(other, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(e.BackupPath));
+        r.Now = r.Now.AddHours(25);
+        r.Tick();
+        Assert.Equal(other, r.Live);
+    }
+
+    /// <summary>
+    /// The table's folder is renamed on the competition's last day and the table is not played again: the competition
+    /// ends and is no longer listed before PinBot hears where the file went, and the next competition on that ROM is
+    /// mapped to the new place, where the old competition's file lies.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_table_moved_on_the_last_day_never_gives_the_next_competition_the_old_competition_file_as_the_original(bool found)
+    {
+        var r = new Rig();
+        r.Start("c1", hours: 24);
+        r.Tick();
+        r.PlayGame("SKY", 900_000_000);
+        var competitionFile = r.Live;
+        Move(r, remap: false);
+        r.Now = r.Now.AddHours(25);
+        r.Comps.Clear();          // c1 is over and no longer listed
+        r.Start("c2", hours: 24); // the next one, at the table's new place
+
+        // PinBot is still reading its tables again: nothing is decided, and c2 does not take the file
+        var c = r.Coordinator();
+        c.WhereNow = _ => null;
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        var e = Assert.Single(c.LoadEntries());
+        Assert.Equal(("c1", CompState.PendingRestore), (e.CompetitionId, e.State));
+        Assert.Equal(competitionFile, r.Live);
+
+        if (found)
+        {
+            // the tables are read: the file is recognised where its table now is, the player's own scores go back
+            // there, and only then is the next competition prepared, from those
+            c.WhereNow = _ => [r.NvPath];
+            c.Tick(r.Comps);
+            var entries = c.LoadEntries();
+            Assert.Equal([("c1", CompState.Restored), ("c2", CompState.Ready)], entries.Select(x => (x.CompetitionId, x.State)));
+            Assert.All(entries, x => Assert.Equal(r.NvPath, x.NvPath));
+            Assert.All(entries, x => Assert.Equal(r.Original, File.ReadAllBytes(x.BackupPath)));
+            r.Now = r.Now.AddHours(25);
+            c.Tick(r.Comps);
+            Assert.Equal(r.Original, r.Live);
+        }
+        else
+        {
+            // the tables are read and the table is not among them: said plainly, never waited on for good
+            c.WhereNow = _ => [];
+            for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+            e = Assert.Single(c.LoadEntries()); // c2 is not prepared on a ROM whose file is unaccounted for
+            Assert.Equal(CompState.NeedsRecovery, e.State);
+            Assert.Contains("can't find where its table went", e.Problem);
+            Assert.Contains(e.BackupPath, e.Problem);
+            Assert.Equal(competitionFile, r.Live);
+            Assert.Equal(r.Original, File.ReadAllBytes(e.BackupPath));
+        }
+    }
+
+    [Fact]
+    public void A_score_file_the_player_deleted_is_put_back_at_the_end_even_when_the_ROM_has_a_second_file()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        r.Tick();
+        File.Delete(r.NvPath); // the player resets the scores; the folder stays
+        var second = Path.Combine(TestData.TempDir(), "afm_113b.nv");
+        File.WriteAllBytes(second, r.Original);
+        r.Start(hours: 24, nvPath: second); // the same competition, on a copy of the table in another install
+        var c = r.Coordinator();
+        c.WhereNow = _ => [r.NvPath, second];
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        Assert.Equal([CompState.Ready, CompState.Ready], c.LoadEntries().Select(e => e.State)); // nothing "moved"; both take part
+
+        r.Now = r.Now.AddHours(25);
+        c.Tick(r.Comps);
+        Assert.All(c.LoadEntries(), e => Assert.Equal(CompState.Restored, e.State));
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(second));
+    }
+
+    [Fact]
+    public void One_competition_on_two_files_of_the_same_ROM_still_prepares_both()
+    {
+        // copies of a table in two VPX installs: neither is the other one "moved"
+        var r = new Rig();
+        var second = Path.Combine(TestData.TempDir(), "afm_113b.nv");
+        File.WriteAllBytes(second, r.Original);
+        r.Start(hours: 24);
+        r.Start(hours: 24, nvPath: second);
+        r.Tick();
+        Assert.Equal([CompState.Ready, CompState.Ready], r.Coordinator().LoadEntries().Select(e => e.State));
+        r.Now = r.Now.AddHours(25);
+        r.Tick();
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(second));
+    }
+
     [Fact]
     public void Deleted_competition_is_treated_as_cancelled_and_restored()
     {

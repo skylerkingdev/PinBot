@@ -6,7 +6,8 @@ public static class ApiV1
     public const string Prefix = "/api/v1";
 }
 
-public sealed record PairRedeemRequest(string Code, string CabinetName);
+/// <param name="Replaces">the credential this PinBot holds from an earlier pairing with this server, if any: the VPin then stays the one it was</param>
+public sealed record PairRedeemRequest(string Code, string CabinetName, string? Replaces = null);
 
 /// <summary>The credential is shown once; the server keeps only its hash.</summary>
 public sealed record PairRedeemResponse(string CabinetId, string Credential);

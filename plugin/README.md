@@ -8,7 +8,7 @@ VPX 10.9's frontend (the wheel) plays many tables in one VPX process. From outsi
 - `wheel`: the wheel is back, so the previous game has closed and PinMAME has saved its NVRAM
 - `ending`: the game is shutting down
 
-The plugin reads and writes nothing else. It writes nothing if PinBot isn't installed. Without the plugin (VPX 10.8, or VPX launched per table by Popper and other frontends), PinBot watches each VPX process as one game, as before.
+The plugin reads and writes nothing else. It writes nothing if PinBot isn't installed. Without the plugin, PinBot watches each VPX process as one game.
 
 ## Licence
 

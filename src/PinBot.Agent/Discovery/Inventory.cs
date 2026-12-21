@@ -22,7 +22,8 @@ public sealed record TableInfo(
     bool AltSound = false,
     PovInfo? Pov = null,
     ScriptChange? Change = null,
-    bool InVpxSetupFolder = false)
+    bool InVpxSetupFolder = false,
+    string? NeedsVpx = null)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
@@ -32,9 +33,10 @@ public sealed record TableInfo(
     /// observed in a session, or a single script ROM corroborated by exactly one existing .nv file.
     /// </summary>
     public bool Eligible => Rom != null && RomSource is RomSource.Observed or RomSource.Script
-                            && NvState == NvState.Resolved && Supported;
+                            && NvState == NvState.Resolved && Supported && NeedsVpx is null;
 
     public string Problem =>
+        NeedsVpx is not null ? NeedsVpx :
         Rom == null ? (RomSource == RomSource.Ambiguous ? $"ambiguous ROM ({string.Join(", ", ScriptRoms)})" : $"no ROM found ({ScriptNote})")
         : !Supported ? $"unsupported ROM: {SupportNote}"
         : NvState == NvState.Ambiguous ? $"ambiguous NVRAM: {string.Join(" | ", NvCandidates)}"
@@ -50,8 +52,10 @@ public static class Inventory
 {
     public static List<TableInfo> Build(Installations inst, MemoryMaps maps, LocalState state, TableScriptCache? cache = null)
     {
+        // and every table a game was watched on, wherever it is: a folder nothing names, or deeper than the search goes
         var vpxFiles = inst.TableDirs
             .SelectMany(d => SafeEnumerate(d))
+            .Concat(state.Observed.Keys.Where(k => Path.IsPathRooted(k) && File.Exists(k)))
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
@@ -88,10 +92,13 @@ public static class Inventory
         NvState nvState;
         IReadOnlyList<string> candidates;
 
+        Follow(vpxPath, scriptRoms, state);
         if (state.Observed.TryGetValue(vpxPath, out var seen))
         {
             rom = seen.Rom;
             romSource = RomSource.Observed;
+            // the folder that game wrote to is gone (moved or renamed): the ROM is still true, the place is found again
+            if (Path.GetDirectoryName(seen.NvPath) is not { } seenDir || !Directory.Exists(seenDir)) seen = null;
         }
         else if (scriptRoms.Count == 1) { rom = scriptRoms[0]; romSource = RomSource.Script; }
         else if (scriptRoms.Count > 1) romSource = RomSource.Ambiguous;
@@ -119,13 +126,50 @@ public static class Inventory
         bool supported = map is { HasInitials: true, CompetitionBlocker: null };
         var (altColor, altSound) = Extras(rom, vpxPath, inst);
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
-            InVpxSetupFolder: inSetup);
+            InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null);
     }
 
     /// <summary>
-    /// The tables as the server knows them: one per name. Copies of a table in several VPX installs (10.8's folder and
+    /// A table file PinBot knows nothing about yet, while what it learned about a file of the same name is left
+    /// without its file: the table moved (its folder was renamed, or it got a folder of its own), so what a game showed
+    /// goes with it. Only when exactly one such file is missing, its drive is there, and this file's script names that
+    /// ROM. An NVRAM file that was inside the table's old folder is taken to be inside the new one.
+    /// </summary>
+    internal static void Follow(string vpxPath, IReadOnlyList<string> scriptRoms, LocalState state)
+    {
+        if (state.Observed.Count == 0 || state.Observed.ContainsKey(vpxPath)) return;
+        var name = Path.GetFileName(vpxPath);
+        var left = state.Observed.Keys.Where(k => Path.GetFileName(k).Equals(name, StringComparison.OrdinalIgnoreCase) && !File.Exists(k)).Take(2).ToList();
+        if (left.Count != 1) return;
+        string from = left[0];
+        var seen = state.Observed[from];
+        // the name alone is not enough: this file's own script must name the ROM that was seen
+        if (!scriptRoms.Contains(seen.Rom, StringComparer.OrdinalIgnoreCase)) return;
+        // a drive that is unplugged or a share that is offline has not moved anything: its table is still there
+        if (Path.GetPathRoot(from) is not { Length: > 0 } root || !Directory.Exists(root)) return;
+        string? oldDir = Path.GetDirectoryName(from), newDir = Path.GetDirectoryName(vpxPath);
+        var moved = oldDir is not null && newDir is not null && VpxSetups.IsUnder(seen.NvPath, oldDir)
+            ? seen with { NvPath = Path.Combine(newDir, Path.GetRelativePath(oldDir, seen.NvPath)) }
+            : seen;
+        state.Observed.Remove(from);
+        state.Observed[vpxPath] = moved;
+        try
+        {
+            LocalState.Update(st =>
+            {
+                if (st.Observed.ContainsKey(vpxPath) || !st.Observed.Remove(from)) return false;
+                st.Observed[vpxPath] = moved;
+                return true;
+            });
+            Log.Info($"[tables] {name} moved from {oldDir} to {newDir}: what PinBot learned about it ({seen.Rom}) goes with it");
+        }
+        catch (IOException ex) { Log.Warn($"[tables] {name} moved, and that could not be saved ({ex.Message}); it is found again at the next start"); }
+    }
+
+    /// <summary>
+    /// The tables as the server knows them: one per name. Copies of a table in several VPX installs (one folder and
     /// 10.9's own) are one table there, so its competition covers every copy's NVRAM file (one local competition per file).
-    /// The preferred copy comes first: the one outside a VPX setup's own folders (what the server knew before 10.9). A
+    /// The preferred copy comes first: the one outside a VPX setup's own folders (what the server knew first). A
     /// table without a ROM in a VPX setup's own folders (e.g. a frontend placeholder for another game) is not PinBot's.
     /// </summary>
     public static List<List<TableInfo>> SharedByName(IEnumerable<TableInfo> tables) =>
@@ -154,7 +198,11 @@ public static class Inventory
     /// <summary>
     /// Folders PinMAME may write &lt;rom&gt;.nv to for this table. A table in a VPX setup's own table folders (VPX 10.9's
     /// [Frontend] TableFolders) uses exactly that setup's folder, and none at all while any setup listing it can't tell
-    /// its folder for certain. Any other table: a per-table pinmame\nvram folder, then the global ones.
+    /// its folder for certain. With the PinMAME plugin a table's own pinmame folder is always certain
+    /// (<see cref="VpxSetup.NvramFor"/>): no shared PinMAME folder and no registered VPinMAME is needed for it. Any
+    /// other table: a per-table pinmame\nvram folder, then the global ones, and only when there is none of those, the
+    /// folder any VPX found here would use for it. Which of several candidates it is, a watched game decides
+    /// (<see cref="LocalState.Observed"/>); competitions only use a file in a folder listed here.
     /// </summary>
     public static IReadOnlyList<string> NvramDirsFor(string vpxPath, Installations inst)
     {
@@ -172,6 +220,10 @@ public static class Inventory
             if (Directory.Exists(local)) dirs.Add(local);
         }
         dirs.AddRange(inst.GlobalNvramDirs);
+        // nothing nearer: wherever a VPX found on this PC would keep this table's NVRAM (the table's own pinmame folder
+        // before it was ever played, or a PinMAMEPath folder). A source that is not there adds nothing; this only ever
+        // adds folders where there were none.
+        if (dirs.Count == 0) dirs.AddRange(inst.Setups.Select(s => s.NvramFor(vpxPath)).OfType<string>());
         return dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 

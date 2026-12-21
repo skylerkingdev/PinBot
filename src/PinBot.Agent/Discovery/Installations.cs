@@ -19,6 +19,9 @@ public sealed record Installations(
     /// </summary>
     public IReadOnlyList<VpxSetup> Setups => SetupList ?? [];
 
+    /// <summary>Every VPX found here is older than PinBot works with: no table can take part until a newer one is found.</summary>
+    public bool OnlyOldVpx => Setups.Count > 0 && Setups.All(s => s.TooOld);
+
     /// <summary>Every NVRAM folder any table here may use: what a session falls back to watching when its own is unknown.</summary>
     public IReadOnlyList<string> AllNvramDirs =>
         GlobalNvramDirs.Concat(Setups.Select(s => s.NvramDir).OfType<string>().Where(Directory.Exists))
@@ -82,18 +85,21 @@ public sealed record Installations(
             notes.Add($"VPinMAME nvram_directory setting: {regNv}{(Directory.Exists(full) ? "" : " (missing)")}");
         }
         if (vpm != null) AddDir(Path.Combine(vpm, "nvram"), nvram);
-        foreach (var v in vpx)
-        {
-            AddDir(Path.Combine(v, "VPinMAME", "nvram"), nvram);
-            AddDir(Path.Combine(v, "PinMAME", "nvram"), nvram);
-            AddDir(Path.Combine(v, "Tables"), tables);
-        }
 
         // each VPX setup's NVRAM folder (VPX 10.9 may use its own PinMAME), and its own table folders
         var registration = new PinMameRegistration(vpm, regNv,
             (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Freeware\Visual PinMame\globals", "rompath", null) as string)?.Split(';')[0].Trim());
         var setups = Discovery.VpxSetups.Discover(Dedupe(vpx), launches ?? [], registration,
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        // a VPX seen running or in a shortcut is a VPX folder like any other, wherever it is (a portable one on any drive)
+        foreach (var s in setups.Where(s => s.Version is not null && !s.TooOld))
+            if (Path.GetDirectoryName(s.Launch.Exe) is { } dir) AddIfVpx(dir, vpx, notes, explicitly: false);
+        foreach (var v in Dedupe(vpx))
+        {
+            AddDir(Path.Combine(v, "VPinMAME", "nvram"), nvram);
+            AddDir(Path.Combine(v, "PinMAME", "nvram"), nvram);
+            AddDir(Path.Combine(v, "Tables"), tables);
+        }
         foreach (var s in setups)
             foreach (var t in s.TableDirs)
             {

@@ -5,6 +5,8 @@ Discord: [PLAYING.md](PLAYING.md). Sharing tables, views and fixes: [SHARING.md]
 
 ## Install
 
+PinBot needs Visual Pinball X 10.9 or newer. With an older VPX it reads no scores, and it tells you so.
+
 In your Discord server, run `/pinbot pair`. Only you see the reply: a download link for `pinbot.exe` and a one-time
 line like `https://pinbot.example.ts.net/pair/ABCDE-FGHJK` (it expires after 15 minutes). Run `pinbot.exe` on the VPin.
 If Windows warns about it (*unknown publisher* or *Windows protected your PC*), choose **More info → Run anyway**. Then
@@ -28,11 +30,15 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
 - It updates itself from the PinBot server: signed releases only, and only when no table is running (with VPX 10.9,
   also while VPX sits on its wheel; see [VPX 10.9](#vpx-109)).
 - If it crashes it restarts itself. After 3 crashes within 10 minutes it stops trying until you next log in to Windows,
-  and `pinbot report` collects what happened.
+  and **PinBot report** in the Start menu collects what happened.
 
 ### VPX 10.9
 
-PinBot works with VPX 10.8 and VPX 10.9 side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM.
+PinBot works with several VPX installs side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM. A table in a folder of its own with its own `pinmame` folder (the layout VPX 10.9 recommends) needs nothing else: no shared PinMAME folder, no setting, and no installed VPinMAME.
+
+PinBot does not depend on one layout. For each table it lists every folder its high scores could be in: the table's own `pinmame` folder, the folder in VPX's settings, and the folder of an installed VPinMAME. Whatever is not there is simply left out. When several are left, the first game you play shows which one it is, and PinBot remembers that. A competition only ever touches a file PinBot is sure about. If it is not sure about one table, only that table waits ("play once"), never the others.
+
+When you move or rename your table folder, or give each table a folder of its own, PinBot keeps what it learned. It finds each table again by its file name and its ROM. A table on a drive that is unplugged is left alone. PinBot looks in the table folders VPX names and in a `Tables` folder next to VPX, up to three folders deep. A table anywhere else is known after its first game.
 
 For VPX 10.9, PinBot adds a small plugin of its own to `<VPX 10.9 folder>\plugins\pinbot`. It does this when it is set up and again after each update. VPX runs only the plugins turned on in its settings file, so PinBot also adds `[Plugin.PinBot] Enable = 1` to the settings file of each VPX 10.9. It does that only when the entry is missing or blank, and only while VPX is closed. If you set it yourself, for example to `0` to turn the plugin off, PinBot leaves it as you set it. The plugin tells PinBot which table is played from VPX's built-in wheel and when each game ends. That lets PinBot do three things while the wheel stays open:
 
@@ -40,7 +46,7 @@ For VPX 10.9, PinBot adds a small plugin of its own to `<VPX 10.9 folder>\plugin
 - prepare competition tables
 - update itself
 
-Without the plugin (VPX 10.8, or VPX launched per table by PinUP Popper or another frontend), PinBot works as before: each VPX run is one game, and updates wait until VPX is closed. `pinbot uninstall` removes the plugin and its `[Plugin.PinBot]` section. Its source is in [plugin/](../plugin/) (GPLv3).
+Without the plugin (you turned it off, or PinBot has not installed it yet), each VPX run is one game, and updates wait until VPX is closed. `pinbot uninstall` removes the plugin and its `[Plugin.PinBot]` section. Its source is in [plugin/](../plugin/) (GPLv3).
 
 It stays out of the way: below-normal priority in Windows' efficiency mode, about 15–20 MB of memory, asleep while a
 table runs. When idle it checks for VPX every 5 seconds and keeps one quiet connection to the server. New or changed
@@ -54,12 +60,13 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 |---|---|
 | `pinbot status` | Pairing, whether PinBot runs and starts with Windows, its release, competitions |
 | `pinbot scan --vpx DIR --tables DIR` | Point PinBot at VPX and your tables, if it found none (remembered) |
-| `pinbot report` | Logs and state in one zip on the desktop, to attach to a bug report (never your server credential) |
+| `pinbot scan --library DIR` | Choose the table folder your community's library uses. Only needed when you have several table folders and did not answer PinBot's question in Discord |
+| `pinbot report` | Logs and state in one zip on the desktop, to attach to a bug report. Also in the Start menu as **PinBot report**. It never holds your server credential, the name of your Windows user folder or your PC's name |
 | `pinbot pair LINE` | Pair again with the line from `/pinbot pair` (or `pinbot pair URL CODE [--name NAME]`) |
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |
 | `pinbot read FILE.nv` | Decode a ROM's high scores |
 | `pinbot diff BEFORE.nv AFTER.nv` | Compare two NVRAM files |
-| `pinbot uninstall` | Put back your own high scores, unpair, and stop starting with Windows |
+| `pinbot uninstall` | Put back your own high scores, unpair, and stop starting with Windows (also **Remove PinBot** in the Start menu) |
 | `pinbot help` | All commands |
 
 Running a different `pinbot.exe` by double-clicking it replaces the installed copy.
@@ -70,17 +77,26 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 ## Troubleshooting
 
 - **My score didn't show up:** see [PLAYING.md](PLAYING.md#my-score-didnt-show-up).
-- **PinBot found no tables:** `pinbot scan --vpx "C:\Visual Pinball" --tables "D:\Tables"` with your own folders.
+- **PinBot says it needs VPX 10.9 or newer:** it found only an older VPX. Install VPX 10.9 and start a table with it
+  once. PinBot finds it by itself. Your own high scores are untouched, and `pinbot uninstall` still works.
+- **PinBot found no tables:** start a table in VPX 10.9 once. PinBot then finds VPX and your tables by itself. If you prefer, name the folders: `pinbot scan --vpx "C:\Visual Pinball" --tables "D:\Tables"`.
+- **PinBot says the server no longer knows this VPin:** it was removed on the server, or the server was set up again. Run `/pinbot pair` in Discord, open **PinBot** from the Start menu and paste the line. Your own high scores are not touched.
 - **A table is listed as unsupported:** its exact ROM revision has no memory map yet (see below).
-- **Anything else:** run `pinbot report` and attach the zip from your desktop to a
+- **Anything else:** open **PinBot report** in the Start menu and attach the zip from your desktop to a
   [bug report](https://github.com/skylerkingdev/PinBot/issues/new/choose).
 
 ## Uninstall
 
-Close Visual Pinball, then run `"%LOCALAPPDATA%\PinBot\pinbot.exe" uninstall`. It puts back your own high scores,
-unpairs, and removes PinBot from Windows startup and the Start menu. It refuses (and changes nothing) if a high-score
-table could not be put back. To remove everything, delete the folder `%LOCALAPPDATA%\PinBot` afterwards. Your VPin stays
-listed on the PinBot server until an admin removes it.
+Close Visual Pinball, then open **Remove PinBot** in the Start menu. It asks once, and its window stays open so you
+can read what happened. It puts back your own high scores, unpairs, removes PinBot from Windows startup and the Start
+menu, and removes its plugin from VPX. It refuses (and changes nothing) if a table is running or a high-score table
+could not be put back; the window says why.
+
+The command `"%LOCALAPPDATA%\PinBot\pinbot.exe" uninstall` does the same without asking.
+
+To remove everything, delete the folder `%LOCALAPPDATA%\PinBot` afterwards. PinBot tells its server when it is removed,
+and your VPin is then no longer listed there. If the server could not be reached, it leaves the VPin out by itself
+after 30 days without contact.
 
 ## Tables
 
@@ -139,7 +155,7 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
 
 Only after you press **Install**, and only next to that one table:
 
-- **POV:** the table's `.ini` (VPX 10.8 table settings). Only the `View…` lines of your view mode under
+- **POV:** the table's `.ini` (VPX's table settings). Only the `View…` lines of your view mode under
   `[TableOverride]` are replaced; every other line stays. Every line installed must be a view setting with a number,
   or nothing is written.
 - **Script fix:** a `.vbs` with the table's name, which VPX runs instead of the script inside the `.vpx`. The `.vpx`

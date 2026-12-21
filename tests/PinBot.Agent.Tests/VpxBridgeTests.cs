@@ -5,7 +5,7 @@ namespace PinBot.Agent.Tests;
 
 /// <summary>
 /// PinBot's VPX 10.9 plugin: what its state file says, how a VPX that stays open on its wheel is split into one session
-/// per game, and installing the plugin only where VPX 10.9 runs (a 10.8 cabinet gets nothing and works as before).
+/// per game, and installing the plugin only where VPX 10.9 runs (an older VPX gets nothing).
 /// </summary>
 public class VpxBridgeTests
 {
@@ -76,7 +76,7 @@ public class VpxBridgeTests
     [Fact]
     public void Without_the_plugin_a_VPX_is_one_game_from_start_to_exit_as_before()
     {
-        // VPX 10.8 or a frontend launching VPX per table: no file, nothing ever changes the session
+        // the plugin turned off, or not installed yet: no file, nothing ever changes the session
         Assert.Equal(BridgeStep.None, BridgeRules.Next(NoPlugin, null, Start.AddHours(2)));
     }
 
@@ -157,20 +157,20 @@ public class VpxBridgeTests
     public void The_plugin_goes_only_into_VPX_109_and_later()
     {
         var root = TestData.TempDir();
-        var v108 = SetupAt(Path.Combine(root, "10.8"), new Version(10, 8, 1));
+        var older = SetupAt(Path.Combine(root, "older"), new Version(10, 8, 1));
         var v109 = SetupAt(Path.Combine(root, "10.9"), new Version(10, 9, 0, 7145));
         var gone = SetupAt(Path.Combine(root, "gone"), new Version(10, 9), exeExists: false);
         var unknown = SetupAt(Path.Combine(root, "unknown"), null!);
-        var targets = VpxPlugin.Targets([v108, v109, gone, unknown]);
+        var targets = VpxPlugin.Targets([older, v109, gone, unknown]);
         Assert.Equal([Path.Combine(root, "10.9", "plugins", "pinbot")], targets);
     }
 
     [Fact]
-    public void A_cabinet_with_only_VPX_108_gets_nothing()
+    public void A_PC_with_only_an_older_VPX_gets_nothing()
     {
         var root = TestData.TempDir();
-        var v108 = SetupAt(root, new Version(10, 8, 1));
-        Assert.True(VpxPlugin.EnsureAll([v108], Files));
+        var older = SetupAt(root, new Version(10, 8, 1));
+        Assert.True(VpxPlugin.EnsureAll([older], Files));
         Assert.False(Directory.Exists(Path.Combine(root, "plugins")));
     }
 
@@ -292,15 +292,15 @@ public class VpxBridgeTests
     public void Installing_turns_the_plugin_on_only_for_VPX_109()
     {
         var root = TestData.TempDir();
-        var v108 = SetupAt(Path.Combine(root, "10.8"), new Version(10, 8, 1));
+        var older = SetupAt(Path.Combine(root, "older"), new Version(10, 8, 1));
         var v109 = SetupAt(Path.Combine(root, "10.9"), new Version(10, 9, 0, 7145));
         Assert.NotNull(v109.IniPath);
         Directory.CreateDirectory(Path.GetDirectoryName(v109.IniPath)!);
         File.WriteAllText(v109.IniPath!, "[Player]\r\nX = 1\r\n");
-        Assert.True(VpxPlugin.EnsureAll([v108, v109], Files, () => false));
+        Assert.True(VpxPlugin.EnsureAll([older, v109], Files, () => false));
         Assert.Equal("1", VpxPlugin.EnableValue(File.ReadAllText(v109.IniPath!)));
         Assert.True(File.Exists(Path.Combine(root, "10.9", "plugins", "pinbot", "plugin.cfg")));
-        Assert.False(Directory.Exists(Path.Combine(root, "10.8", "plugins")));
+        Assert.False(Directory.Exists(Path.Combine(root, "older", "plugins")));
     }
 
     [Fact]

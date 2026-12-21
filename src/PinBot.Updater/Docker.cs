@@ -47,6 +47,8 @@ public sealed class Docker(string composeDir)
     public static string ServerCurrent => Environment.GetEnvironmentVariable("PINBOT_SERVER_IMAGE") is { Length: > 0 } v
         ? v : "ghcr.io/skylerkingdev/pinbot-server:latest";
     public const string ServerPrevious = "pinbot-server:previous";
+    /// <summary>The container that replaces the updater with a new one (it can't replace itself).</summary>
+    public const string SwitchHelper = "pinbot-updater-switch";
 
     public async Task<(int Exit, string Output)> RunAsync(CancellationToken ct, params string[] args)
     {
@@ -79,25 +81,50 @@ public sealed class Docker(string composeDir)
         ["compose", "--project-directory", _composeDir, "-f", Path.Combine(_composeDir, "docker-compose.yml"), .. args];
 
     /// <summary>
-    /// Recreates one service of the PinBot project from the image already here, leaving the others running. Never pulls:
-    /// the updater put exactly the verified image under the service's tag, and a pull would swap in whatever the
-    /// registry's tag points at now.
+    /// Replaces one service's container of the PinBot project with one from the image already here, leaving the others
+    /// running. Never pulls: the updater put exactly the verified image under the service's tag, and a pull would swap
+    /// in whatever the registry's tag points at now.
+    ///
+    /// The old container is removed and a new one created, not recreated in place (<c>up --force-recreate</c>): an
+    /// in-place recreate first renames the old container to "&lt;id&gt;_&lt;name&gt;", and Synology's Container Manager
+    /// keeps showing that temporary name afterwards and can then neither stop nor build the project.
     /// </summary>
     public async Task<string?> TryRecreateAsync(string service, CancellationToken ct)
     {
-        var (exit, output) = await RunAsync(ct, Compose("up", "-d", "--no-deps", "--force-recreate", "--pull", "never", service));
+        var (gone, why) = await RunAsync(ct, Compose("rm", "-s", "-f", service));
+        if (gone != 0) return $"docker compose rm {service} failed ({gone}): {why}";
+        var (exit, output) = await RunAsync(ct, Compose("up", "-d", "--no-deps", "--pull", "never", service));
         return exit == 0 ? null : $"docker compose up {service} failed ({exit}): {output}";
     }
 
-    public async Task RecreateAsync(string service, CancellationToken ct)
+    /// <summary>Creates the service's container if there is none and starts it, from the image already here. Replaces nothing.</summary>
+    public async Task<string?> UpAsync(string service, CancellationToken ct)
     {
-        if (await TryRecreateAsync(service, ct) is { } error) throw new InvalidOperationException(error);
+        var (exit, output) = await RunAsync(ct, Compose("up", "-d", "--no-deps", "--pull", "never", service));
+        return exit == 0 ? null : $"docker compose up {service} failed ({exit}): {output}";
     }
 
-    /// <summary>The service's container: its state ("running", "exited", …) and how often Docker restarted it, or null.</summary>
-    public async Task<(string Status, int Restarts)?> ContainerStateAsync(string service, CancellationToken ct)
+    /// <summary>The ID (sha256:…) of the image a container was made from, or null.</summary>
+    public async Task<string?> ContainerImageAsync(string container, CancellationToken ct)
+    {
+        if (container.Length == 0) return null;
+        var (exit, output) = await RunAsync(ct, "inspect", "--format", "{{.Image}}", container);
+        return exit == 0 && output.StartsWith("sha256:", StringComparison.Ordinal) ? output.Trim() : null;
+    }
+
+    /// <summary>The ID of the image the service's container was made from, or null when it has none.</summary>
+    public async Task<string?> ServiceImageAsync(string service, CancellationToken ct)
     {
         var (exit, id) = await RunAsync(ct, Compose("ps", "-a", "-q", service));
+        id = id.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+        return exit == 0 ? await ContainerImageAsync(id, ct) : null;
+    }
+
+
+    /// <summary>The service's container: its state ("running", "exited", …) and how often Docker restarted it, or null.</summary>
+    public async Task<(string Status, int Restarts)?> ContainerStateAsync(string service, CancellationToken ct, bool byName = false)
+    {
+        var (exit, id) = byName ? (0, service) : await RunAsync(ct, Compose("ps", "-a", "-q", service));
         id = id.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
         if (exit != 0 || id.Length == 0) return null;
         var (code, state) = await RunAsync(ct, "inspect", "--format", "{{.State.Status}} {{.RestartCount}}", id);

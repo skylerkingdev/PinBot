@@ -6,7 +6,7 @@ namespace PinBot.Agent.Discovery;
 /// PinBot's own VPX 10.9 plugin (source in plugin/, GPLv3; built into release builds of pinbot.exe): it tells PinBot
 /// which table each game on the VPX wheel is and when it ends (<see cref="Sessions.VpxBridge"/>). PinBot copies it into
 /// &lt;VPX 10.9 folder&gt;\plugins\pinbot of every 10.9 setup it knows, when it starts and so after each update, and keeps
-/// it current; `pinbot uninstall` removes it. Only 10.9 and later: 10.8 has no plugins and nothing changes for it.
+/// it current; `pinbot uninstall` removes it. Only VPX 10.9 and later have plugins: nothing is written into an older VPX.
 /// VPX scans its plugin folders at every table or wheel session but loads a plugin it doesn't ship with only when its
 /// settings file says <c>[Plugin.PinBot] Enable = 1</c> (vpinball src/core/player.cpp: the property's default is off).
 /// PinBot writes that line when the entry is missing or blank, never over a value the user set, and only while no VPX
@@ -103,7 +103,7 @@ public static class VpxPlugin
     {
         var list = setups.ToList();
         var targets = Targets(list);
-        if (targets.Count == 0) return true; // no VPX 10.9 here (10.8 only): nothing to do
+        if (targets.Count == 0) return true; // no VPX 10.9 or newer here: nothing to do
         files ??= Bundled();
         if (files is null) return true; // a development build carries no plugin
         bool done = true;
