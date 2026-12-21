@@ -58,6 +58,32 @@ Where the words are today:
 
 It can go into PR 18 or into the small follow-up PR. It touches the server's card, so it needs CI for its tests.
 
+### A2. Small wording fixes from the user's follower test (2026-12-21, not started)
+
+Found on a laptop with a fresh PinBot on released master 3523898. Do them with A or with queue item 2.
+
+1. **Plurals.** "1 tables found; 1 can be used in competitions." (`src/PinBot.Agent/Commands.cs` about line 215) and
+   "1 games ready for competitions" (`src/PinBot.Server/Discord/Info.cs` about line 123). Fix singular and plural
+   everywhere a count is printed: agent console, status, Discord notices, library messages. Only these two were
+   looked up; search for the rest.
+2. **VPinMAME note.** The setup window prints "discovery: VPinMAME COM registration not found (VPinMAME not installed
+   for this user, or 32/64-bit mismatch)" (`src/PinBot.Agent/Discovery/Installations.cs` about line 76) on a VPX 10.9
+   PC that does not need VPinMAME. Show it only when it matters (a table whose score file can only be found through a
+   registered VPinMAME), worded as a fact, not a fault. Otherwise say nothing.
+3. **Setup output on a fresh PC.** The "[vpx] PinBot plugin installed ..." lines are gone in D (no `[vpx]` text is
+   left in `src/`). Still to check by reading `Commands.SetUp`: that the output is just what was found, how many
+   tables, and that PinBot runs and starts with Windows. The VPinMAME note of point 2 is still printed in D.
+
+For the report on D (an answer, no change):
+
+- Follower downloads always use the address the VPin was paired with. The library worker gets its connection from the
+  pairing (`Program.cs` about line 132, `link.CreateClient()`), the same address as scores and updates. There is no
+  LAN address: a laptop paired through the public `*.ts.net` address downloads through Tailscale Funnel even when
+  the server is on the same network.
+- Tailscale's Funnel page says traffic over a Funnel is subject to bandwidth limits that cannot be configured. It
+  gives no number. So how long a 38 GB first sync takes through Funnel cannot be said from the docs; it has to be
+  measured. Source: https://tailscale.com/docs/features/tailscale-funnel
+
 ### B. The rest of the queue
 
 `queue.md` here: item 2 (small follow-up, own PR off `master`), then item 3 once D is merged. Its line about
