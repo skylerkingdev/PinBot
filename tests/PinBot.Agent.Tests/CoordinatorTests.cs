@@ -715,6 +715,127 @@ public class CoordinatorTests
         Assert.Equal(r.Original, File.ReadAllBytes(entries.Last().BackupPath));
     }
 
+    /// <summary>
+    /// A journal from a released version can hold a finished entry whose "original" is itself an unplayed competition
+    /// file. It owns nothing to give back: it is passed over (the true owner is taken), and with no true owner nothing
+    /// is written, pass after pass.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_entry_whose_original_is_a_competition_file_never_gives_it_out_as_a_players_own(bool trueOwnerToo)
+    {
+        var r = new Rig();
+        r.Start("c1", hours: 24);
+        var c = r.Coordinator();
+        c.Tick(r.Comps);
+        var competitionFile = r.Live;
+        r.Now = r.Now.AddHours(25);
+        r.Comps.Clear();
+        c.Tick(r.Comps);
+        var first = r.Entry("c1");
+        Assert.Equal(CompState.Restored, first.State);
+
+        // the entry an earlier version could leave: its backup is the competition file
+        string bad = first.Dir;
+        if (trueOwnerToo)
+        {
+            bad = first.Dir + "-later";
+            Directory.CreateDirectory(bad);
+            foreach (var file in Directory.GetFiles(first.Dir)) File.Copy(file, Path.Combine(bad, Path.GetFileName(file)));
+        }
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(bad, "entry.json")))!.AsObject();
+        json["CompetitionId"] = "c0";
+        json["OriginalSha256"] = json["CompetitionSha256"]!.GetValue<string>();
+        File.WriteAllText(Path.Combine(bad, "entry.json"), json.ToJsonString());
+        File.SetAttributes(Path.Combine(bad, "original.nv"), FileAttributes.Normal);
+        File.WriteAllBytes(Path.Combine(bad, "original.nv"), competitionFile);
+
+        var q = Path.Combine(TestData.TempDir(), "afm_113b.nv");
+        File.WriteAllBytes(q, competitionFile); // a copy of the table made back then, never played
+        r.Start("c2", hours: 24, nvPath: q);
+        c.Tick(r.Comps);
+        if (trueOwnerToo)
+        {
+            Assert.Equal(r.Original, File.ReadAllBytes(q));
+            Assert.True(c.RetrySoon); // the next pass is asked for, not left to an event
+            c.Tick(r.Comps);
+            Assert.False(c.RetrySoon);
+            var second = r.Entry("c2");
+            Assert.Equal(CompState.Ready, second.State);
+            Assert.Equal(r.Original, File.ReadAllBytes(second.BackupPath));
+            return;
+        }
+        int history = c.LoadEntries().Sum(e => e.History.Count);
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        Assert.Equal(competitionFile, File.ReadAllBytes(q));
+        Assert.DoesNotContain(c.LoadEntries(), e => e.CompetitionId == "c2");
+        Assert.Equal(history, c.LoadEntries().Sum(e => e.History.Count));
+        Assert.False(c.RetrySoon);
+    }
+
+    /// <summary>A copy made during the competition with a single one of PinBot's scores left: too little for the gate, still refused while that competition is unfinished.</summary>
+    [Fact]
+    public void A_copy_with_one_ladder_score_left_is_refused_while_its_competition_runs()
+    {
+        var r = new Rig();
+        var map = TestData.Map("afm_113b");
+        var genuine = Path.Combine(TestData.TempDir(), "afm_113b.nv"); // another install's own file, there from the start
+        var own = (byte[])r.Original.Clone();
+        TestData.SetEntry(own, map, 0, "OWN", 600_000_000);
+        File.WriteAllBytes(genuine, own);
+        r.Start(hours: 24);
+        var c = r.Coordinator();
+        c.WhereNow = _ => new[] { r.NvPath, genuine }.ToList();
+        c.Tick(r.Comps);
+        c.Tick(r.Comps);
+        var nv = r.Live;
+        for (int i = 0; i < 4; i++) TestData.SetEntry(nv, map, i, "SK" + (char)('A' + i), 900_000_000 - i * 1_000_000);
+        TestData.SetEntry(nv, map, 4, "AAA", 50_000);
+        File.WriteAllBytes(r.NvPath, nv);
+        Assert.False(map.HoldsCompetitionScores(nv));
+        var copy = Path.Combine(TestData.TempDir(), "afm_113b.nv");
+        File.Copy(r.NvPath, copy);
+        r.Start(hours: 24, nvPath: copy);
+        r.Start(hours: 24, nvPath: genuine);
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        var entries = c.LoadEntries();
+        Assert.Equal(2, entries.Count); // the file that was there before takes part; the copy does not
+        Assert.DoesNotContain(entries, e => SamePathForTest(e.NvPath, copy));
+        Assert.Contains(entries, e => SamePathForTest(e.NvPath, genuine) && e.State == CompState.Ready);
+        Assert.Equal(nv, File.ReadAllBytes(copy));
+        Assert.DoesNotContain(r.Entry().Others, p => SamePathForTest(p, copy));
+    }
+
+    /// <summary>An entry from the released version has no file number. The file at its place is noted, also when none of PinBot's scores are left in it, so a later move is followed.</summary>
+    [Fact]
+    public void An_entry_from_an_earlier_version_gets_the_number_of_the_file_at_its_place()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        var c = r.Coordinator();
+        c.WhereNow = _ => File.Exists(r.NvPath) ? [r.NvPath] : [];
+        c.Tick(r.Comps);
+        var nv = r.Live;
+        for (int i = 0; i < 5; i++) TestData.SetEntry(nv, TestData.Map("afm_113b"), i, "SK" + (char)('A' + i), 900_000_000 - i * 1_000_000);
+        File.WriteAllBytes(r.NvPath, nv);
+        var file = Path.Combine(r.Entry().Dir, "entry.json");
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        json.Remove("FileKey");
+        File.WriteAllText(file, json.ToJsonString());
+        Assert.Null(r.Entry().FileKey);
+        c.Tick(r.Comps);
+        Assert.Equal(FileIdentity.Of(r.NvPath), r.Entry().FileKey);
+
+        Move(r);
+        c.Tick(r.Comps);
+        Assert.Equal(CompState.Ready, r.Entry().State);
+        Assert.True(SamePathForTest(r.Entry().NvPath, r.NvPath));
+        r.Now = r.Now.AddHours(25);
+        c.Tick(r.Comps);
+        Assert.Equal(r.Original, r.Live);
+    }
+
     /// <summary>An entry that lost its file never takes a path another unfinished entry holds, whatever it thinks is there.</summary>
     [Fact]
     public void A_lost_entry_never_takes_a_path_another_unfinished_entry_holds()

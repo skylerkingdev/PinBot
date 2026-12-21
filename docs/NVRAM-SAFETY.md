@@ -95,7 +95,7 @@ Every row is covered by tests, including a simulated crash at each of 8 steps an
 - Detection relies on the process name `VPinball*`. Another emulator writing the same `.nv` would not be seen.
 - Changes to settings or audits made during a competition are not merged back. The original is restored as it was.
 - VPin Studio competitions must be switched off on the same VPin; its resets would fight PinBot's.
-- Rule 9 reads scores. A competition file that was played until fewer than two of PinBot's scores are left looks like a player's own file. If such a file is also moved to another drive or copied, and its competition's entry is already finished, PinBot takes it as the player's own. The scores in it are then the player's real scores from that competition; the older scores stay in the journal's backup. A table with a single high-score place cannot be checked this way.
+- A competition file played until none of PinBot's starting scores are left cannot be told from a player's own file by any means. If such a table is copied to a second place, also while its competition still runs, the copy's scores (which the player did earn) are taken as that copy's own; the true original is still put back at the first place, or kept.
 
 ## Platform rules
 

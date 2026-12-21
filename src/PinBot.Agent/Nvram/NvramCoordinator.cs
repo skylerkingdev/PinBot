@@ -163,8 +163,12 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         finally { mutex.ReleaseMutex(); }
     }
 
+    /// <summary>The last pass left work that no event will bring up again: the next pass should come soon, by the clock.</summary>
+    public bool RetrySoon { get; private set; }
+
     void TickLocked(IReadOnlyList<LocalCompetition> competitions)
     {
+        RetrySoon = false;
         FollowMoved(LoadEntries(), competitions);
         RecoverLocked();
         var now = utcNow();
@@ -179,7 +183,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             bool over = comp is null || now >= comp.EffectiveEndUtc;
             // its file is not at its place and the tables are being read again: where it went is not known yet, so
             // nothing is decided in this pass (not that its competition is over, and not where its scores go back)
-            if (!File.Exists(e.NvPath) && WhereNow is not null && WhereNow(e.Rom) is null) continue;
+            if (!File.Exists(e.NvPath) && WhereNow is not null && WhereNow(e.Rom) is null) { RetrySoon = true; continue; }
             RememberOthers(e, entries, competitions);
             NoteFile(e);
             if (e.State == CompState.Ready && over) Transition(e, CompState.PendingRestore, "competition ended");
@@ -369,9 +373,9 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     }
 
     /// <summary>
-    /// Which file the entry's file is, is noted by PinBot when it puts it there (Prepare, Swap). Here only for an
-    /// entry that has no note yet (from an earlier version), or whose noted file is no longer the one at its place,
-    /// and only when what is there now shows itself as PinBot's: byte for byte the original before the swap, the
+    /// Which file the entry's file is, is noted by PinBot when it puts it there (Prepare, Swap). Here for an entry
+    /// that has no note yet (from an earlier version): the file at its place. And for one whose noted file is no
+    /// longer the one at its place, only when what is there now shows itself as PinBot's: byte for byte the original before the swap, the
     /// competition file or one that still holds its scores after it. A stranger put at its place is never noted, so
     /// it is never followed as this entry's file.
     /// </summary>
@@ -381,8 +385,10 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         var (live, _, _) = HighScoreReader.ReadShared(e.NvPath);
         if (live is null) return;
         string sha = HighScoreReader.Sha256(live);
-        bool pinBots = e.State == CompState.BackedUp ? sha == e.OriginalSha256 || sha == e.CompetitionSha256
-            : sha == e.CompetitionSha256 || maps.TryLoad(e.Rom, out _)?.HoldsCompetitionScores(live) == true;
+        // an entry from a version that noted no number: the file at its own place is taken for its file, once, as that
+        // version did at every pass (it may hold none of PinBot's scores any more, and could never be noted otherwise)
+        bool pinBots = e.FileKey is null || (e.State == CompState.BackedUp ? sha == e.OriginalSha256 || sha == e.CompetitionSha256
+            : sha == e.CompetitionSha256 || maps.TryLoad(e.Rom, out _)?.HoldsCompetitionScores(live) == true);
         if (!pinBots) return;
         e.FileKey = key;
         Save(e);
@@ -398,7 +404,9 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         var seen = competitions.Where(c => SameRom(c.Rom, e.Rom)).Select(c => c.NvPath)
             .Concat(entries.Where(x => SameRom(x.Rom, e.Rom)).Select(x => x.NvPath)).Concat(WhereNow?.Invoke(e.Rom) ?? [])
             .Where(p => !SamePath(p, e.NvPath) && File.Exists(p)).Select(Path.GetFullPath)
-            .Where(p => !e.Others.Contains(p, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            .Where(p => !e.Others.Contains(p, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase)
+            // a file that may be a copy of this one is never noted as another; one that an entry of its own holds is another
+            .Where(p => entries.Any(x => x != e && x.Blocking && SamePath(x.NvPath, p)) || !MayBeCopyOf(e, p)).ToList();
         if (seen.Count == 0) return;
         e.Others.AddRange(seen);
         Save(e);
@@ -408,6 +416,8 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     /// Why the competition's file is not certainly a player's own, from what the journal knows, or null. (That it
     /// does not hold competition scores is Prepare's own check, whatever the journal says.)
     /// - It is the very file of an entry that has not given its original back (a second name for it, a hard link).
+    /// - An entry of this ROM has not given its original back, and this file was not there beside that entry's file
+    ///   and holds one of its ladder's scores: a copy made during the competition.
     /// - An entry of this ROM lost its file (or was closed because its table was gone), and this file was not there
     ///   beside that one and does not show itself as the player's own: it may be that file, played on until none of
     ///   PinBot's scores are left in it.
@@ -425,6 +435,11 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (sha == e.OriginalSha256) continue;
             if (e.Blocking && e.FileKey is not null && FileIdentity.Of(comp.NvPath) == e.FileKey)
                 return $"this is the score file of competition {e.CompetitionId} itself (prepared at {e.NvPath}) under a second name. It takes part again when that competition has given your own scores back";
+            // while that entry is unfinished: a file that was not there beside its file before (a copy of the table
+            // made during the competition) and still holds one of its ladder's scores
+            if (e.Blocking && !e.Others.Contains(here, StringComparer.OrdinalIgnoreCase) && MayBeCopyOf(e, comp.NvPath))
+                return $"this file holds scores competition {e.CompetitionId} started with (its score file is at {e.NvPath}), so it may be a copy made during that competition. " +
+                       "It is not taken as your own while that competition has not given your own scores back";
             if ((e.State == CompState.Kept || !File.Exists(e.NvPath)) && ClassifyAt(e, comp.NvPath) != LiveKind.Original && !e.Others.Contains(here, StringComparer.OrdinalIgnoreCase))
                 return $"this file can't be told from the one of competition {e.CompetitionId}, which was at {e.NvPath} and is gone from there. {WayOut(e)}";
         }
@@ -473,8 +488,11 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         string sha = HighScoreReader.Sha256(file);
         var entries = LoadEntries().Where(e => SameRom(e.Rom, comp.Rom) && e.OriginalSha256 is not null).ToList();
         var running = entries.FirstOrDefault(e => e.Blocking && e.CompetitionSha256 == sha);
-        if (running is null && entries.LastOrDefault(e => e.State is CompState.Restored or CompState.Kept && e.CompetitionSha256 == sha) is { } owner
-            && File.Exists(owner.BackupPath) && File.ReadAllBytes(owner.BackupPath) is { } original && HighScoreReader.Sha256(original) == owner.OriginalSha256)
+        // an entry whose "original" is itself a competition file (an earlier version could record one) owns nothing
+        // that could be given back: it is passed over, here and in the way out
+        var (owner, original) = entries.Where(e => e.State is CompState.Restored or CompState.Kept && e.CompetitionSha256 == sha)
+            .Select(e => (Entry: e, Original: TrueOriginal(e, map))).LastOrDefault(x => x.Original is not null);
+        if (running is null && owner is not null && original is not null)
         {
             var tmp = comp.NvPath + TempSuffix;
             WriteDurable(tmp, original, atomic: false);
@@ -484,14 +502,36 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             owner.History.Add($"{utcNow():O} {comp.NvPath} was a copy of the unplayed competition file: it got the original");
             Save(owner);
             Log.Info($"[nvram] {comp.Id} {comp.Rom}: {comp.NvPath} was a copy of competition {owner.CompetitionId}'s unplayed file; your own scores from before it were put there");
-            return false; // prepared from the player's own scores at the next pass
+            RetrySoon = true; // prepared from the player's own scores at the next pass
+            return false;
         }
         if (_reportedTargets.Add($"{comp.Id}|{comp.NvPath}|competition scores"))
             Log.Warn($"[nvram] {comp.Id} {comp.Rom}: not prepared at {comp.NvPath} - this file holds the scores PinBot starts a competition with, so it is not a player's own, " +
                      $"and PinBot does not keep it as one. " + (running is not null
                          ? $"It is a copy of competition {running.CompetitionId}'s file; it gets your own scores when that competition is over, if nobody plays on it"
-                         : WayOut(entries.LastOrDefault(e => e.State is not (CompState.Abandoned or CompState.Refused or CompState.Preparing)))));
+                         : WayOut(entries.LastOrDefault(e => e.State is not (CompState.Abandoned or CompState.Refused or CompState.Preparing) && TrueOriginal(e, map) is not null))));
         return false;
+    }
+
+    /// <summary>The entry's verified backup, when that is a player's own file and not itself a competition file; else null.</summary>
+    static byte[]? TrueOriginal(JournalEntry e, RomMap map)
+    {
+        if (e.OriginalSha256 is null || e.OriginalSha256 == e.CompetitionSha256 || !File.Exists(e.BackupPath)) return null;
+        var bytes = File.ReadAllBytes(e.BackupPath);
+        return HighScoreReader.Sha256(bytes) == e.OriginalSha256 && !map.HoldsCompetitionScores(bytes) ? bytes : null;
+    }
+
+    /// <summary>
+    /// Whether the file may be a copy of this entry's competition file: not the player's original, and it is the
+    /// competition file or holds at least one score of its ladder in a place the ladder is written to.
+    /// </summary>
+    bool MayBeCopyOf(JournalEntry e, string path)
+    {
+        var (live, _, _) = HighScoreReader.ReadShared(path);
+        if (live is null) return false;
+        string sha = HighScoreReader.Sha256(live);
+        if (sha == e.OriginalSha256) return false;
+        return sha == e.CompetitionSha256 || maps.TryLoad(e.Rom, out _)?.HoldsLadderScore(live, e.Ladder) == true;
     }
 
     LiveKind ClassifyAt(JournalEntry e, string path)

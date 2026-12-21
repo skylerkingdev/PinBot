@@ -338,6 +338,7 @@ public sealed partial class SessionWatcher(
         _readinessChanged = true;
         var entries = nvram.LoadEntries();
         _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), DateTime.UtcNow);
+        if (nvram.RetrySoon) _nextTick = Min(_nextTick, DateTime.UtcNow + RetryInterval);
         // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
         // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
         library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)

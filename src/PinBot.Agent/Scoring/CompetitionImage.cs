@@ -178,6 +178,17 @@ public sealed partial class RomMap
     }
 
     /// <summary>
+    /// Whether one place or more that PinBot's ladder is written to holds a score of this ladder. Weaker than
+    /// <see cref="HoldsCompetitionScores"/> (one coincidence is enough), so only for a file that is already in doubt.
+    /// </summary>
+    public bool HoldsLadderScore(byte[] nv, IEnumerable<long> ladder)
+    {
+        var read = HighScoreReader.Extract(this, nv);
+        return read.Status == ExtractStatus.Ok
+               && read.Entries.Any(e => e.Section == "high_scores" && e.Score is { } score && !KeepsOwn(e.Label) && ladder.Contains(score));
+    }
+
+    /// <summary>
     /// Scores the ladder leaves as the player's own. Williams System 11 games with a Champion slot (Dr. Dude, Whirlwind)
     /// raised a laddered Champion to 4,040,000 in the emulator self-test and kept the rest of the ladder. Data East's Hook
     /// and Star Wars put back their factory table whenever the top score was below a floor of their own (Hook: its
