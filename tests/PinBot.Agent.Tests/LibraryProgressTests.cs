@@ -66,10 +66,26 @@ public class LibraryProgressTests
             Assert.Null(did.Problem);
             Assert.Equal(2, did.Added);
             Assert.Equal(1500 + 3000, first.Downloaded);
+            Assert.Equal((2, 1500L + 3000), first.Expected);
 
             var second = Installer();
             await second.RunAsync(list, install: true);
             Assert.Equal(0, second.Downloaded);
+            Assert.Equal((0, 0L), second.Expected);
+
+            // the member changes B: it is theirs now and is not replaced, so a pass does not count it as work to do.
+            // A newer C is: "1 of 1", not "1 of 2". Once the member says yes to the library's B, it counts too.
+            File.WriteAllText(Path.Combine(root, "B.vpx"), "the member's own version of B");
+            var newer = new LibraryList([list.Tables[0], Table("B", 2500), Table("C", 3500)]);
+            var third = Installer();
+            did = await third.RunAsync(newer, install: true);
+            Assert.Single(did.Own);
+            Assert.Equal((1, 3500L), third.Expected);
+            Assert.Equal(3500, third.Downloaded);
+            File.WriteAllText(Path.Combine(root, "B.vpx"), "the member's own version of B");
+            var asked = Installer();
+            await asked.RunAsync(new LibraryList([list.Tables[0], newer.Tables[1], Table("C", 4000)]), install: true, forced: new HashSet<string> { "B.vpx" });
+            Assert.Equal((2, 2500L + 4000), asked.Expected);
         }
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }

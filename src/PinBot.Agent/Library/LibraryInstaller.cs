@@ -311,6 +311,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     readonly System.Diagnostics.Stopwatch _fetching = new();
     int _placed, _toPlace;
     long _toFetch;
+    /// <summary>What the pass expected to place and download, as its progress lines say it.</summary>
+    internal (int Tables, long Bytes) Expected => (_toPlace, _toFetch);
 
     /// <summary>
     /// About how many tables this pass places and how much it downloads, for the progress lines. From names and sizes
@@ -318,11 +320,20 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     /// counts, unless this VPin has that content elsewhere (it is then moved or copied). A part downloaded earlier is
     /// taken off. ROM and colour files are small and not counted.
     /// </summary>
-    void Expect(LibraryList list)
+    void Expect(LibraryList list, IReadOnlySet<string>? forced)
     {
         var have = records.Files.Values.Select(r => r.Sha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var t in list.Tables)
         {
+            // a table of the member's own (its file is there, and not as the library placed it) is not replaced by
+            // itself, so it is not counted: only when the member said yes to it
+            var table = t.Files.First(f => f.Role == LibraryRoles.Table);
+            try
+            {
+                var vpx = new FileInfo(LibraryFolder.FileAt(_root, table.Place));
+                if (vpx.Exists && vpx.Length != table.Size && !Unchanged(vpx.FullName) && forced?.Contains(table.Place) != true) continue;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
             bool any = false;
             foreach (var f in t.Files.Where(f => f.Role is LibraryRoles.Table or LibraryRoles.Sidecar))
             {
@@ -355,7 +366,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         if (held is not null) install = false;
         (Downloaded, _placed, _toPlace, _toFetch) = (0, 0, 0, 0);
         _fetching.Reset();
-        if (install) Expect(list);
+        if (install) Expect(list, forced);
         int added = 0, updated = 0, removed = 0, waiting = 0;
         var own = new List<LibraryOwn>();
         var wanted = list.AllFiles().Where(f => InFolder(f.Role)).Select(f => LibraryFolder.FileAt(_root, f.Place))

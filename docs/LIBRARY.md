@@ -139,7 +139,8 @@ none, a table can only run from a `pinmame` folder of its own, so a follower mak
   3.1 of 38 GB · 4.2 MB/s · about 2 h left`. The speed is the average of this pass. Files the VPin already had are not
   counted. The time left is said after three minutes of downloading. A table that only moved says "moved", and a
   removed one has a line too. The pass ends with what was downloaded and how fast. Nothing of this is stored.
-- The server hears of the new tables once, when the pass is over, not table by table.
+- While tables keep arriving, the server hears of the new ones at most once a minute, not table by table. After a
+  game the list goes at once, so a table that was just placed and played counts.
 - **A table that moved** (same hashes, new place) is moved, never downloaded again.
 - **A table taken out of the library** is removed from followers' VPins (to the backups). ROM and colour files are
   never removed: other tables may use them.

@@ -174,10 +174,6 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
     public bool HasTableChanges => !_tableChanges.IsEmpty;
 
-    /// <summary>A pass is under way. The watch loop tells the server about changed tables once it is over, not table by table.</summary>
-    public bool Working => _working;
-    volatile bool _working;
-
     /// <summary>For the watch loop: the table files the library replaced, removed or moved since it last asked.</summary>
     public List<(string From, string? To)> TakeTableChanges()
     {
@@ -320,7 +316,6 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 _due = false;
                 lookAgain = DateTime.UtcNow + Again;
                 _folderSeen = LibraryStore.Load().Folder; // what this pass works with: only another choice is news
-                _working = true;
                 try
                 {
                     bool later = role == LibraryVPin.Curator ? await CuratorPassAsync(ct) : await FollowerPassAsync(ct);
@@ -337,7 +332,6 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                     _due = true; // a table started: continue after it, from the hashes and parts already there
                     Log.Info("[library] paused: a table started");
                 }
-                finally { _working = false; }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
