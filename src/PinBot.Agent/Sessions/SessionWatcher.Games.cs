@@ -91,9 +91,13 @@ public sealed partial class SessionWatcher
 
     /// <summary>
     /// How long after a score file's own save it may be swapped while the VPX that saved it stays open. The next game
-    /// of that ROM can't have read the file yet: VPX has to leave the table, and load one again, first.
+    /// of that ROM can't have read the file yet: VPX has to leave the table, and load one again, first. Measured on a
+    /// cabinet with VPX 10.9's own wheel (2026-12-22): the wheel is back 1.55-1.75 s after the save, and a table chosen
+    /// at once has its PinMAME start about 1.5 s after that, so no ROM reads the file before about 3 s. This ends
+    /// before the wheel is even back. PinBot itself needs well under a second: the save is read a quarter second after
+    /// it settles. A swap that comes later than this waits until no VPX is open.
     /// </summary>
-    public static readonly TimeSpan AfterSave = TimeSpan.FromSeconds(3);
+    public static readonly TimeSpan AfterSave = TimeSpan.FromSeconds(1.5);
 
     /// <summary>A VPX that closed this close to a save (or after it) may be the one that saved: the VPX still open is then not certainly it.</summary>
     public static readonly TimeSpan ExitMargin = TimeSpan.FromSeconds(2);

@@ -81,9 +81,11 @@ public sealed record PinMameRegistration(string? VpmDir, string? NvramDirectory 
 /// <param name="Problem">why the NVRAM folder is not known for certain (then nothing is written for its tables)</param>
 /// <param name="PinMameDir">the PinMAME folder this setup uses (its altcolor folder is in it), when known</param>
 /// <param name="RomsDir">where that PinMAME looks for ROMs first, when known</param>
+/// <param name="NoPinMame">the plugin has no PinMAME folder to fall back to at all (PinMAMEPath empty, no VPinMAME
+/// registered and none of its settings left): a table of this setup can only run from a pinmame folder of its own</param>
 public sealed record VpxSetup(
     VpxLaunch Launch, Version? Version, string? IniPath, bool UsesPlugin, string? NvramDir, string NvramSource,
-    IReadOnlyList<string> TableDirs, string? Problem, string? PinMameDir = null, string? RomsDir = null)
+    IReadOnlyList<string> TableDirs, string? Problem, string? PinMameDir = null, string? RomsDir = null, bool NoPinMame = false)
 {
     public bool Certain => Problem is null && NvramDir is not null;
 
@@ -146,7 +148,8 @@ public static class VpxSetups
         var path = ini.Get("Plugin.PinMAME", "PinMAMEPath");
         if (string.IsNullOrWhiteSpace(path))
             return new(launch, version, iniPath, true, registeredNvram, "PinMAME plugin; PinMAMEPath empty: registered VPinMAME", tables,
-                registeredNvram is null ? "PinMAMEPath is empty and " + NotRegistered : null, reg.BaseDir, reg.RomsDir);
+                registeredNvram is null ? "PinMAMEPath is empty and " + NotRegistered : null, reg.BaseDir, reg.RomsDir,
+                NoPinMame: registeredNvram is null && reg.BaseDir is null);
         if (!Path.IsPathRooted(path))
             return new(launch, version, iniPath, true, null, "", tables, $"PinMAMEPath '{path}' is relative: its folder depends on how VPX was started");
         var pinmame = Path.GetFullPath(path).TrimEnd('\\');

@@ -672,6 +672,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         var counts = did.Counts;
         if (did.Added + did.Updated + did.Removed > 0)
             Log.Good($"[library] list {signed.Number}: added {Plural.Of(did.Added, "table")}, updated {did.Updated}, removed {did.Removed} (to the backups)");
+        if (installer.OwnFolders > 0)
+            Log.Info($"[library] {installer.OwnFolders} {(installer.OwnFolders == 1 ? "table has its ROM" : "tables have their ROMs")} in a pinmame folder next to the table: " +
+                     "this VPX has no PinMAME folder of its own, so that is where it looks");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
         var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
             Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting, RomMissing: installer.RomMissing, RomKept: installer.RomKept);
