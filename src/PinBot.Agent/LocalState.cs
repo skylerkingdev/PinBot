@@ -66,6 +66,23 @@ public sealed class LocalState
     }
 
     /// <summary>
+    /// Folders an earlier release saved from its <c>--tables</c> and <c>--vpx</c> options, still in state.json. They are
+    /// no longer read, and go at the next save: this is for saying so once.
+    /// </summary>
+    public static List<string> FormerFolders()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return [];
+            using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
+            return [.. new[] { "TableDirs", "VpxDirs" }
+                .SelectMany(name => doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(name, out var list) && list.ValueKind == JsonValueKind.Array
+                    ? list.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!) : [])];
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>
     /// Load-modify-save under a per-user mutex, so the watcher and other PinBot commands (or the watcher's own threads)
     /// never overwrite each other's changes. Returns the saved state.
     /// </summary>

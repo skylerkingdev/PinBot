@@ -14,6 +14,12 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
     public (Installations, List<TableInfo>, LocalState) Discover(bool brief = false)
     {
         var state = LocalState.Load();
+        if (LocalState.FormerFolders() is { Count: > 0 } former)
+        {
+            Log.Info($"The folders once given with --tables or --vpx are no longer used: {string.Join("; ", former)}. PinBot finds VPX and its tables by itself.");
+            try { state = LocalState.Update(_ => { }); } // saved without them, so this is said once
+            catch (IOException) { }
+        }
 
         // the folder a community's library uses (docs/LIBRARY.md): asked for only when this VPin has several table folders
         if (Opt("library") is { } libraryDir)

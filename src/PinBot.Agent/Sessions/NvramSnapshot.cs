@@ -14,7 +14,8 @@ public sealed record RomOutcome(
 /// <summary>
 /// What the score files held before a game: size and time of every .nv in the watched folders, and the bytes of
 /// those PinBot can read scores from. Taken when a VPX opens, kept in memory while one is open, and brought up to
-/// date file by file as each is saved or replaced. Nothing is written anywhere.
+/// date file by file as each is saved or replaced. Written to disk only when PinBot stops with a VPX open, for the
+/// PinBot that starts next (SessionWatcher.LeaveBaseline).
 /// </summary>
 public sealed class NvramSnapshot
 {

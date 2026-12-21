@@ -193,13 +193,6 @@ public static class VpxSetups
         return Path.Combine(dir, "pinmame", "nvram");
     }
 
-    /// <summary>
-    /// The table VPX 10.9 last launched from its built-in frontend ([Frontend] LastTable): saved to the settings file as
-    /// soon as a table is launched, and also while browsing the wheel, so check it against what the game wrote.
-    /// </summary>
-    public static string? LastTable(string iniPath) =>
-        IniFile.Read(iniPath)?.Get("Frontend", "LastTable") is { Length: > 0 } t && Path.IsPathRooted(t) ? Path.GetFullPath(t) : null;
-
     public static Version? ExeVersion(string exe)
     {
         try

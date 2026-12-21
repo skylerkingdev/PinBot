@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using PinBot.Agent.Discovery;
 using PinBot.Agent.Scoring;
 using PinBot.Contracts;
@@ -67,7 +68,8 @@ public sealed partial class SessionWatcher
 
     /// <summary>
     /// Score files PinBot wrote while a VPX was open: the next save of each is checked against what PinBot put there
-    /// (<see cref="Nvram.NvramCoordinator.Recheck"/>). The number is how often in a row that check found it overwritten.
+    /// (<see cref="Nvram.NvramCoordinator.Recheck"/>). 0: check it. 1: the check found it overwritten. 2: PinBot put
+    /// that right, and the next save is not checked again (<see cref="ScoreFileReplaced"/>).
     /// </summary>
     readonly Dictionary<string, int> _check = new(StringComparer.OrdinalIgnoreCase);
 
@@ -83,6 +85,38 @@ public sealed partial class SessionWatcher
 
     /// <summary>No VPX is open, and none closed a moment ago.</summary>
     bool Quiet => _vpx.Count == 0 && Now() - _lastExit >= QuietPeriod;
+
+    /// <summary>
+    /// A VPX may stay open for weeks on its own wheel. What PinBot does by itself must not wait for it to close, and
+    /// must not run into a game either. Windows can't say whether a table is running, so PinBot goes by what it can
+    /// know: nobody has touched this PC for this long, no VPX opened and no score file was saved in that time.
+    /// </summary>
+    public static readonly TimeSpan RestAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long nobody has pressed a key or moved the mouse on this PC.</summary>
+    internal Func<TimeSpan> Untouched { get; init; } = Native.Untouched;
+
+    /// <summary>When a VPX last opened or a score file was last saved.</summary>
+    DateTime _lastStir = DateTime.MinValue;
+
+    /// <summary>
+    /// No VPX is open, or one is open on a VPin nobody is using (<see cref="RestAfter"/>). Enough for what touches
+    /// nothing a running VPX holds: PinBot's own update, reading tables again, the library. Never enough for a score
+    /// file (<see cref="SwapAllowed"/>) or for a file VPX itself writes (its settings, a table's view): those keep
+    /// to <see cref="Quiet"/>. Where the guess is wrong (flipper buttons wired as a game controller), that work runs
+    /// during a game at background priority, and nothing is lost.
+    /// </summary>
+    internal bool Resting => Quiet || (_vpx.Count > 0 && Now() - _lastStir >= RestAfter && Untouched() >= RestAfter);
+
+    /// <summary>While a VPX is open: how long until it is worth looking whether the VPin is left alone (or still is).</summary>
+    TimeSpan RestLook()
+    {
+        if (Resting) return PollInterval;
+        var stir = RestAfter - (Now() - _lastStir);
+        var touch = RestAfter - Untouched();
+        var wait = stir > touch ? stir : touch;
+        return wait > PollInterval ? wait : PollInterval;
+    }
 
     /// <summary>No VPX is open, asked of Windows now.</summary>
     bool NoVpx() => RunningVpx().Count == 0;
@@ -123,6 +157,8 @@ public sealed partial class SessionWatcher
         if (_before is { } before && before.Differs(nvPath)) { ScoreFileChanged(nvPath); return false; }
         var running = RunningVpx();
         if (running.Any(pid => !_vpx.ContainsKey(pid))) Wake(); // a VPX not looked at yet
+        // a VPX that closed this moment and is not noted yet: when it closed is not known, so not now
+        if (_vpx.Keys.Any(pid => !running.Contains(pid))) { Wake(); return false; }
         return SwapAllowed(Now(), running.Count, running.Count == 1 && _vpx.TryGetValue(running[0], out var only) ? only.StartedUtc : null,
             _lastExit, _saved.TryGetValue(nvPath, out var saved) ? saved : null);
     }
@@ -137,7 +173,9 @@ public sealed partial class SessionWatcher
         _before?.Hold(path, maps);
         if (RunningVpx().Count == 0) return;
         if (_vpx.Count == 0) Log.Warn($"[nvram] a VPX started while {path} was being written: its next save is checked against what PinBot put there");
-        _check[path] = _check.GetValueOrDefault(path);
+        // 1: a game's save was just found over what PinBot wrote, and this write puts it right. Its next save is not
+        // checked again (2): found twice in a row it is the ROM that resets the file. Any other write is checked afresh.
+        _check[path] = _check.GetValueOrDefault(path) == 1 ? 2 : 0;
     }
 
     /// <summary>Windows reported this score file as written.</summary>
@@ -219,6 +257,7 @@ public sealed partial class SessionWatcher
     bool Poll()
     {
         var running = RunningVpx().ToHashSet();
+        var kept = TakeBaseline(running);
         foreach (var pid in running.Where(pid => !_vpx.ContainsKey(pid)))
         {
             if (OpenVpx(pid) is not { } v) continue;
@@ -236,12 +275,31 @@ public sealed partial class SessionWatcher
                 if (v.Table is { } t && Path.IsPathRooted(t)) { own.Add(setup?.NvramFor(t)); own.AddRange(Inventory.NvramDirsFor(t, inst)); }
                 WatchAlso(own.OfType<string>());
             }
-            if (_vpx.Count == 0)
+            if (_vpx.Count == 0 && kept is not null)
+            {
+                // the watcher before this one stopped with this VPX open (an update): what it held is carried on, and
+                // every file saved since is read as the game it is
+                _before = new NvramSnapshot
+                {
+                    Dirs = kept.Dirs,
+                    Stamps = new(kept.Stamps, StringComparer.OrdinalIgnoreCase),
+                    Bytes = new(kept.Bytes, StringComparer.OrdinalIgnoreCase),
+                };
+                _before.Include(_allDirs, maps);
+                _since = kept.Since;
+                _oldVpx |= kept.OldVpx;
+                foreach (var (path, times) in kept.Check) _check[path] = times;
+                _lookAtFolders = true;
+                Log.Info("carrying on from the PinBot that ran before: what the score files held then is kept to compare");
+            }
+            else if (_vpx.Count == 0)
             {
                 _before = NvramSnapshot.Capture(_allDirs, [], maps);
                 _since = v.StartedUtc;
             }
             else if (_since is { } since && (v.StartedUtc is not { } started || started < since)) _since = v.StartedUtc;
+            if (kept?.Vpx.FirstOrDefault(k => k.Pid == pid && k.StartedUtc == v.StartedUtc) is { } was) v.Saves = was.Saves;
+            _lastStir = Now();
             _vpx[pid] = v;
             Log.Info($"VPX open    pid={pid}{(setup is null ? "" : $" {setup.VersionText}")}{(v.Table is null ? "" : $" table={v.Table}")}; " +
                      $"{Plural.Of(_before!.Bytes.Count, "score file")} kept to compare ({_vpx.Count} VPX open)");
@@ -260,6 +318,71 @@ public sealed partial class SessionWatcher
             Log.Info($"VPX closed  pid={v.Pid}{(v.Saves == 0 ? "; no score file was saved while it was open (a table without a ROM, or VPX did not close normally)" : "")}");
         }
         return closed;
+    }
+
+    // ---------------- from one PinBot to the next, with a VPX open ----------------
+
+    /// <summary>
+    /// What a watcher that stops while a VPX is open leaves for the next one (PinBot updating itself): what the score
+    /// files held before the games still running. A table that stops while PinBot restarts is then read like any other.
+    /// </summary>
+    internal sealed record Baseline(List<BaselineVpx> Vpx, List<string> Dirs, Dictionary<string, FileStamp> Stamps,
+        Dictionary<string, byte[]> Bytes, DateTime? Since, bool OldVpx, Dictionary<string, int> Check);
+
+    internal sealed record BaselineVpx(int Pid, DateTime StartedUtc, int Saves);
+
+    static string BaselinePath => Path.Combine(LocalState.Dir, "baseline.json");
+
+    /// <summary>Called when this watcher stops. Nothing is written while no VPX is open.</summary>
+    internal void LeaveBaseline()
+    {
+        if (_before is not { } before || _vpx.Count == 0) return;
+        try
+        {
+            var kept = new Baseline([.. _vpx.Values.Where(v => v.StartedUtc is not null).Select(v => new BaselineVpx(v.Pid, v.StartedUtc!.Value, v.Saves))],
+                [.. before.Dirs], before.Stamps, before.Bytes, _since, _oldVpx, new(_check));
+            var tmp = BaselinePath + ".tmp";
+            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(kept));
+            File.Move(tmp, BaselinePath, overwrite: true);
+            Log.Info("a VPX is open: what the score files held before its games is kept for the PinBot that starts next");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"what the score files held could not be kept for the next start ({ex.Message}): a table that stops before PinBot runs again is not read");
+        }
+    }
+
+    bool _baselineTaken;
+
+    /// <summary>
+    /// What the watcher before this one left, at this watcher's first look only; the file is gone after that whatever
+    /// it held. Taken only when a VPX that was open then is certainly still the same process (its id and its start
+    /// time): then a VPX was open all the while, and every score file that changed since was saved by a game.
+    /// Otherwise null, and the files are taken as they are now, as after any start.
+    /// </summary>
+    Baseline? TakeBaseline(HashSet<int> running)
+    {
+        if (_baselineTaken) return null;
+        _baselineTaken = true;
+        try
+        {
+            if (!File.Exists(BaselinePath)) return null;
+            var bytes = File.ReadAllBytes(BaselinePath);
+            File.Delete(BaselinePath);
+            if (JsonSerializer.Deserialize<Baseline>(bytes) is not { Vpx: not null, Dirs: not null, Stamps: not null, Bytes: not null, Check: not null } kept) return null;
+            foreach (var k in kept.Vpx.Where(k => running.Contains(k.Pid)))
+            {
+                var now = OpenVpx(k.Pid);
+                now?.Handle?.Dispose();
+                if (now?.StartedUtc == k.StartedUtc) return kept;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            try { File.Delete(BaselinePath); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return null;
+        }
     }
 
     /// <summary>
@@ -364,7 +487,7 @@ public sealed partial class SessionWatcher
         if (_check.Remove(path, out int times) && times == 0 && nvram?.Recheck(path) is { } found)
         {
             overwritten = found;
-            _check[path] = 1; // found twice in a row it is not that: the ROM itself resets the file (see DetectRejection)
+            _check[path] = 1; // see ScoreFileReplaced: found twice in a row it is the ROM itself (DetectRejection)
             problems.Add(found);
         }
 
@@ -384,6 +507,7 @@ public sealed partial class SessionWatcher
         // from here on this is what the file held before the next game
         before.Hold(path, stamp, o.After is null ? null : bytes);
         _saved[path] = saved;
+        _lastStir = Now();
         foreach (var v in _vpx.Values) v.Saves++;
         // with one VPX open, its next game begins after this save
         if (_vpx.Count == 1 && _vpx.Values.First().StartedUtc is { } started && started < saved) _since = saved;

@@ -77,7 +77,7 @@ public sealed class AutoUpdate(HttpClient http)
             if (stillIdle?.Invoke() == false)
             {
                 Deferred = true;
-                Log.Info($"[update] release {manifest.Version} is ready; a table started, so it is installed once it is closed");
+                Log.Info($"[update] release {manifest.Version} is ready; the VPin is in use, so it is installed when it is not");
                 return false;
             }
             Log.Good($"[update] release {manifest.Version} verified (this is {Version}); installing it");

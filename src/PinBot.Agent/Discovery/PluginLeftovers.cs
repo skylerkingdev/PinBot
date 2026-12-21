@@ -26,7 +26,9 @@ public static class PluginLeftovers
     /// PinBot's own: its plugin.cfg says so), the whole <c>[Plugin.PinBot]</c> section of every VPX settings file found
     /// (PinBot wrote that section and nobody else has one of that name, so it goes whatever its Enable says; nothing
     /// outside it is touched), and in PinBot's own folder the bridge folder and sessions.jsonl. Only while no VPX is
-    /// open: VPX holds its plugins and writes its settings file when it closes. True when nothing is left to do.
+    /// open: VPX holds its plugins and writes its settings file when it closes. A settings file that can't be changed
+    /// (read-only, not UTF-8) is tried once and left, with one log line: the section does nothing without the plugin.
+    /// True when nothing is left to do.
     /// </summary>
     public static bool Remove(IEnumerable<VpxSetup> setups, Func<bool> noVpx, string? appData = null)
     {
@@ -44,22 +46,25 @@ public static class PluginLeftovers
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 done = false;
-                Log.Warn($"[cleanup] PinBot's former VPX plugin could not be removed from {folder} ({ex.Message}): tried again later, or delete that folder yourself");
+                if (Told.Add(folder))
+                    Log.Warn($"[cleanup] PinBot's former VPX plugin could not be removed from {folder} ({ex.Message}): tried again later, or delete that folder yourself");
             }
         }
         foreach (var ini in settings.Where(File.Exists))
         {
             try
             {
-                if (WithoutSection(ReadText(ini).Text) is null) continue;
+                // most settings files never had the section: those are not read as text at all (one may not be UTF-8)
+                if (!Mentions(ini) || WithoutSection(ReadText(ini).Text) is null) continue;
                 if (!noVpx()) { done = false; continue; }
                 Rewrite(ini, WithoutSection);
                 Log.Info($"[cleanup] removed [{Section}] from {ini}");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
             {
-                done = false;
-                Log.Warn($"[cleanup] [{Section}] could not be removed from {ini} ({ex.Message}): it does nothing without the plugin");
+                // tried once and left as it is (read-only, not UTF-8, held by something): the cleanup still finishes
+                if (Told.Add(ini))
+                    Log.Warn($"[cleanup] [{Section}] could not be removed from {ini} ({ex.Message}): left there. It does nothing without the plugin");
             }
         }
         try
@@ -145,6 +150,24 @@ public static class PluginLeftovers
         if (end == lines.Count && lines[^1].Length == 0) end--;
         lines.RemoveRange(header, end - header);
         return string.Join(nl, lines);
+    }
+
+    /// <summary>Places a warning was already written about, so a place that keeps failing is named once.</summary>
+    static readonly HashSet<string> Told = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether the file's bytes hold the section's name at all, in any letter case.</summary>
+    static bool Mentions(string path)
+    {
+        byte[] bytes;
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var ms = new MemoryStream()) { fs.CopyTo(ms); bytes = ms.ToArray(); }
+        for (int i = 0; i + Section.Length <= bytes.Length; i++)
+        {
+            int k = 0;
+            while (k < Section.Length && (bytes[i + k] | 0x20) == (Section[k] | 0x20) && (char.IsAsciiLetter(Section[k]) || bytes[i + k] == Section[k])) k++;
+            if (k == Section.Length) return true;
+        }
+        return false;
     }
 
     static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);

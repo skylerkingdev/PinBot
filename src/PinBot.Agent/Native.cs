@@ -47,6 +47,21 @@ public static class Native
     [StructLayout(LayoutKind.Sequential)]
     struct PowerThrottlingState { public uint Version, ControlMask, StateMask; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LastInputInfo { public uint Size; public uint Time; }
+
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    /// <summary>
+    /// How long nobody has pressed a key or moved the mouse in this Windows session (what Windows itself goes by for
+    /// its screen saver). Zero when Windows can't say. Buttons wired as a game controller are not counted.
+    /// </summary>
+    public static TimeSpan Untouched()
+    {
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref info) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time)) : TimeSpan.Zero;
+    }
+
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int infoClass, ref PowerThrottlingState info, uint size);
     [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr process, nint min, nint max);

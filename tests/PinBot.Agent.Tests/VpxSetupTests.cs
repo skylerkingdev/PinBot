@@ -303,20 +303,6 @@ public class VpxSetupTests
         Assert.Null(new PinMameRegistration(null).NvramDir);
     }
 
-    // ---------------- table from LastTable ----------------
-
-    [Fact]
-    public void LastTable_is_read_from_the_settings_file()
-    {
-        var pc = new Pc();
-        var table = pc.Table(pc.Tables109);
-        var ini = Path.Combine(pc.Prefs, "VPinballX.ini");
-        Directory.CreateDirectory(pc.Prefs);
-        File.WriteAllText(ini, $"[Version]\r\nVPinball = 10907145\r\n[frontend]\r\n  LastTable  =  {table}  \r\n", new System.Text.UTF8Encoding(true));
-        Assert.Equal(table, VpxSetups.LastTable(ini));
-        Assert.Null(VpxSetups.LastTable(Path.Combine(pc.Root, "missing.ini")));
-    }
-
     // ---------------- inventory, sessions and competitions ----------------
 
     /// <summary>A PC where the same ROM's file exists in both the registered VPinMAME's and the plugin's NVRAM folders.</summary>

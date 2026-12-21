@@ -44,7 +44,7 @@ a small group of friends who play one curated collection.
 | Member | `/pinbot library unfollow` | Stops following. The tables stay and become the member's own |
 | Member | `/pinbot library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library" |
 
-- **Automatic** (the default): changes install by themselves while Visual Pinball is closed, followed by a short DM
+- **Automatic** (the default): changes install by themselves while nobody is playing, followed by a short DM
   ("Added 2 tables, updated 1").
 - **Manual:** a DM for each batch of changes, with **Install** and **Not now**, through the same offers as a
   member's own tables.
@@ -128,8 +128,12 @@ none, a table can only run from a `pinmame` folder of its own, so a follower mak
 
 ## Installing (follower's VPin)
 
-- Library work runs in a task of its own with its own connection, **only while Visual Pinball is closed**; it stops when
-  a table starts and continues afterwards where it stopped. PinBot still uses no disk or network during a game.
+- Library work runs in a task of its own with its own connection, **only while Visual Pinball is closed, or open with
+  nobody at the VPin** (no key pressed for five minutes, no VPX opened and no score file saved in that time). It stops
+  within seconds when a VPX starts or someone touches the VPin, and continues afterwards where it stopped. So a VPin
+  that keeps VPX open on its own wheel still gets the library. Windows does not count buttons wired as a game
+  controller: on such a VPin library work may run during a game, at low priority. A file VPX holds at that moment
+  waits for the next pass, as any file in use does.
 - **A file the VPin already has is adopted**: same place and same hash means nothing is downloaded. Most of a
   friend's first sync is this.
 - Downloads are written next to their destination as `*.pinbot-tmp` (the same drive, so the swap is a rename),
@@ -345,8 +349,8 @@ When PinBot can't tell:
   Discord has no certain owner: nobody is asked, and the folder is chosen on the VPin.
 - The VPin takes the answer only when it is one of the folders it named itself. A server can't point the library
   at any other folder.
-- The answer changes the note on the VPin's waiting request, so the VPin starts within seconds, the next time Visual
-  Pinball is closed.
+- The answer changes the note on the VPin's waiting request, so the VPin starts within seconds, the next time nobody
+  is playing.
 - `pinbot scan --library "<folder>"` on the VPin still works, for any folder. A running PinBot looks at
   `library.json` every 30 seconds and acts on a new choice without a restart. Before, it only saw the choice after
   a restart: the curator's VPin slept for an hour and a follower's did not wake at all.

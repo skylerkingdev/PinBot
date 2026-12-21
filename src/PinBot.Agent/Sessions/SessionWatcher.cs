@@ -171,15 +171,19 @@ public sealed partial class SessionWatcher(
         }
     }
 
-    /// <summary>With no VPX open for a while: install a newer signed release if the server has one.</summary>
+    /// <summary>
+    /// With no VPX open, or one open on a VPin nobody is using: install a newer signed release if the server has one.
+    /// The update changes nothing of VPX's, and a table that stops while PinBot restarts is still read
+    /// (<see cref="LeaveBaseline"/>).
+    /// </summary>
     async Task MaybeUpdateAsync(CancellationToken ct)
     {
-        if (updater is null || !_updatePending || !Quiet) return;
+        if (updater is null || !_updatePending || !Resting) return;
         _updatePending = false;
         try
         {
-            await updater.MaybeUpdateAsync(ct, () => Quiet && NoVpx());
-            if (updater.Deferred) _updatePending = true; // a VPX opened during the download: after it closes
+            await updater.MaybeUpdateAsync(ct, () => Resting && (VpxOpen || NoVpx()));
+            if (updater.Deferred) _updatePending = true; // the VPin came into use during the download: later
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or NotSupportedException)
         {
@@ -596,7 +600,7 @@ public sealed partial class SessionWatcher(
     /// </summary>
     void RefreshTables(bool afterGame = false)
     {
-        if (!Quiet && !afterGame) return;
+        if (!Resting && !afterGame) return;
         if (!afterGame) ReadChangedFolders();
         if (_tablesToRead.IsEmpty) return;
         var paths = _tablesToRead.Keys.ToList();
@@ -720,8 +724,9 @@ public sealed partial class SessionWatcher(
             try
             {
                 if (_vpx.Count > 0 && _vpx.Values.All(v => v.Handle != null))
-                    // a VPX is open: asleep until it closes, a score file is saved, or a competition arrives
-                    await WaitForExitOrWakeAsync(_resultsWaiting ? RetryInterval : null, ct);
+                    // a VPX is open: asleep until it closes, a score file is saved, a competition arrives, or it is
+                    // time to look whether the VPin is left alone
+                    await WaitForExitOrWakeAsync(_resultsWaiting && RetryInterval < RestLook() ? RetryInterval : RestLook(), ct);
                 else
                     await _wake.WaitAsync(PollInterval, ct);
 
@@ -735,6 +740,7 @@ public sealed partial class SessionWatcher(
                 Log.Error($"watch loop: {ex}");
             }
         }
+        LeaveBaseline();
         await watching;
     }
 
@@ -743,8 +749,8 @@ public sealed partial class SessionWatcher(
     {
         var (games, _) = await PassAsync(ct);
         await SyncPlayingAsync(ct);
-        // the library works in its own task, and only while no VPX is open
-        library?.SetIdle(Quiet);
+        // the library works in its own task, and only while no VPX is open or the VPin is left alone
+        library?.SetIdle(Resting);
 
         // event-driven, also while a VPX is open: a score file that was just saved, and the card's readiness
         TickIfDue();
@@ -756,12 +762,16 @@ public sealed partial class SessionWatcher(
             await MaybeSyncAsync(now: true, ct);
         }
         else if (VpxOpen && _resultsWaiting) await MaybeSyncAsync(now: false, ct); // results the server did not take yet
-        if (VpxOpen) return games;
+        if (VpxOpen && !Resting) return games;
 
-        // no VPX open: each step checks in-memory flags first and touches disk or network only when due
+        // no VPX open, or one open on a VPin nobody is using: each step checks in-memory flags first and touches disk
+        // or network only when due. What needs VPX closed (its own files) says so itself.
         ApplyLibraryChanges();
-        CheckRoots();
-        Rediscover();
+        if (!VpxOpen)
+        {
+            CheckRoots();
+            Rediscover();
+        }
         RefreshTables();
         await MaybeSyncAsync(now: false, ct);
         RemovePluginLeftovers();
