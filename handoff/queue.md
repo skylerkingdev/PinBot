@@ -54,6 +54,12 @@ Verify each finding on the code before acting.
 From the laptop follower test: a 38 GB first sync printed nothing for hours. Between the folder pick and the end-of-pass totals (LibraryWorker.cs, the lines that log "added N tables" and "N tables to get") the agent logs nothing.
 - One line per table as it is placed, in the window and the log, e.g. "[library] 12 of 154: Attack from Mars (Bally 1995), 214 MB". The same for moved and removed tables.
 - `/pinbot library` shows "getting 12 of 154" during a pass. Report progress at most once a minute, not per file. Reuse the existing report; no new message to anyone.
+- Amendment (user's idea): the download figures go in the same per-table line, nothing separate. E.g. "[library] 12 of 154: Attack from Mars (Bally 1995), 214 MB · 3.1 of 38 GB · 4.2 MB/s · about 2 h left".
+  - Speed is averaged over the pass so far, not per file, so it does not jump. Bytes adopted without a download don't count towards speed.
+  - Time left only once a few minutes of data exist.
+  - The same three figures in `/pinbot library`'s "getting 12 of 154" during a pass.
+  - At the end of the pass, the total downloaded and the average speed are added to the existing totals line.
+  - No stored history, no charts.
 - Keep it to that.
 
 ## Status 2026-12-22
