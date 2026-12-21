@@ -421,7 +421,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // the PC's name only where it stands alone: a PC called VPX must not turn "AFM.vpx" or a folder into "(this PC)"
         var name = System.Text.RegularExpressions.Regex.Escape(pc);
         foreach (var form in new[] { System.Text.RegularExpressions.Regex.Escape(System.Text.Json.JsonSerializer.Serialize(pc)[1..^1]), name }.Distinct())
-            text = System.Text.RegularExpressions.Regex.Replace(text, $@"(?<![\w.\\/-]){form}(?![\w\\/-]|\.\w)", "(this PC)",
+            // alone, as \\PC\share (also as JSON writes it) and as PC\user; never a folder of that name inside a path
+            text = System.Text.RegularExpressions.Regex.Replace(text, $@"(?:(?<![\w.\\/-])|(?<=(?<![\w.:\\/-])(?:\\{{2}}|\\{{4}}))){form}(?![\w/-]|\.\w)", "(this PC)",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         return text;
     }

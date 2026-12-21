@@ -177,6 +177,9 @@ public class HardeningTests
         Assert.Equal("paired as '(this PC)'\nVPin (this PC): C:\\vPinball\\Tables\\AFM.vpx with VPX-test and VPX.ini\n\"name\": \"(this PC)\"\nthe (this PC).",
             Commands.WithoutPersonalDetails(text, profile, "VPX"));
         Assert.Equal(@"C:\vPinball\PINBALL-PC\x on (this PC)", Commands.WithoutPersonalDetails(@"C:\vPinball\PINBALL-PC\x on PINBALL", profile, "PINBALL"));
+        // as a share and as an account, also as JSON writes them; a folder of that name inside a path stays
+        Assert.Equal(@"\\(this PC)\tables and (this PC)\Admin and ""\\\\(this PC)\\tables"" and D:\PINBALL\x and ""D:\\PINBALL\\x""",
+            Commands.WithoutPersonalDetails(@"\\PINBALL\tables and PINBALL\Admin and ""\\\\PINBALL\\tables"" and D:\PINBALL\x and ""D:\\PINBALL\\x""", profile, "PINBALL"));
     }
 
     [Theory]

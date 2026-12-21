@@ -205,6 +205,19 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
             .ToList();
 
     /// <summary>Uploads queued events in batches; removes each one the server answered. Returns how many remain.</summary>
+    /// <summary>Whether the PinBot server itself answers at this address right now (its open health address), not something in front of it.</summary>
+    public async Task<bool> ServerAnswersAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("healthz", ct));
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("status", out var status) && status.ValueKind == System.Text.Json.JsonValueKind.String && status.GetString() == "ok"
+                && doc.RootElement.TryGetProperty("release", out _);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException) { return false; }
+    }
+
     public async Task<int> FlushOutboxAsync(CancellationToken ct = default)
     {
         var pending = outbox.Pending();

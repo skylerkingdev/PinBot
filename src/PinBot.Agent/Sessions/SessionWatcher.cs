@@ -68,7 +68,9 @@ public sealed partial class SessionWatcher(
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
             if (ct.IsCancellationRequested) return;
-            if (Setup.NoLongerPaired(ex))
+            // only the PinBot server's own answer counts: a proxy or sign-in page in front of it that says 401 (and
+            // then does not let the server's open address through either) is the server being unreachable
+            if (Setup.NoLongerPaired(ex) && await sync.ServerAnswersAsync(ct))
             {
                 // not "unreachable": the server answered, and does not know this VPin. Said once, shown by status, and
                 // asked again now and then (a server put back from a backup knows it again). Score files: as ever.
@@ -523,13 +525,56 @@ public sealed partial class SessionWatcher(
         Wake();
     }
 
+    /// <summary>
+    /// Folders inside the table folders that were renamed, moved in or removed. Windows reports only the folder, not
+    /// the files inside, so the tables are looked at again: those whose file is gone, and those in the folder as it is
+    /// now. What PinBot learned about a moved table goes with it (<see cref="Inventory.Follow"/>), and so does a
+    /// competition file that was in place (the coordinator, asked at once).
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _foldersChanged = new(StringComparer.OrdinalIgnoreCase);
+
+    void TableFolderChanged(string path)
+    {
+        _foldersChanged[path] = 0;
+        Wake();
+    }
+
+    void ReadChangedFolders()
+    {
+        if (_foldersChanged.IsEmpty) return;
+        var folders = _foldersChanged.Keys.ToList();
+        foreach (var f in folders) _foldersChanged.TryRemove(f, out _);
+        var known = _tables.Select(t => t.TablePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var gone in known.Where(p => !File.Exists(p))) _tablesToRead[gone] = 0;
+        foreach (var folder in folders)
+        {
+            try
+            {
+                if (!Directory.Exists(folder)) continue;
+                foreach (var vpx in Directory.EnumerateFiles(folder, "*.vpx", SearchOption.AllDirectories))
+                    if (!known.Contains(vpx)) _tablesToRead[vpx] = 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // gone again, or closed: its tables show when played
+        }
+        _tickSoon = true; // a competition file that moved with its table is followed now, not at the next game
+    }
+
+    /// <summary>
+    /// Where the score files of a ROM's tables are now, for the coordinator; null while tables are waiting to be read
+    /// again (it then decides nothing about a file that moved).
+    /// </summary>
+    IReadOnlyList<string>? NvramFilesNow(string rom) => !_foldersChanged.IsEmpty || !_tablesToRead.IsEmpty ? null
+        : _tables.Where(t => t.NvPath is not null && string.Equals(t.Rom, rom, StringComparison.OrdinalIgnoreCase)).Select(t => t.NvPath!).ToList();
+
     /// <summary>A shared fix shows its whole change: larger ones are a new version of the table, not a fix.</summary>
     const int MaxFixDiff = 16_000;
 
     /// <summary>Re-reads only the tables that changed; the server hears about it only if the list really changed.</summary>
     void RefreshTables()
     {
-        if (_tablesToRead.IsEmpty || !Quiet) return;
+        if (!Quiet) return;
+        ReadChangedFolders();
+        if (_tablesToRead.IsEmpty) return;
         var paths = _tablesToRead.Keys.ToList();
         foreach (var p in paths) _tablesToRead.TryRemove(p, out _);
         var current = LocalState.Load();
@@ -655,6 +700,7 @@ public sealed partial class SessionWatcher(
             // the coordinator runs on this loop's thread, like everything that reads _active
             nvram.Replaced = path => { foreach (var s in _active.Values) s.ReplacedByPinBot.Add(path); };
             nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst));
+            nvram.WhereNow = NvramFilesNow;
             nvram.Recover();
             Log.Info($"competition NVRAM: journal at {nvram.Root}; a table's file changes only while that table is closed");
         }
@@ -766,6 +812,18 @@ public sealed partial class SessionWatcher(
                 w.Renamed += (_, e) => { TableFileChanged(e.OldFullPath); TableFileChanged(e.FullPath); };
                 w.EnableRaisingEvents = true;
                 watchers.Add(w);
+                // a folder renamed or moved: Windows says nothing about the table files inside it
+                var folders = new FileSystemWatcher(dir)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.DirectoryName,
+                    InternalBufferSize = 8192,
+                };
+                folders.Created += (_, e) => TableFolderChanged(e.FullPath);
+                folders.Deleted += (_, e) => TableFolderChanged(e.FullPath);
+                folders.Renamed += (_, e) => TableFolderChanged(e.FullPath);
+                folders.EnableRaisingEvents = true;
+                watchers.Add(folders);
                 // a new or replaced backglass changes the table's description (table-update posts), not its competitions
                 var b = new FileSystemWatcher(dir, "*.directb2s")
                 {

@@ -139,6 +139,7 @@ public class AgentServerTests
         var sync = new AgentSync(http, new Outbox(TempDir()));
         var ex = await Assert.ThrowsAsync<HttpRequestException>(() => sync.PushInventoryAsync([]));
         Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
+        Assert.True(await sync.ServerAnswersAsync()); // and it is the PinBot server that says so, not something in front of it
     }
 }
 

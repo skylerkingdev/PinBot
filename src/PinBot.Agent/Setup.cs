@@ -190,6 +190,13 @@ public static class Setup
         {
             using var http = link.CreateClient();
             http.Timeout = TimeSpan.FromSeconds(10);
+            // results of games that were not sent yet go first: after the goodbye the server takes nothing from this VPin
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                new Sync.AgentSync(http, new Sync.Outbox(OutboxDir)).FlushOutboxAsync(limit.Token).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or InvalidDataException or System.Text.Json.JsonException) { }
             using var r = http.DeleteAsync("api/v1/agent/cabinet").GetAwaiter().GetResult();
             return r.IsSuccessStatusCode;
         }
