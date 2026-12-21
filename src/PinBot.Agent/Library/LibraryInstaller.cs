@@ -189,6 +189,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         public string Vpx = vpx;
         public Kind Kind;
         public List<Item> Place = [];
+        /// <summary>Where the ROM goes when that is a pinmame folder of the table's own that this pass makes.</summary>
+        public string? OwnRom;
         public List<string> Retire = [];
         public List<(string Path, string Backup)> Retired = [];
         public string Place0 => (Table.Files.FirstOrDefault(f => f.Role == LibraryRoles.Table) ?? Table.Files[0]).Place;
@@ -270,8 +272,14 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             foreach (var f in shared)
             {
                 var dest = f.Role == LibraryRoles.Rom ? Path.Combine(pm.RomsDir, f.Place) : Path.Combine(pm.AltColorDir, f.Place.Replace('/', '\\'));
-                // like a table's place: never through a link that leads out of PinMAME's folder
-                if (LibraryCheck.LinkProblem(f.Role == LibraryRoles.Rom ? pm.RomsDir : pm.AltColorDir, f.Place) is not null) { kept = true; continue; }
+                // like a table's place: never through a link that leads out of PinMAME's folder (or, for a pinmame folder
+                // that is made here, out of the table's folder)
+                var folder = f.Role == LibraryRoles.Rom ? pm.RomsDir : pm.AltColorDir;
+                var linked = pm.Own && Path.GetDirectoryName(plan.Vpx) is { } tableDir
+                    ? LibraryCheck.LinkProblem(tableDir, Path.GetRelativePath(tableDir, folder).Replace('\\', '/') + "/" + f.Place)
+                    : LibraryCheck.LinkProblem(folder, f.Place);
+                if (linked is not null) { kept = true; continue; }
+                if (pm.Own && f.Role == LibraryRoles.Rom) plan.OwnRom = dest;
                 switch (Look(dest, f))
                 {
                     case Found.Missing: plan.Place.Add(new Item(f, dest, false)); break;
@@ -291,6 +299,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
 
     /// <summary>After a pass: tables whose ROM could not be placed, because it is not certain where this VPin keeps ROMs.</summary>
     public int RomMissing { get; private set; }
+    /// <summary>After a pass: tables whose ROM went into a <c>pinmame</c> folder of their own, made for it (<see cref="PinMamePlace.Own"/>).</summary>
+    public int OwnFolders { get; private set; }
     /// <summary>After a pass: tables for which a ROM or colour file of the member's own, with other content, was left as it is.</summary>
     public int RomKept { get; private set; }
 
@@ -301,7 +311,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public async Task<InstallOutcome> RunAsync(LibraryList list, bool install, IReadOnlySet<string>? forced = null, CancellationToken ct = default)
     {
         _later = false;
-        (RomMissing, RomKept) = (0, 0);
+        (RomMissing, RomKept, OwnFolders) = (0, 0, 0);
         _backupBytes.Clear();
         string? problem = null;
         string? held = install && AskBeforeMuch ? LosesMuch(list) : null;
@@ -503,6 +513,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 TableChanged?.Invoke(from, item.Dest);
             }
             else if (item.Replace) TableChanged?.Invoke(item.Dest, null);
+        }
+        // the table got a pinmame folder of its own: that is where its scores go from now on, so it is read again
+        if (plan.OwnRom is { } rom && plan.Place.Any(i => i.Dest == rom))
+        {
+            OwnFolders++;
+            TableChanged?.Invoke(plan.Vpx, null);
         }
         foreach (var (path, _) in retired) records.Files.Remove(path);
         plan.Retired = retired;

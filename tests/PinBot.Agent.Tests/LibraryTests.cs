@@ -434,18 +434,27 @@ public class LibraryWorkerTests
     /// <summary>One VPin: its own PinBot folder (PINBOT_HOME), table folder and PinMAME folder.</summary>
     sealed class VPin
     {
-        public string Home { get; } = TestData.TempDir();
-        public string Tables { get; } = TestData.TempDir();
+        public string Home { get; }
+        public string Tables { get; }
         public string PinMame { get; } = TestData.TempDir();
         public string Roms => Path.Combine(PinMame, "roms");
         public List<TableInfo> Known = [];
         public LibraryWorker Worker { get; }
 
-        public VPin(FakeServer server, bool pinmame = true)
+        /// <param name="plugin">VPX 10.9's PinMAME plugin: true with PinMAMEPath set to this VPin's PinMAME folder, false
+        /// with no PinMAME folder at all (PinMAMEPath empty, no VPinMAME registered); null: a VPX without the plugin</param>
+        /// <param name="same">the VPin this one is, after a restart: its PinBot folder and its tables</param>
+        public VPin(FakeServer server, bool pinmame = true, bool? plugin = null, VPin? same = null)
         {
+            (Home, Tables) = (same?.Home ?? TestData.TempDir(), same?.Tables ?? TestData.TempDir());
             if (pinmame) Directory.CreateDirectory(Roms);
-            var setup = new VpxSetup(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null,
-                PinMame, Roms);
+            var launch = new VpxLaunch(@"C:\vpx\VPinballX64.exe");
+            var setup = plugin switch
+            {
+                true => new VpxSetup(launch, new Version(10, 9), null, true, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
+                false => new VpxSetup(launch, new Version(10, 9), null, true, null, "test", [Tables], "PinMAMEPath is empty and VPinMAME is not registered"),
+                null => new VpxSetup(launch, null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
+            };
             Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: [setup]), () => Known);
             Worker.SetIdle(true, int.MaxValue); // whatever runs on the test machine
         }
@@ -712,6 +721,87 @@ public class LibraryWorkerTests
         await bare.PassAsync(LibraryVPin.Follower, 2);
         Assert.Equal("table AFM", bare.Read("AFM.vpx"));
         Assert.Empty(Directory.GetFileSystemEntries(bare.PinMame));
+    }
+
+    /// <summary>
+    /// A VPX 10.9 with no PinMAME folder of its own (PinMAMEPath empty, no VPinMAME registered) can only run a table
+    /// from a pinmame folder next to it. A follower makes that folder with the ROM, so the table starts and its
+    /// scores have one certain place. A VPin that has a PinMAME folder keeps using it.
+    /// </summary>
+    [Fact]
+    public async Task A_follower_without_a_PinMAME_folder_gets_each_ROM_in_the_tables_own_pinmame_folder()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        curator.Put("AFM/AFM.vpx", "table AFM");
+        curator.Uses("AFM/AFM.vpx", "afm_113b");
+        curator.Put("MM/MM.vpx", "table MM");
+        curator.Uses("MM/MM.vpx", "mm_109c");
+        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom afm_113b");
+        File.WriteAllText(Path.Combine(curator.Roms, "mm_109c.zip"), "rom mm_109c");
+        Directory.CreateDirectory(Path.Combine(curator.PinMame, "altcolor", "afm_113b"));
+        File.WriteAllText(Path.Combine(curator.PinMame, "altcolor", "afm_113b", "pin2dmd.pal"), "palette");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+
+        // no certain folder: the table's own pinmame\roms is made, with the colour files beside it
+        var follower = new VPin(server, pinmame: false, plugin: false);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 2, Added: 2), server.Reports[^1]); // no table came without its ROM
+        Assert.Equal("rom afm_113b", follower.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal("palette", follower.Read("AFM/pinmame/altcolor/afm_113b/pin2dmd.pal"));
+        Assert.Equal("rom mm_109c", follower.Read("MM/pinmame/roms/mm_109c.zip"));
+        Assert.Empty(Directory.GetFileSystemEntries(follower.PinMame));
+        // which gives the table's scores their one certain place, and the table is read again
+        Assert.Equal(follower.At("AFM/pinmame/nvram"), VpxSetups.TableLocalNvram(follower.At("AFM/AFM.vpx")));
+        Assert.Contains((follower.At("AFM/AFM.vpx"), (string?)null), follower.Worker.TakeTableChanges());
+        // once made, it is a table's own folder like any other: nothing is fetched or reported again
+        var (reports, downloads) = (server.Reports.Count, server.Downloads);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "again");
+        Assert.Equal((reports, downloads), (server.Reports.Count, server.Downloads));
+        Assert.Empty(follower.Worker.TakeTableChanges());
+
+        // a VPin with a PinMAME folder (PinMAMEPath) keeps using it: no folder is made next to its tables
+        var shared = new VPin(server, plugin: true);
+        await shared.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", File.ReadAllText(Path.Combine(shared.Roms, "afm_113b.zip")));
+        Assert.Equal("palette", File.ReadAllText(Path.Combine(shared.PinMame, "altcolor", "afm_113b", "pin2dmd.pal")));
+        Assert.False(Directory.Exists(shared.At("AFM/pinmame")));
+        Assert.Empty(shared.Worker.TakeTableChanges());
+
+        // a table's own pinmame\roms that is already there (brought along with the table) is used as before, and a
+        // ROM in it that is the library's is adopted, not fetched
+        var moved = new VPin(server, pinmame: false, plugin: false);
+        moved.Put("AFM/AFM.vpx", "table AFM");
+        moved.Put("AFM/pinmame/roms/afm_113b.zip", "rom afm_113b");
+        moved.Put("MM/pinmame/roms/mm_109c.zip", "the member's own rom");
+        downloads = server.Downloads;
+        await moved.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 2, Added: 1, RomKept: 1), server.Reports[^1]);
+        Assert.Equal("the member's own rom", moved.Read("MM/pinmame/roms/mm_109c.zip"));
+        Assert.Equal(2, server.Downloads - downloads); // MM.vpx and AFM's colour file
+    }
+
+    /// <summary>A VPin that followed before PinBot made such folders has the tables and no ROMs: it gets the ROMs alone.</summary>
+    [Fact]
+    public async Task Tables_that_came_without_their_ROM_get_it_at_the_next_pass_without_being_fetched_again()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        curator.Put("AFM/AFM.vpx", "table AFM");
+        curator.Uses("AFM/AFM.vpx", "afm_113b");
+        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom afm_113b");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+
+        var before = new VPin(server, pinmame: false); // as it was: nowhere certain for the ROM
+        await before.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1, RomMissing: 1), server.Reports[^1]);
+        var downloads = server.Downloads;
+
+        var now = new VPin(server, pinmame: false, plugin: false, same: before);
+        await now.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", now.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(1, server.Downloads - downloads); // the ROM alone
+        Assert.Equal(new LibraryReport(1, Same: 1), server.Reports[^1]); // and /pinbot library no longer says a ROM is missing
     }
 
     [Fact]

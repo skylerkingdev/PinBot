@@ -418,7 +418,9 @@ public class VpxSetupTests
         Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, null, inst, tables, [], [playedNv])); // started on the wheel
         // and its ROM and colour files, for the library, are its own too
         Assert.Equal(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "roms"), PinBot.Agent.Library.PinMameFolders.For(played, inst)?.RomsDir);
-        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, inst));
+        // a table without one can only ever run from one of its own: that is its place, not there yet (a follower makes it)
+        Assert.Equal(new(Path.Combine(Path.GetDirectoryName(bare)!, "pinmame", "roms"), Path.Combine(Path.GetDirectoryName(bare)!, "pinmame", "altcolor"), Own: true),
+            PinBot.Agent.Library.PinMameFolders.For(bare, inst));
 
         // the same tables in a folder VPX's settings do not name (no TableFolders): still their own folder alone
         var loose = new Installations([], [pc.Tables109], [], [], SetupList: [setup with { TableDirs = [] }], Registration: none);
