@@ -386,6 +386,7 @@ public class VpxSetupTests
         Assert.Equal(ini, setup.IniPath);
         Assert.True(setup.UsesPlugin);
         Assert.Contains("not registered", setup.Problem); // still true, for a table without its own folder
+        Assert.True(setup.NoPinMame);
 
         // played before (its own nvram folder has the file), never played (no nvram folder yet), and one with no pinmame folder
         var played = pc.Table(pc.Tables109, "Played");
@@ -444,6 +445,9 @@ public class VpxSetupTests
         Assert.False(relative.Certain);
         Assert.Equal(playedNv, relative.NvramFor(played));
         Assert.Null(relative.NvramFor(bare));
+        // and it may well work (a shortcut that starts VPX in its folder): no folder is made for the library's ROM
+        Assert.False(relative.NoPinMame);
+        Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, new Installations([], [pc.Tables109], [], [], SetupList: [relative], Registration: none)));
         // a settings file that can't tell whether the plugin is on at all says nothing about any table
         Assert.Null((setup with { UsesPlugin = false }).NvramFor(played));
     }

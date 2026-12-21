@@ -452,7 +452,7 @@ public class LibraryWorkerTests
             var setup = plugin switch
             {
                 true => new VpxSetup(launch, new Version(10, 9), null, true, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
-                false => new VpxSetup(launch, new Version(10, 9), null, true, null, "test", [Tables], "PinMAMEPath is empty and VPinMAME is not registered"),
+                false => new VpxSetup(launch, new Version(10, 9), null, true, null, "test", [Tables], "PinMAMEPath is empty and VPinMAME is not registered", NoPinMame: true),
                 null => new VpxSetup(launch, null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
             };
             Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: [setup]), () => Known);

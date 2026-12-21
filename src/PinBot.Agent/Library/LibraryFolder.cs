@@ -275,8 +275,9 @@ public static class PinMameFolders
     /// they are not certain: then no ROM is read or placed, never a guess. A table in a VPX setup's own table folders
     /// uses that setup's PinMAME; any other table must get the same answer from every VPX setup here. With VPX 10.9's
     /// PinMAME plugin a table's own <c>pinmame</c> folder (with <c>roms</c>) wins. The ROM folder must exist, with one
-    /// exception: a setup with the plugin that has no PinMAME folder of its own (PinMAMEPath empty or relative, and
-    /// no VPinMAME registered). Its tables can only ever run from a <c>pinmame</c> folder of their own, so that is
+    /// exception: a setup with the plugin that has no PinMAME folder at all (<see cref="Discovery.VpxSetup.NoPinMame"/>:
+    /// PinMAMEPath empty and no VPinMAME registered). Its tables can only ever run from a <c>pinmame</c> folder of
+    /// their own, so that is
     /// the place (<see cref="PinMamePlace.Own"/>), and a follower makes it. A setup that has a PinMAME folder keeps
     /// using it: a new folder next to a table would take that table away from the scores and settings it has there.
     /// </summary>
@@ -289,8 +290,8 @@ public static class PinMameFolders
         {
             if (s.UsesPlugin && Path.GetDirectoryName(vpxPath) is { } dir && Directory.Exists(Path.Combine(dir, "pinmame", "roms")))
                 places.Add(new(Path.Combine(dir, "pinmame", "roms"), Path.Combine(dir, "pinmame", "altcolor")));
-            // with the plugin, a setup's problem is only ever that it has no PinMAME folder of its own (VpxSetup.NvramFor)
-            else if (s.UsesPlugin && s.Problem is not null && Path.GetDirectoryName(vpxPath) is { } own)
+            // nothing else this VPX could use. A relative PinMAMEPath is not that: it may well work, so it stays "not sure"
+            else if (s.UsesPlugin && s.NoPinMame && Path.GetDirectoryName(vpxPath) is { } own)
                 places.Add(new(Path.Combine(own, "pinmame", "roms"), Path.Combine(own, "pinmame", "altcolor"), Own: true));
             else if (s.Problem is not null || s.PinMameDir is null || s.RomsDir is null) return null;
             else places.Add(new(s.RomsDir, Path.Combine(s.PinMameDir, "altcolor")));

@@ -226,11 +226,15 @@ Built as designed, except:
 - **On a follower** the ROM goes to the ROM folder of the VPX setup whose table folder holds the library folder.
   If that is not certain (several setups that disagree, no ROM folder), the tables are installed without ROMs.
   A table's own `pinmame\roms` folder is used when it already exists.
-- **A follower whose VPX 10.9 has no PinMAME folder** (`PinMAMEPath` is empty and no VPinMAME is installed) gets
-  each ROM in `pinmame\roms` next to its table, with the colour files beside it. PinBot makes that folder. It is
-  the only place such a VPX looks, and the table's high scores then go to `pinmame\nvram` next to it. Tables that
-  were installed without their ROM before get it at the next pass; the tables are not fetched again. A follower
-  with a PinMAME folder keeps using it, and no folder is made next to its tables.
+- **A follower whose VPX 10.9 has no PinMAME folder at all** (`PinMAMEPath` is empty, no VPinMAME is installed and
+  none of its settings are left) gets each ROM in `pinmame\roms` next to its table, with the colour files beside
+  it. PinBot makes that folder. It is the only place such a VPX looks, and the table's high scores then go to
+  `pinmame\nvram` next to it. Tables that were installed without their ROM before get it at the next pass; the
+  tables are not fetched again. In manual mode nothing is written without the member's yes, so there the ROM
+  comes with that table's next install. A follower with a PinMAME folder keeps using it, and no folder is made
+  next to its tables. A relative `PinMAMEPath` stays "not certain": nothing is placed and nothing is made.
+- **When such a table moves in the library**, the folder PinBot made stays where it was, with its high scores.
+  The table starts fresh at its new place, as it does on the curator's VPin.
 - **A ROM or colour file that is already there with other content** is left alone. `/pinbot library` says how
   many tables that is, and how many came without their ROM (added with step 4).
 - **Backups** are `library-backups\<date-time>\…` in the library folder (and in the ROM folder for a replaced
