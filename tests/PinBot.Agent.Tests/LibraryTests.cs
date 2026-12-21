@@ -1386,19 +1386,49 @@ public class LibraryWorkerTests
             Assert.Null(server.Published);
 
             // what `pinbot scan --library DIR` does
-            var store = LibraryStore.Load();
-            store.Folder = a;
-            store.Save();
+            LibraryStore.Choose(a);
             for (int i = 0; i < 100 && server.Published is null; i++) await Task.Delay(50);
             Assert.Equal("A", Assert.Single(LibraryList.Parse(server.Published!.List.List)!.Tables).Name);
 
             // choosing another folder later is seen the same way; that it would take every table out of the library
             // is still the curator's to confirm
-            store = LibraryStore.Load();
-            store.Folder = b;
-            store.Save();
+            // (at once, while the running PinBot may still be saving what it published: neither undoes the other)
+            LibraryStore.Choose(b);
             for (int i = 0; i < 100 && server.Reports.Count < 2; i++) await Task.Delay(50);
             Assert.Contains("1 of 1 tables would be removed", server.Reports[^1].Problem);
+            var kept = LibraryStore.Load();
+            Assert.Equal((b, 1L), (kept.Folder, kept.Number));
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+    }
+
+    /// <summary>`pinbot scan --library` and the running PinBot write library.json at the same moment: both are kept.</summary>
+    [Fact]
+    public void A_folder_chosen_on_the_VPin_is_not_undone_by_a_save_that_started_before_it()
+    {
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
+        try
+        {
+            LibraryStore.Choose(@"C:\One");
+            var running = LibraryStore.Load();       // the running PinBot reads,
+            LibraryStore.Choose(@"C:\Two");          // the owner chooses,
+            running.Number = 7;
+            running.Save();                          // and the running PinBot saves what it did meanwhile
+            var now = LibraryStore.Load();
+            Assert.Equal((@"C:\Two", 7L), (now.Folder, now.Number));
+
+            // a folder the running PinBot found by itself is saved as before
+            var first = new LibraryStore { Folder = @"C:\Found" };
+            Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
+            first.Save();
+            Assert.Equal(@"C:\Found", LibraryStore.Load().Folder);
+
+            // many writers at once: no save fails, and the last choice stands
+            Parallel.For(0, 40, i => { if (i % 2 == 0) LibraryStore.Choose($@"C:\T{i}"); else { var s = LibraryStore.Load(); s.SeenNumber = i; s.Save(); } });
+            LibraryStore.Choose(@"C:\Last");
+            Assert.Equal(@"C:\Last", LibraryStore.Load().Folder);
+            Assert.Empty(Directory.GetFiles(LocalState.Dir, "*.tmp"));
         }
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }

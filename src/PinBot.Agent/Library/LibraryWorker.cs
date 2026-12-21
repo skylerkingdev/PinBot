@@ -32,7 +32,17 @@ public sealed class LibraryStore
     public static string FilePath => Path.Combine(LocalState.Dir, "library.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
+    /// <summary>The folder the file named when this was read: a save tells from it whether the folder was chosen meanwhile.</summary>
+    string? _loadedFolder;
+
     public static LibraryStore Load()
+    {
+        var store = Read();
+        store._loadedFolder = store.Folder;
+        return store;
+    }
+
+    static LibraryStore Read()
     {
         try
         {
@@ -46,12 +56,58 @@ public sealed class LibraryStore
         catch (FileNotFoundException) { return new(); }
     }
 
-    public void Save()
+    /// <summary>
+    /// Saves what the running PinBot knows. A folder that was chosen on the VPin since this was read
+    /// (<see cref="Choose"/>, by <c>pinbot scan --library</c> in another process) is kept: the owner's choice is never
+    /// undone by a save that started before it.
+    /// </summary>
+    public void Save() => Locked(() =>
+    {
+        var onDisk = Read().Folder;
+        if (!string.Equals(onDisk, _loadedFolder, StringComparison.OrdinalIgnoreCase)) Folder = onDisk;
+        Write();
+    });
+
+    /// <summary>The owner's choice of the library folder: changes nothing else in the file, whatever the running PinBot saves meanwhile.</summary>
+    public static void Choose(string folder) => Locked(() =>
+    {
+        var store = Read();
+        store.Folder = folder;
+        store.Write();
+    });
+
+    void Write()
     {
         Directory.CreateDirectory(LocalState.Dir);
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
-        File.Move(tmp, FilePath, overwrite: true);
+        var tmp = $"{FilePath}.{Environment.ProcessId}-{Environment.CurrentManagedThreadId}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+            for (int tries = 0; ; tries++)
+            {
+                try { File.Move(tmp, FilePath, overwrite: true); break; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && tries < 20) { Thread.Sleep(25); } // read or replaced this moment
+            }
+            _loadedFolder = Folder;
+        }
+        finally { try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+    }
+
+    /// <summary>
+    /// One writer at a time, across processes (a lock file next to library.json). A lock that can't be had within two
+    /// seconds is not waited for: the library must never stop PinBot.
+    /// </summary>
+    static void Locked(Action write)
+    {
+        Directory.CreateDirectory(LocalState.Dir);
+        FileStream? held = null;
+        for (int tries = 0; tries < 40 && held is null; tries++)
+        {
+            try { held = new FileStream(FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(50); }
+        }
+        try { write(); }
+        finally { held?.Dispose(); }
     }
 
     /// <summary>The curator key of this VPin, made the first time it is needed. A key this Windows user can't read is replaced.</summary>

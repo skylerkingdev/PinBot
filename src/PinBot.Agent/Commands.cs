@@ -22,10 +22,9 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // the folder a community's library uses (docs/LIBRARY.md): asked for only when this VPin has several table folders
         if (Opt("library") is { } libraryDir)
         {
-            var store = PinBot.Agent.Library.LibraryStore.Load();
-            store.Folder = Path.GetFullPath(libraryDir).TrimEnd('\\');
-            store.Save();
-            Log.Info($"library folder: {store.Folder}{(Directory.Exists(store.Folder) ? "" : " (does not exist)")}");
+            var chosen = Path.GetFullPath(libraryDir).TrimEnd('\\');
+            PinBot.Agent.Library.LibraryStore.Choose(chosen);
+            Log.Info($"library folder: {chosen}{(Directory.Exists(chosen) ? "" : " (does not exist)")}");
         }
 
         var inst = Installations.Discover(state.TableDirs, state.VpxDirs, state.VpxLaunches);
