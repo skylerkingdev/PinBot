@@ -54,6 +54,7 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 |---|---|
 | `pinbot status` | Pairing, whether PinBot runs and starts with Windows, its release, competitions |
 | `pinbot scan --vpx DIR --tables DIR` | Point PinBot at VPX and your tables, if it found none (remembered) |
+| `pinbot scan --library DIR` | Choose the table folder your community's library uses. Only needed when you have several table folders and did not answer PinBot's question in Discord |
 | `pinbot report` | Logs and state in one zip on the desktop, to attach to a bug report (never your server credential) |
 | `pinbot pair LINE` | Pair again with the line from `/pinbot pair` (or `pinbot pair URL CODE [--name NAME]`) |
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |

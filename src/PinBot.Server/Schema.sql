@@ -398,3 +398,15 @@ CREATE INDEX IF NOT EXISTS library_install_cabinet ON library_install (cabinet_i
 -- /pinbot library: tables whose ROM it could not place, and tables that keep a ROM or colour file of the member's own.
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_missing int NOT NULL DEFAULT 0;
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_kept int NOT NULL DEFAULT 0;
+
+-- v29: Library (docs/LIBRARY.md): a VPin with several table folders that can't tell which is the library's names them
+-- (folders: ["C:\\Tables", ...]) and its owner chooses one in Discord. One question per VPin; `chosen` is always one of
+-- `folders`. The row goes once the VPin reports that it has its folder.
+CREATE TABLE IF NOT EXISTS library_folder (
+    id             bigserial PRIMARY KEY,
+    cabinet_id     text NOT NULL UNIQUE REFERENCES cabinet (id),
+    folders        jsonb NOT NULL,
+    state          text NOT NULL CHECK (state IN ('new', 'asked', 'answered')),
+    chosen         text,
+    created_at_utc timestamptz NOT NULL
+);

@@ -53,8 +53,9 @@ a small group of friends who play one curated collection.
 ## What is in the library
 
 **One library folder per VPin.** The agent knows several table folders (`Installations.TableDirs`, which can include
-the folder VPX last opened). The library uses exactly one: found by itself when there is only one candidate, otherwise
-the owner is asked once. On the curator's VPin it is what gets published; on a follower's it is where tables go.
+the folder VPX last opened). The library uses exactly one. PinBot finds it by itself when there is only one, when
+only one has tables in it, or when exactly one is a table folder VPX itself is set to show. Otherwise the VPin's owner
+is asked once, in Discord. On the curator's VPin it is what gets published; on a follower's it is where tables go.
 
 Every table under the curator's library folder is in the library, except in a folder whose name starts with `_`, or
 that holds a file named `nosync`; that folder and everything under it stay out.
@@ -192,8 +193,8 @@ Built as designed, except:
 - **What is listed.** Each table's `.vpx`, its `.directb2s` and `.vbs` beside it, and its `.ini`. The `.ini` is
   listed but never makes a table "differ", because it is the follower's own. ROMs, colour files and playlists are
   not listed yet: they come with step 2 and 4. A follower refuses a list with a kind of file it does not know.
-- **The library folder** is chosen by itself when the VPin has one table folder. With several, nothing is listed
-  until one is named with `pinbot scan --library "<folder>"`. There is no question in Discord yet.
+- **The library folder** is chosen by itself when the VPin has one table folder. With several, see "The library
+  folder on a VPin with several table folders" below.
 - **A list that lost much** is not published, and `/pinbot library` says why. There is no direct message and no way
   to confirm it yet: the list goes out again once the tables are back or fewer than a fifth are gone.
 - **A changed curator key** is taken from the server and written to the VPin's log. Members are not told in a
@@ -311,6 +312,36 @@ Built as designed, except:
 - **ROM and colour places** are checked for links out of PinMAME's folders, like table places. A folder named
   `library-backups` is no place in a list, and the curator's VPin does not list what is in one.
 - **At most 100 questions** are kept for one VPin.
+
+### The library folder on a VPin with several table folders
+
+A folder inside another table folder never counts on its own. Among the rest, PinBot picks by itself only when
+nothing speaks for another folder:
+
+1. **Only one of them has a table in it.** An empty folder is nobody's collection. Tables in folders the library
+   leaves out (`_…`, `nosync`) do not count.
+2. **Exactly one of them is a table folder VPX is set to show** (`[Frontend] TableFolders` in the settings file of
+   a VPX found on the VPin). That is the owner's own setting in VPX, not a guess from a folder's name.
+
+PinBot does not go by which folder was used last, which is newer or which has more tables: a second folder is
+often a new collection being built, and a wrong pick on the curator's VPin would publish the wrong tables. A pick
+is written to `library.json` and never changes by itself.
+
+When PinBot can't tell:
+
+- The VPin installs and publishes nothing. It tells the server its folders (at most 5), and `/pinbot library`
+  shows why it waits.
+- The server sends the VPin's owner one direct message with the folders, one button each. Only the owner can
+  answer. The same folders are never asked about twice.
+- The VPin takes the answer only when it is one of the folders it named itself. A server can't point the library
+  at any other folder.
+- The answer changes the note on the VPin's waiting request, so the VPin starts within seconds, the next time no
+  table is running.
+- `pinbot scan --library "<folder>"` on the VPin still works, for any folder. A running PinBot looks at
+  `library.json` every 30 seconds and acts on a new choice without a restart. Before, it only saw the choice after
+  a restart: the curator's VPin slept for an hour and a follower's did not wake at all.
+- Changing the folder of a curator's VPin that has already published is still held back when it would take more
+  than a fifth of the tables out of the library. The curator confirms that in Discord, as before.
 
 ## Open points
 

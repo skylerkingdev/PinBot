@@ -14,8 +14,9 @@ namespace PinBot.Server.Library;
 /// <param name="Files">the files of the current list (SHA-256 and size): the only ones served</param>
 /// <param name="Confirmed">the hash of a held-back list the curator said to publish anyway</param>
 /// <param name="Answers">goes up when a member answers a library question in Discord, so their VPin looks again</param>
+/// <param name="FolderAnswers">the VPins whose owner chose their library folder in Discord (and the question's number), until the VPin has taken it</param>
 public sealed record LibraryState(string? Curator, string? PublicKey, long Number, IReadOnlyDictionary<string, string> Followers,
-    IReadOnlyDictionary<string, long> Files, string? Confirmed = null, long Answers = 0)
+    IReadOnlyDictionary<string, long> Files, string? Confirmed = null, long Answers = 0, IReadOnlyDictionary<string, long>? FolderAnswers = null)
 {
     public static readonly LibraryState Off = new(null, null, 0, new Dictionary<string, string>(), new Dictionary<string, long>());
 
@@ -26,12 +27,16 @@ public sealed record LibraryState(string? Curator, string? PublicKey, long Numbe
         !On ? null : cabinet == Curator ? LibraryVPin.Curator : Followers.ContainsKey(cabinet) ? LibraryVPin.Follower : null;
 
     /// <summary>What a VPin's waiting request carries besides the number: when it changes, the VPin looks at the library again.</summary>
-    public string? NoteFor(string cabinet) => RoleOf(cabinet) switch
+    public string? NoteFor(string cabinet)
     {
-        LibraryVPin.Curator => Confirmed,
-        LibraryVPin.Follower => $"{Followers[cabinet]}:{Answers}",
-        _ => null,
-    };
+        var folder = FolderAnswers is not null && FolderAnswers.TryGetValue(cabinet, out var question) ? $"folder:{question}" : null;
+        return RoleOf(cabinet) switch
+        {
+            LibraryVPin.Curator => Confirmed ?? folder,
+            LibraryVPin.Follower => $"{Followers[cabinet]}:{Answers}{(folder is null ? "" : ":" + folder)}",
+            _ => null,
+        };
+    }
 }
 
 public enum PublishResult { Stored, Off, NotCurator, Invalid, BadSignature, NotNewer, TooLarge, NoSpace, FilesMissing }
@@ -158,8 +163,10 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             """, new { curator })).ToDictionary(f => f.Cabinet, f => f.Mode);
         var files = list is { } l && LibraryList.Parse(l.List) is { } parsed ? FilesOf(parsed) ?? [] : [];
         var confirmed = await Settings.GetAsync(conn, Settings.LibraryConfirmed);
+        var folders = (await conn.QueryAsync<(string Cabinet, long Id)>("SELECT cabinet_id, id FROM library_folder WHERE state = 'answered'"))
+            .ToDictionary(f => f.Cabinet, f => f.Id);
         _state = new LibraryState(curator, list?.PublicKey, list?.Number ?? 0, followers, files,
-            string.IsNullOrEmpty(confirmed) ? null : confirmed, Interlocked.Read(ref _answers));
+            string.IsNullOrEmpty(confirmed) ? null : confirmed, Interlocked.Read(ref _answers), folders);
     }
 
     /// <summary>After a change: memory follows the database, and waiting VPins hear about it within seconds.</summary>
@@ -201,6 +208,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         if (cabinet is not null) await conn.ExecuteAsync("DELETE FROM library_follow WHERE cabinet_id = @cabinet", new { cabinet }, tx);
         // what members were asked belongs to the list that is gone
         if (dropped > 0 || cabinet is null) await conn.ExecuteAsync("DELETE FROM library_install", transaction: tx);
+        if (cabinet is null) await conn.ExecuteAsync("DELETE FROM library_folder", transaction: tx);
         await conn.ExecuteAsync("""
             INSERT INTO setting (key, value) VALUES (@curatorKey, @curator), (@holdKey, ''), (@holdShaKey, ''), (@askedKey, ''), (@confirmedKey, '')
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
@@ -343,6 +351,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         // followers took the old key from this server: each member is told that it changed
         if (keyBefore is not null && keyBefore != req.PublicKey)
             await conn.ExecuteAsync("UPDATE library_follow SET key_notice = @key", new { key = UpdateSigning.ShortKey(req.PublicKey) });
+        await conn.ExecuteAsync("DELETE FROM library_folder WHERE cabinet_id = @cabinet", new { cabinet }); // it has its folder
         _plan = null;
         await ChangedAsync(conn);
         Tidy(files.Keys.ToHashSet());
@@ -373,6 +382,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     public async Task ReportAsync(NpgsqlConnection conn, string cabinet, string role, LibraryReport r, DateTime now)
     {
         var problem = Short(r.Problem);
+        await FolderQuestionAsync(conn, cabinet, problem is null ? null : r.Folders, now);
         if (role == LibraryVPin.Curator)
         {
             // a held list the curator can confirm names its hash; anything else (a full disk, no folder) is only shown
@@ -397,6 +407,86 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         });
         if (r.Added > 0 || r.Updated > 0 || r.Removed > 0) Wake();
         if (problem is null) await OfferAsync(conn, cabinet, r, now);
+    }
+
+    // ---------------- which folder is the library's on a VPin with several ----------------
+
+    /// <summary>The most folders a VPin's owner is given to choose from: one row of buttons.</summary>
+    public const int MaxFolders = 5;
+    public const string FolderButton = "lib:folder";
+
+    static List<string> Folders(string json) => System.Text.Json.JsonSerializer.Deserialize<List<string>>(json) ?? [];
+
+    /// <summary>
+    /// From a VPin's report: it has several table folders and can't tell which is the library's, so its owner is asked
+    /// once per set of folders. A report without them means the VPin has its folder: the question is gone.
+    /// </summary>
+    async Task FolderQuestionAsync(NpgsqlConnection conn, string cabinet, IReadOnlyList<string>? reported, DateTime now)
+    {
+        var folders = (reported ?? []).Where(f => f is { Length: > 0 and <= 260 } && !f.Contains('\n')).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxFolders).ToList();
+        if (folders.Count < 2)
+        {
+            if (await conn.ExecuteAsync("DELETE FROM library_folder WHERE cabinet_id = @cabinet", new { cabinet }) > 0) await ReloadAsync(conn);
+            return;
+        }
+        var json = System.Text.Json.JsonSerializer.Serialize(folders);
+        // other folders than asked about before: that question, and its answer, are void (its buttons name a row that is gone)
+        var gone = await conn.ExecuteAsync("DELETE FROM library_folder WHERE cabinet_id = @cabinet AND folders <> @json::jsonb", new { cabinet, json });
+        var added = await conn.ExecuteAsync("""
+            INSERT INTO library_folder (cabinet_id, folders, state, created_at_utc) VALUES (@cabinet, @json::jsonb, 'new', @now)
+            ON CONFLICT (cabinet_id) DO NOTHING
+            """, new { cabinet, json, now });
+        if (gone > 0) await ReloadAsync(conn);
+        if (added > 0) Wake();
+    }
+
+    /// <summary>The folder this VPin's owner chose, or null while they have not.</summary>
+    public async Task<string?> FolderChoiceAsync(NpgsqlConnection conn, string cabinet) =>
+        await conn.ExecuteScalarAsync<string?>("SELECT chosen FROM library_folder WHERE cabinet_id = @cabinet AND state = 'answered'", new { cabinet });
+
+    /// <summary>A folder's button on the question. Only the VPin's owner decides, and only among the folders the VPin named.</summary>
+    public async Task<string> FolderAnswerAsync(NpgsqlConnection conn, long id, int index, string userId)
+    {
+        var row = await conn.QueryFirstOrDefaultAsync<(string Name, string? Owner, string Folders)?>(
+            $"SELECT c.name, {Players.OwnerOf("c")}, q.folders::text FROM library_folder q JOIN cabinet c ON c.id = q.cabinet_id WHERE q.id = @id", new { id });
+        if (row is not { } r || r.Owner != userId || Folders(r.Folders) is not { } folders || index < 0 || index >= folders.Count)
+            return "This can't be answered any more.";
+        var n = await conn.ExecuteAsync("UPDATE library_folder SET state = 'answered', chosen = @folder WHERE id = @id AND state IN ('new', 'asked')",
+            new { id, folder = folders[index] });
+        if (n == 0) return "This was already answered.";
+        await ChangedAsync(conn); // the VPin's waiting request carries a new note: it looks within seconds
+        return $"✅ **{Interactions.Md(r.Name)}** uses {Code(folders[index])} for the library. It starts the next time no table is running.";
+    }
+
+    static string Code(string text) => $"`{text.Replace('`', '\'')}`";
+
+    /// <summary>A folder as a button's label (80 characters at most): its end is what tells folders apart.</summary>
+    internal static string FolderLabel(string folder) => folder.Length <= 80 ? folder : "…" + folder[^79..];
+
+    /// <summary>Asks each VPin's owner which of its table folders is the library's, once.</summary>
+    async Task<bool> FolderNoticesAsync(NpgsqlConnection conn, LibraryState state, CancellationToken ct)
+    {
+        var rows = (await conn.QueryAsync<(long Id, string Cabinet, string Name, string? Owner, string Folders)>($"""
+            SELECT q.id, q.cabinet_id, c.name, {Players.OwnerOf("c")}, q.folders::text
+            FROM library_folder q JOIN cabinet c ON c.id = q.cabinet_id WHERE q.state = 'new' ORDER BY q.id
+            """)).ToList();
+        foreach (var r in rows)
+        {
+            var folders = Folders(r.Folders);
+            var what = r.Cabinet == state.Curator
+                ? "The tables in it become the library."
+                : "The library's tables are put there; tables you already have in it stay.";
+            var message = new JsonObject
+            {
+                ["content"] = $"📚 **{Interactions.Md(r.Name)}** has {folders.Count} table folders, and PinBot can't tell which one is for the library. Which one is it? {what}\n" +
+                              string.Join("\n", folders.Select((f, i) => $"{i + 1}. {Code(f)}")),
+                ["components"] = Buttons(folders.Select((f, i) => (FolderLabel(f), 2, $"{FolderButton}:{r.Id}:{i}")).ToArray()),
+            };
+            if (r.Owner is not null && await DmAsync(r.Owner, message, ct) is false) return false;
+            await conn.ExecuteAsync("UPDATE library_folder SET state = 'asked' WHERE id = @Id AND state = 'new'", new { r.Id });
+        }
+        return true;
     }
 
     // ---------------- what a member is asked first ----------------
@@ -595,6 +685,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
                 await Settings.SetAsync(conn, Settings.LibraryHoldAsked, holdSha);
         }
 
+        if (!await FolderNoticesAsync(conn, state, ct)) return;
         if (!await InstallNoticesAsync(conn, ct)) return;
 
         // what each follower's VPin did, and a changed curator key
@@ -728,6 +819,15 @@ public static class LibraryEndpoints
             if (state.RoleOf(ctx.CabinetId()) is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!state.Files.TryGetValue(sha, out var size) || service.Storage.PathOf(sha, size) is not { } path) return Results.NotFound();
             return Results.File(path, "application/octet-stream", enableRangeProcessing: true);
+        });
+
+        // a VPin with several table folders: the one its owner chose in Discord for the library, if they have
+        library.MapGet("/folder", async (HttpContext ctx, Db db, LibraryService service) =>
+        {
+            if (!service.Current.On) return Results.NotFound();
+            if (service.Current.RoleOf(ctx.CabinetId()) is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            await using var conn = await db.OpenAsync();
+            return Results.Ok(new LibraryFolderAnswer(await service.FolderChoiceAsync(conn, ctx.CabinetId())));
         });
 
         // what this follower's member said yes to in Discord, and the VPin's answer when it is done

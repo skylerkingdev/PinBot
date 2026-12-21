@@ -95,21 +95,47 @@ public static class LibraryFolder
     /// <summary>A file with this name keeps its folder, and everything under it, out of the library.</summary>
     public const string NoSyncFile = "nosync";
 
+    /// <summary>The most folders a VPin offers its owner to choose from (one row of buttons in Discord).</summary>
+    public const int MaxChoices = 5;
+
     /// <summary>
     /// The library folder: the one already chosen, else the only table folder there is (a folder inside another known
-    /// table folder is not a candidate of its own). With none or several, nothing is picked and the problem says so.
+    /// table folder is not a candidate of its own). With several, PinBot picks by itself only when nothing speaks for
+    /// another folder:
+    /// <list type="number">
+    /// <item>only one of them holds a table at all (an empty folder is nobody's collection);</item>
+    /// <item>else, exactly one of them is a folder VPX itself is set to show (<c>[Frontend] TableFolders</c> in the
+    /// settings file of a VPX found here): the member's own setting, not a guess from a folder's name.</item>
+    /// </list>
+    /// Otherwise nothing is picked: the problem says so and <see cref="FolderPick.Choices"/> are the folders the
+    /// VPin's owner is asked to choose from. A pick is kept (library.json), so it never changes by itself later.
     /// </summary>
-    public static (string? Dir, string? Problem) Pick(IReadOnlyList<string> tableDirs, string? chosen)
+    /// <param name="vpxOwn">the table folders VPX's own settings name (each <see cref="Discovery.VpxSetup.TableDirs"/>)</param>
+    public static FolderPick Pick(IReadOnlyList<string> tableDirs, string? chosen, IEnumerable<string>? vpxOwn = null)
     {
-        if (!string.IsNullOrWhiteSpace(chosen)) return (chosen, null);
+        if (!string.IsNullOrWhiteSpace(chosen)) return new(chosen, null);
         var dirs = tableDirs.Select(d => Path.GetFullPath(d).TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var outer = dirs.Where(d => !dirs.Any(o => !o.Equals(d, StringComparison.OrdinalIgnoreCase) && Discovery.VpxSetups.IsUnder(d, o))).ToList();
-        return outer.Count switch
-        {
-            1 => (outer[0], null),
-            0 => (null, "no table folder was found on this VPin"),
-            _ => (null, $"this VPin has {outer.Count} table folders: choose the library's on the VPin with  pinbot scan --library \"<folder>\""),
-        };
+        if (outer.Count == 0) return new(null, "no table folder was found on this VPin");
+        if (outer.Count == 1) return new(outer[0], null);
+
+        var used = outer.Where(HasTable).ToList();
+        if (used.Count == 1) return new(used[0], null, Why: "the only table folder with tables in it");
+        var among = used.Count > 1 ? used : outer;
+        var own = (vpxOwn ?? []).Select(d => Path.GetFullPath(d).TrimEnd('\\')).ToList();
+        var named = among.Where(d => own.Any(o => o.Equals(d, StringComparison.OrdinalIgnoreCase) || Discovery.VpxSetups.IsUnder(o, d))).ToList();
+        if (named.Count == 1) return new(named[0], null, Why: "the table folder VPX is set to use");
+        return new(null,
+            $"this VPin has {among.Count} table folders, and PinBot can't tell which one is for the library: its owner is asked in Discord " +
+            "(or choose on the VPin with  pinbot scan --library \"<folder>\")",
+            among.Take(MaxChoices).ToList());
+    }
+
+    /// <summary>Whether a table is anywhere in the folder, by the library's own rules. A folder that can't be read counts as used.</summary>
+    static bool HasTable(string dir)
+    {
+        try { return !Directory.Exists(dir) || Tables(dir).Count > 0; }
+        catch (IOException) { return true; }
     }
 
     /// <summary>
@@ -228,6 +254,14 @@ public static class LibraryFolder
         }
         return new LibraryList(tables, loose.Count > 0 ? loose : null);
     }
+}
+
+/// <summary>What <see cref="LibraryFolder.Pick"/> found: the folder, or why there is none.</summary>
+/// <param name="Choices">when PinBot can't tell: the folders the VPin's owner chooses from</param>
+/// <param name="Why">when PinBot picked among several by itself: the reason, for the log</param>
+public sealed record FolderPick(string? Dir, string? Problem, IReadOnlyList<string>? Choices = null, string? Why = null)
+{
+    public void Deconstruct(out string? dir, out string? problem) => (dir, problem) = (Dir, Problem);
 }
 
 /// <summary>Where the PinMAME that runs a table looks for ROMs and for colour files (docs/LIBRARY.md).</summary>

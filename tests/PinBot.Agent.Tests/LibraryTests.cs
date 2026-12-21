@@ -136,7 +136,7 @@ public class LibraryListTests
     [Fact]
     public void The_library_folder_is_the_only_table_folder_or_the_one_chosen()
     {
-        Assert.Equal((@"C:\vPinball\Tables", null), LibraryFolder.Pick([@"C:\vPinball\Tables"], null));
+        Assert.Equal(new FolderPick(@"C:\vPinball\Tables", null), LibraryFolder.Pick([@"C:\vPinball\Tables"], null));
         // a folder inside another known table folder is not a second candidate
         Assert.Equal(@"C:\vPinball\Tables", LibraryFolder.Pick([@"C:\vPinball\Tables\New", @"C:\vPinball\Tables", @"c:\vpinball\tables\"], null).Dir);
 
@@ -145,6 +145,40 @@ public class LibraryListTests
         Assert.Contains("--library", several.Problem);
         Assert.Null(LibraryFolder.Pick([], null).Dir);
         Assert.Equal(@"D:\More tables", LibraryFolder.Pick([@"C:\vPinball\Tables", @"D:\More tables"], @"D:\More tables").Dir);
+    }
+
+    [Fact]
+    public void Among_several_table_folders_PinBot_picks_only_when_nothing_speaks_for_another()
+    {
+        string a = TestData.TempDir(), b = TestData.TempDir(), empty = TestData.TempDir();
+        File.WriteAllText(Path.Combine(a, "A.vpx"), "table A");
+        Directory.CreateDirectory(Path.Combine(b, "Williams"));
+        File.WriteAllText(Path.Combine(b, "Williams", "B.vpx"), "table B");
+        Directory.CreateDirectory(Path.Combine(empty, "_old"));
+        File.WriteAllText(Path.Combine(empty, "_old", "C.vpx"), "kept out of every library"); // no table by the library's rules
+
+        // a folder without any table is nobody's collection
+        var one = LibraryFolder.Pick([empty, b], null);
+        Assert.Equal((b, "the only table folder with tables in it"), (one.Dir, one.Why));
+
+        // two folders with tables: PinBot does not guess; the owner is asked to choose between exactly these
+        var unsure = LibraryFolder.Pick([a, empty, b], null);
+        Assert.Null(unsure.Dir);
+        Assert.Equal([a, b], unsure.Choices);
+        Assert.Contains("Discord", unsure.Problem);
+        Assert.Contains("--library", unsure.Problem);
+
+        // unless VPX's own settings name one of them as its table folder (and not the other too)
+        var vpx = LibraryFolder.Pick([a, b], null, [b + "\\"]);
+        Assert.Equal((b, "the table folder VPX is set to use"), (vpx.Dir, vpx.Why));
+        Assert.Equal(b, LibraryFolder.Pick([a, b], null, [Path.Combine(b, "Williams")]).Dir);
+        Assert.Null(LibraryFolder.Pick([a, b], null, [a, b]).Dir);
+        Assert.Null(LibraryFolder.Pick([a, b], null, [@"X:\Somewhere else"]).Dir);
+        // an empty folder VPX names does not win over the folder that has the tables
+        Assert.Equal(b, LibraryFolder.Pick([empty, b], null, [empty]).Dir);
+
+        // what was chosen stays, whatever the folders look like later
+        Assert.Equal(a, LibraryFolder.Pick([a, b], a, [b]).Dir);
     }
 
     [Fact]
@@ -311,6 +345,7 @@ public class LibraryWorkerTests
         public Action<string>? OnDownload; // called with the Range of each download
         public bool IgnoreRange; // a server (or something in between) that sends the whole file whatever was asked for
         public Action? OnUpload;
+        public string? FolderAnswer; // the folder the VPin's owner chose in Discord
 
         public HttpClient Client() => new(this, disposeHandler: false) { BaseAddress = new Uri("http://localhost/") };
 
@@ -342,6 +377,8 @@ public class LibraryWorkerTests
                 }
                 case ("GET", api + "list"):
                     return new(HttpStatusCode.OK) { Content = JsonContent.Create(Serve ?? new LibraryListResponse(Published?.PublicKey, Published?.List)) };
+                case ("GET", api + "folder"):
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryFolderAnswer(FolderAnswer)) };
                 case ("GET", api + "installs"):
                     return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryInstallsResponse(Installs.ToList())) };
                 case ("PUT", api + "report"):
@@ -1260,6 +1297,108 @@ public class LibraryWorkerTests
             Assert.Empty(Directory.GetFiles(root, "*" + LibraryInstaller.TmpSuffix));
         }
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+    }
+
+    [Fact]
+    public async Task A_VPin_that_can_not_tell_its_library_folder_names_its_folders_and_takes_only_one_of_them_as_the_answer()
+    {
+        var server = new FakeServer();
+        string home = TestData.TempDir(), a = TestData.TempDir(), b = TestData.TempDir();
+        File.WriteAllText(Path.Combine(a, "A.vpx"), "table A");
+        File.WriteAllText(Path.Combine(b, "B.vpx"), "table B");
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", home);
+        try
+        {
+            var curator = new LibraryWorker(server.Client(), new Installations([], [a, b], [], []));
+            curator.SetIdle(true, int.MaxValue);
+            curator.Notify(0, LibraryVPin.Curator);
+            await curator.CuratorPassAsync(default);
+            Assert.Null(server.Published);
+            Assert.Equal([a, b], Assert.Single(server.Reports).Folders);
+            Assert.Contains("can't tell which one is for the library", server.Reports[^1].Problem);
+            Assert.Null(LibraryStore.Load().Folder);
+
+            // an answer that is not one of this VPin's own folders is not taken, whoever sends it
+            server.FolderAnswer = Path.GetTempPath();
+            await curator.CuratorPassAsync(default);
+            Assert.Null(server.Published);
+            Assert.Null(LibraryStore.Load().Folder);
+            Assert.Single(server.Reports); // and nothing new to say
+
+            // the owner chose one of them: it is the library's from now on
+            server.FolderAnswer = b.ToUpperInvariant() + "\\";
+            await curator.CuratorPassAsync(default);
+            Assert.Equal(b, LibraryStore.Load().Folder);
+            Assert.Equal("B", Assert.Single(LibraryList.Parse(server.Published!.List.List)!.Tables).Name);
+
+            // a follower says the same, and installs nothing meanwhile
+            Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
+            server.FolderAnswer = null;
+            var follower = new LibraryWorker(server.Client(), new Installations([], [a, b], [], []));
+            follower.SetIdle(true, int.MaxValue);
+            follower.Notify(1, LibraryVPin.Follower, "auto:0");
+            await follower.FollowerPassAsync(default);
+            Assert.Equal([a, b], server.Reports[^1].Folders);
+            Assert.Equal(0, server.Downloads);
+            server.FolderAnswer = a;
+            await follower.FollowerPassAsync(default);
+            Assert.Equal(a, LibraryStore.Load().Folder);
+            Assert.Null(server.Reports[^1].Problem);
+            Assert.Null(server.Reports[^1].Folders);
+            Assert.True(File.Exists(Path.Combine(a, "B.vpx")));
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+    }
+
+    /// <summary><c>pinbot scan --library</c> runs in another process: the running PinBot sees what it wrote, without a restart.</summary>
+    [Fact]
+    public async Task A_library_folder_chosen_on_the_VPin_is_used_by_the_running_PinBot_without_a_restart()
+    {
+        var server = new FakeServer();
+        string home = TestData.TempDir(), a = TestData.TempDir(), b = TestData.TempDir();
+        File.WriteAllText(Path.Combine(a, "A.vpx"), "table A");
+        File.WriteAllText(Path.Combine(b, "B.vpx"), "table B");
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", home);
+        try
+        {
+            var worker = new LibraryWorker(server.Client(), new Installations([], [a, b], [], [])) { StoreLook = TimeSpan.FromMilliseconds(100) };
+            worker.SetIdle(true, int.MaxValue);
+            using var cts = new CancellationTokenSource();
+            var run = worker.RunAsync(cts.Token);
+            using var stopped = new Stopper(cts, run); // also when an assertion fails: no worker outlives its test
+            worker.Notify(0, LibraryVPin.Curator);
+            for (int i = 0; i < 100 && server.Reports.Count == 0; i++) await Task.Delay(50);
+            Assert.NotNull(Assert.Single(server.Reports).Folders);
+            await Task.Delay(400); // it looks at library.json meanwhile, and finds nothing new
+            Assert.Null(server.Published);
+
+            // what `pinbot scan --library DIR` does
+            var store = LibraryStore.Load();
+            store.Folder = a;
+            store.Save();
+            for (int i = 0; i < 100 && server.Published is null; i++) await Task.Delay(50);
+            Assert.Equal("A", Assert.Single(LibraryList.Parse(server.Published!.List.List)!.Tables).Name);
+
+            // choosing another folder later is seen the same way; that it would take every table out of the library
+            // is still the curator's to confirm
+            store = LibraryStore.Load();
+            store.Folder = b;
+            store.Save();
+            for (int i = 0; i < 100 && server.Reports.Count < 2; i++) await Task.Delay(50);
+            Assert.Contains("1 of 1 tables would be removed", server.Reports[^1].Problem);
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+    }
+
+    sealed class Stopper(CancellationTokenSource cts, Task run) : IDisposable
+    {
+        public void Dispose()
+        {
+            cts.Cancel();
+            try { run.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+        }
     }
 
     /// <summary>Until the server names this VPin the curator's or a follower, the library does nothing at all.</summary>

@@ -21,7 +21,8 @@ const string Usage = """
       pinbot notice                                third-party licences
 
     --tables / --vpx are remembered (only needed when discovery fails).
-    --library DIR (with scan) chooses the table folder a community's library uses, when this VPin has several.
+    --library DIR (with scan) chooses the table folder a community's library uses, when this VPin has several and
+                  PinBot can't tell which. A running PinBot acts on it within a minute.
     --maps DIR overrides the built-in memory maps (Pinball Memory Maps, ODbL 1.0 / DbCL 1.0; see 'pinbot notice').
     Program, logs, state and NVRAM backups: %LOCALAPPDATA%\PinBot (override with PINBOT_HOME).
     NVRAM is only changed for a competition: original backed up and verified first, restored byte-for-byte after.
