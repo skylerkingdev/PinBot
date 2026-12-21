@@ -150,6 +150,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
 
     void TickLocked(IReadOnlyList<LocalCompetition> competitions)
     {
+        FollowMoved(LoadEntries(), competitions);
         RecoverLocked();
         var now = utcNow();
         var entries = LoadEntries();
@@ -177,6 +178,15 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (mine.Any(e => e.Blocking || e.State == CompState.Refused)) continue;
             if (entries.Any(e => e.Blocking && e.CompetitionId != comp.Id && SamePath(e.NvPath, comp.NvPath)))
                 continue; // an earlier competition still owns this file: wait until it is restored
+            // this competition already holds a file of this ROM that is not where it was: this file may be that one,
+            // moved. It is never backed up as a second "original" (FollowMoved takes it over, or says why not).
+            if (entries.FirstOrDefault(e => e.Blocking && e.CompetitionId == comp.Id && SameRom(e.Rom, comp.Rom)
+                                            && !SamePath(e.NvPath, comp.NvPath) && !File.Exists(e.NvPath)) is { } elsewhere)
+            {
+                if (_reportedTargets.Add($"{comp.Id}|{comp.NvPath}|moved"))
+                    Log.Warn($"[nvram] {comp.Id} {comp.Rom}: not prepared at {comp.NvPath} - this competition's file at {elsewhere.NvPath} is missing and must be settled first");
+                continue;
+            }
             if (!mayTouch(comp.NvPath)) continue;
             if (TargetCheck?.Invoke(comp) is { } refused)
             {
@@ -187,6 +197,56 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             Prepare(comp);
         }
     }
+
+    /// <summary>
+    /// A table that moved while its competition file was in place (its folder renamed, or moved with its own pinmame
+    /// folder): the entry goes with the file, so the player's own scores go back beside the table where it now is.
+    /// Only when the entry's file is gone from a drive that is there, this competition is now mapped to another file
+    /// of the same ROM that no entry holds, and that file is recognisably this entry's. A file that is there but
+    /// can't be recognised stops automation for the entry (every copy kept); it is never taken as a new original.
+    /// </summary>
+    void FollowMoved(List<JournalEntry> entries, IReadOnlyList<LocalCompetition> competitions)
+    {
+        foreach (var e in entries)
+        {
+            if (e.State is not (CompState.BackedUp or CompState.Ready or CompState.PendingRestore or CompState.Restoring)) continue;
+            if (File.Exists(e.NvPath) || Path.GetPathRoot(Path.GetFullPath(e.NvPath)) is not { Length: > 0 } drive || !Directory.Exists(drive)) continue;
+            var free = competitions
+                .Where(c => c.Id == e.CompetitionId && SameRom(c.Rom, e.Rom) && !SamePath(c.NvPath, e.NvPath) && File.Exists(c.NvPath)
+                            && !entries.Any(x => x.Blocking && SamePath(x.NvPath, c.NvPath)))
+                .Select(c => Path.GetFullPath(c.NvPath)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (free.Count == 0) continue; // nothing says where it went: it waits
+            string from = e.NvPath;
+            var fits = free.Where(p => IsFileOf(e, p)).ToList();
+            if (fits.Count != 1)
+            {
+                Transition(e, CompState.NeedsRecovery, $"its score file is no longer at {from}, and the file at {string.Join(" or ", free)} is not certainly " +
+                                                       $"the one PinBot prepared, so nothing was changed. Your own high scores from before are kept in {e.BackupPath}");
+                continue;
+            }
+            e.NvPath = fits[0];
+            e.History.Add($"{utcNow():O} moved with its table: {from} -> {e.NvPath}");
+            Save(e);
+            Log.Info($"[nvram] {e.CompetitionId} {e.Rom}: the score file moved with its table, from {from} to {e.NvPath}; your own scores go back there");
+        }
+    }
+
+    /// <summary>Whether the file at <paramref name="path"/> is what this entry's live file should be in its state.</summary>
+    bool IsFileOf(JournalEntry e, string path)
+    {
+        string was = e.NvPath;
+        e.NvPath = path;
+        try
+        {
+            var kind = Classify(e);
+            if (e.State == CompState.BackedUp) return kind != LiveKind.Unknown; // the player's own still, or swapped just before a crash
+            // the competition file; or, where a restore had begun, exactly the original it put back
+            return kind == LiveKind.Competition || (e.State != CompState.Ready && LiveSha(path) == e.OriginalSha256);
+        }
+        finally { e.NvPath = was; }
+    }
+
+    static bool SameRom(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The entry currently owning this NVRAM file, if any.</summary>
     public JournalEntry? Owner(string nvPath) =>
@@ -309,6 +369,14 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             return;
         }
 
+        // its folder is not there (a drive that is away, a folder that moved): nowhere to put it now; it waits
+        var folder = Path.GetDirectoryName(Path.GetFullPath(e.NvPath));
+        if (folder is null || !Directory.Exists(folder))
+        {
+            if (_reportedTargets.Add($"{e.CompetitionId}|{e.NvPath}|no folder"))
+                Log.Warn($"[nvram] {e.CompetitionId} {e.Rom}: your own high scores can't be put back yet, {folder} is not there. They are kept in {e.BackupPath}");
+            return;
+        }
         var (live, status, _) = HighScoreReader.ReadShared(e.NvPath);
         if (status == ExtractStatus.FileLocked) return; // defer
 
@@ -369,6 +437,8 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
                         case LiveKind.Competition:
                             Transition(e, CompState.Ready, "swap had completed before the interruption");
                             break;
+                        case LiveKind.Unknown when !File.Exists(e.NvPath):
+                            break; // gone from its place: the next pass looks where it went (FollowMoved), or says so
                         case LiveKind.Unknown:
                             Transition(e, CompState.NeedsRecovery, "after an interruption the live file is neither the player's file nor the competition file");
                             break;

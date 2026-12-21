@@ -166,7 +166,12 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out("PinBot - automatic pinball competitions for your Discord server");
         Log.Out();
         var state = LocalState.Load();
-        if (state.Server is null)
+        if (state.Server is not null && state.ServerRefusedUtc is not null)
+        {
+            Log.Warn("The server no longer knows this VPin (it was removed there, or the server was set up again). Pair it again:");
+            Log.Out();
+        }
+        if (state.Server is null || state.ServerRefusedUtc is not null)
         {
             string? name = null;
             while (true)
@@ -198,7 +203,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // when that entry is unset (a VPX open now: the watcher does it once closed).
         VpxPlugin.EnsureAll(inst.Setups);
         if (tables.Count == 0)
-            Log.Warn("No Visual Pinball tables were found. If VPX is installed somewhere unusual, run:  pinbot scan --vpx \"C:\\path\\to\\VisualPinball\"");
+            Log.Warn("No Visual Pinball tables were found yet. Start a table in VPX 10.9 once: PinBot then finds VPX and your tables by itself.");
         else Log.Good($"{tables.Count} tables found; {eligible} can be used in competitions.");
 
         if (!Setup.StopRunning(TimeSpan.FromSeconds(30)))
@@ -301,7 +306,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         Log.Out(PinBot.Agent.Sync.AutoUpdate.Enabled
             ? $"version:    release {PinBot.Agent.Sync.AutoUpdate.Version} ({ReleaseDate(PinBot.Agent.Sync.AutoUpdate.Version)}; updates itself from the server)"
             : "version:    development build (does not update itself)");
-        Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (run pinbot and paste the line from /pinbot pair)");
+        if (state is { Server: { } gone, ServerRefusedUtc: not null }) Log.Warn($"server:     {gone.Url} - not paired any more. {Setup.NotPairedAnyMore}");
+        else Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (open 'PinBot' from the Start menu and paste the line from /pinbot pair)");
         Log.Out($"running:    {(Setup.IsWatching() ? "yes" : "no")}");
         Log.Out($"autostart:  {(File.Exists(Setup.StartupShortcut) ? "yes, minimized when you log in to Windows" : "no")}");
         var outbox = Setup.OutboxDir;

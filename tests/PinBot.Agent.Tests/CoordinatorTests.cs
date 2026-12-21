@@ -397,6 +397,144 @@ public class CoordinatorTests
         Assert.Equal(u.Original, u.Live);
     }
 
+    // ---------------- a table that moves while its competition file is in place ----------------
+
+    /// <summary>The table's folder (with its own pinmame folder) is moved or renamed; PinBot then maps the competition to the new place.</summary>
+    static void Move(Rig r, string? to = null, bool remap = true)
+    {
+        to ??= Path.Combine(TestData.TempDir(), "moved");
+        Directory.Move(r.NvDir, to);
+        r.NvDir = to;
+        r.NvPath = Path.Combine(to, Path.GetFileName(r.NvPath));
+        if (remap) r.Comps = r.Comps.Select(c => c with { NvPath = r.NvPath }).ToList();
+    }
+
+    [Fact]
+    public void A_table_moved_during_its_competition_gets_the_players_own_scores_back_where_it_now_is()
+    {
+        var r = new Rig();
+        string first = r.NvDir;
+        r.Start(hours: 24);
+        r.Tick();
+        r.PlayGame("SKY", 900_000_000);
+        var played = r.Live;
+
+        Move(r);
+        for (int i = 0; i < 3; i++) r.Tick();
+        var e = Assert.Single(r.Coordinator().LoadEntries()); // no second entry, no second "original"
+        Assert.Equal((CompState.Ready, r.NvPath), (e.State, e.NvPath));
+        Assert.Equal(played, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(e.BackupPath));
+
+        // moved back, and away again to a folder with another name: followed each time
+        Move(r, first);
+        r.Tick();
+        Assert.Equal(r.NvPath, Assert.Single(r.Coordinator().LoadEntries()).NvPath);
+        Move(r);
+        r.Tick();
+
+        r.Now = r.Now.AddHours(25);
+        r.Tick();
+        e = Assert.Single(r.Coordinator().LoadEntries());
+        Assert.Equal((CompState.Restored, r.NvPath), (e.State, e.NvPath));
+        Assert.Equal(r.Original, r.Live);
+        Assert.False(Directory.Exists(first));
+    }
+
+    [Theory]
+    [InlineData("swap.moved")]        // died right after the competition file went in
+    [InlineData("restore.journaled")] // died as the restore began
+    [InlineData("restore.moved")]     // died right after the original went back
+    public void A_table_moved_after_a_crash_is_still_restored_to_the_players_own_scores(string point)
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        bool restoring = point.StartsWith("restore");
+        if (restoring) { r.Tick(); r.Now = r.Now.AddHours(25); }
+        Assert.Throws<SimulatedCrash>(() => r.Tick(r.Coordinator(p => { if (p == point) throw new SimulatedCrash(p); })));
+
+        Move(r);
+        var fresh = r.Coordinator(); // PinBot starts again
+        fresh.Recover();
+        fresh.Tick(r.Comps);
+        if (!restoring)
+        {
+            Assert.Equal((CompState.Ready, r.NvPath), (r.Entry().State, r.Entry().NvPath));
+            r.Now = r.Now.AddHours(25);
+            fresh.Tick(r.Comps);
+        }
+        var e = Assert.Single(r.Coordinator().LoadEntries(), x => x.State != CompState.Abandoned);
+        Assert.Equal((CompState.Restored, r.NvPath), (e.State, e.NvPath));
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    [Fact]
+    public void A_moved_file_PinBot_has_not_been_told_about_waits_and_is_never_overwritten_or_backed_up_again()
+    {
+        // the competition ends (or PinBot is being removed) while its file is gone and nothing says where it went
+        var r = new Rig();
+        string first = r.NvDir;
+        r.Start(hours: 24);
+        r.Tick();
+        var competitionFile = r.Live;
+        Move(r, remap: false);
+        r.Now = r.Now.AddHours(25);
+        for (int i = 0; i < 3; i++) r.Tick();
+        Assert.Equal(CompState.PendingRestore, r.Entry().State); // waits; nothing was written anywhere
+        Assert.False(Directory.Exists(first));
+        Assert.Equal(competitionFile, r.Live);
+
+        // moved back: restored as if nothing had happened
+        Move(r, first, remap: false);
+        r.Tick();
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    [Fact]
+    public void A_file_at_the_new_place_that_is_not_the_competition_file_is_left_alone_and_said_plainly()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        r.Tick();
+        // the table's folder is gone, and a file of the same ROM with someone's own scores is where the table now is
+        Directory.Delete(r.NvDir, recursive: true);
+        r.NvDir = TestData.TempDir();
+        r.NvPath = Path.Combine(r.NvDir, "afm_113b.nv");
+        var other = (byte[])r.Original.Clone();
+        TestData.SetEntry(other, TestData.Map("afm_113b"), 0, "ZZZ", 123_456_789);
+        File.WriteAllBytes(r.NvPath, other);
+        r.Comps = r.Comps.Select(c => c with { NvPath = r.NvPath }).ToList();
+
+        for (int i = 0; i < 3; i++) r.Tick();
+        var e = Assert.Single(r.Coordinator().LoadEntries()); // never a second "original"
+        Assert.Equal(CompState.NeedsRecovery, e.State);
+        Assert.Contains("not certainly", e.Problem);
+        Assert.Contains(e.BackupPath, e.Problem);
+        Assert.Equal(other, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(e.BackupPath));
+        r.Now = r.Now.AddHours(25);
+        r.Tick();
+        Assert.Equal(other, r.Live);
+    }
+
+    [Fact]
+    public void One_competition_on_two_files_of_the_same_ROM_still_prepares_both()
+    {
+        // copies of a table in two VPX installs: neither is the other one "moved"
+        var r = new Rig();
+        var second = Path.Combine(TestData.TempDir(), "afm_113b.nv");
+        File.WriteAllBytes(second, r.Original);
+        r.Start(hours: 24);
+        r.Start(hours: 24, nvPath: second);
+        r.Tick();
+        Assert.Equal([CompState.Ready, CompState.Ready], r.Coordinator().LoadEntries().Select(e => e.State));
+        r.Now = r.Now.AddHours(25);
+        r.Tick();
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal(r.Original, File.ReadAllBytes(second));
+    }
+
     [Fact]
     public void Deleted_competition_is_treated_as_cancelled_and_restored()
     {

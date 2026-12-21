@@ -61,12 +61,24 @@ public sealed partial class SessionWatcher(
             if (sync.PendingSetups > 0) _setupsPending = true;
             if (_syncFailures > 0) Log.Good("[sync] server reachable again");
             _syncFailures = 0;
+            if (_refused) { _refused = _refusedTold = false; try { LocalState.Update(s => { s.ServerRefusedUtc = null; }); } catch (IOException) { } }
             _nextSync = left > 0 || !_liveConnection ? DateTime.UtcNow + RetryInterval : DateTime.MaxValue;
             if (left > 0) Log.Warn($"[sync] {left} results still queued");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
             if (ct.IsCancellationRequested) return;
+            if (Setup.NoLongerPaired(ex))
+            {
+                // not "unreachable": the server answered, and does not know this VPin. Said once, shown by status, and
+                // asked again now and then (a server put back from a backup knows it again). Score files: as ever.
+                _syncFailures++;
+                _nextSync = DateTime.UtcNow + MaxSyncBackoff;
+                if (!_refusedTold) Log.Error(Setup.NotPairedAnyMore);
+                _refusedTold = true;
+                if (!_refused) { _refused = true; try { LocalState.Update(s => { s.ServerRefusedUtc ??= DateTime.UtcNow; }); } catch (IOException) { } }
+                return;
+            }
             _syncFailures++;
             var backoff = TimeSpan.FromSeconds(Math.Min(MaxSyncBackoff.TotalSeconds, RetryInterval.TotalSeconds * Math.Pow(2, _syncFailures - 1)));
             _nextSync = DateTime.UtcNow + backoff;
@@ -74,6 +86,8 @@ public sealed partial class SessionWatcher(
             Log.Warn($"[sync] server unreachable ({ex.Message}); {queued} results queued; retry in {backoff.TotalMinutes:0.#} min");
         }
     }
+
+    bool _refused = state.ServerRefusedUtc is not null, _refusedTold;
 
     volatile bool _setupsPending;
 

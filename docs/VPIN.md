@@ -79,7 +79,8 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 - **My score didn't show up:** see [PLAYING.md](PLAYING.md#my-score-didnt-show-up).
 - **PinBot says it needs VPX 10.9 or newer:** it found only an older VPX. Install VPX 10.9 and start a table with it
   once. PinBot finds it by itself. Your own high scores are untouched, and `pinbot uninstall` still works.
-- **PinBot found no tables:** `pinbot scan --vpx "C:\Visual Pinball" --tables "D:\Tables"` with your own folders.
+- **PinBot found no tables:** start a table in VPX 10.9 once. PinBot then finds VPX and your tables by itself. If you prefer, name the folders: `pinbot scan --vpx "C:\Visual Pinball" --tables "D:\Tables"`.
+- **PinBot says the server no longer knows this VPin:** it was removed on the server, or the server was set up again. Run `/pinbot pair` in Discord, open **PinBot** from the Start menu and paste the line. Your own high scores are not touched.
 - **A table is listed as unsupported:** its exact ROM revision has no memory map yet (see below).
 - **Anything else:** open **PinBot report** in the Start menu and attach the zip from your desktop to a
   [bug report](https://github.com/skylerkingdev/PinBot/issues/new/choose).

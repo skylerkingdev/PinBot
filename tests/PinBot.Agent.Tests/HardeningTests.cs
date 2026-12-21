@@ -125,6 +125,19 @@ public class HardeningTests
     }
 
     [Fact]
+    public void A_server_that_answers_it_does_not_know_this_VPin_is_told_apart_from_one_that_cannot_be_reached()
+    {
+        Assert.True(Setup.NoLongerPaired(new HttpRequestException("401", null, System.Net.HttpStatusCode.Unauthorized)));
+        Assert.False(Setup.NoLongerPaired(new HttpRequestException("502", null, System.Net.HttpStatusCode.BadGateway)));
+        Assert.False(Setup.NoLongerPaired(new HttpRequestException("no route to host")));
+        Assert.False(Setup.NoLongerPaired(new TaskCanceledException()));
+        Assert.Contains("/pinbot pair", Setup.NotPairedAnyMore);
+        // remembered next to the pairing, so the status says it too, and gone again with a new pairing
+        var state = System.Text.Json.JsonSerializer.Deserialize<LocalState>(System.Text.Json.JsonSerializer.Serialize(new LocalState { ServerRefusedUtc = DateTime.UtcNow }))!;
+        Assert.NotNull(state.ServerRefusedUtc);
+    }
+
+    [Fact]
     public void Remove_PinBot_asks_once_and_does_nothing_without_a_plain_yes()
     {
         var commands = new Commands(TestData.Maps, new Dictionary<string, List<string>>());

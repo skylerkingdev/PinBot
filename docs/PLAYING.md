@@ -35,7 +35,7 @@ it (`all` means every VPin):
   standings, every participant, and which VPins are ready:
   - 🟢 **Ready on**: the competition's high-score table is in place on that VPin.
   - ⏳ **Getting ready**: for example, that table is being played right now.
-  - ⚠️ **Can't run on**: that VPin can't take part in this one; its owner can run `pinbot status` to see why.
+  - ⚠️ **Can't run on**: that VPin can't take part in this one; its owner opens **PinBot** from the Start menu of that VPin to see why (or runs `pinbot status`).
 - **📣 New challenge / New weekly competition**: when one starts. Nobody is pinged.
 - **👑 … takes the lead** (a new leader), **👑 … raises the top score** (the leader beats their own best), and
   **⚡ … takes 2nd place** (any better place). Only the members just overtaken are pinged; PinBot never uses
@@ -60,7 +60,7 @@ Every message about a competition has a **leaderboard** link that jumps to its c
 
 1. Are your initials in your **server nickname** (`Name | [ABC]`), and did you enter exactly those on the machine?
 2. Did you **exit the table** before the deadline? A game still running at the deadline doesn't count.
-3. Is the table supported? On the VPin, `pinbot scan` lists each table and whether it can be used.
+3. Is the table supported? `/pinbot games` in Discord lists the games that can be used. On the VPin, `pinbot scan` lists each table and why it can or can't be.
 4. Was the VPin **online** within 5 minutes of the deadline? `/pinbot status` shows each VPin.
 5. Still missing? Open **PinBot report** in the Start menu of the VPin and attach the zip from the desktop to a
    [bug report](https://github.com/skylerkingdev/PinBot/issues/new/choose), or give it to your server's admin.

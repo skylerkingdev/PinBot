@@ -22,6 +22,13 @@ public static class Setup
     /// <summary>What to do when something needs a person: the same words wherever PinBot says it.</summary>
     public const string ReportHint = "Open 'PinBot report' from the Start menu (or run 'pinbot report') and attach the zip from your desktop to a bug report: " +
                                      "https://github.com/skylerkingdev/PinBot/issues/new/choose (or give it to your server's admin).";
+    /// <summary>What PinBot says when its server answers that it does not know this VPin.</summary>
+    public const string NotPairedAnyMore = "The server no longer knows this VPin (it was removed there, or the server was set up again), so scores are not sent. " +
+                                           "In Discord, run /pinbot pair, then open 'PinBot' from the Start menu and paste the line it gives you.";
+
+    /// <summary>The server's answer "I don't know this VPin" (401), as opposed to a server that can't be reached.</summary>
+    internal static bool NoLongerPaired(Exception ex) => ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized };
+
     public static string StartupShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "PinBot.lnk");
     /// <summary>Start menu entry: opens pinbot.exe without arguments, which shows the status.</summary>
     public static string MenuShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot.lnk");
@@ -161,7 +168,7 @@ public static class Setup
         }
         var link = ServerLink.Create(url, paired.CabinetId, paired.Credential);
         LocalState? previous = null;
-        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.Competitions = []; });
+        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.ServerRefusedUtc = null; s.Competitions = []; });
         if (previous?.Server is { } old && (old.Url != link.Url || old.CabinetId != link.CabinetId)
             && new Outbox(OutboxDir).SetAside($"unsent-{old.CabinetId}") is { } aside)
             Log.Warn($"results queued for the previous server ({old.Url}) are not sent to this one; kept in {aside}");
