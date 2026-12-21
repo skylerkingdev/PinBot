@@ -19,6 +19,9 @@ public sealed record Installations(
     /// </summary>
     public IReadOnlyList<VpxSetup> Setups => SetupList ?? [];
 
+    /// <summary>Every VPX found here is older than PinBot works with: no table can take part until a newer one is found.</summary>
+    public bool OnlyOldVpx => Setups.Count > 0 && Setups.All(s => s.TooOld);
+
     /// <summary>Every NVRAM folder any table here may use: what a session falls back to watching when its own is unknown.</summary>
     public IReadOnlyList<string> AllNvramDirs =>
         GlobalNvramDirs.Concat(Setups.Select(s => s.NvramDir).OfType<string>().Where(Directory.Exists))

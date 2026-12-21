@@ -31,8 +31,7 @@ a small group of friends who play one curated collection.
   This is a deliberate choice for simplicity (see [Trust](#trust)), it applies only to VPins that follow a library,
   and SECURITY.md says so. PinBot's own updates are unaffected: they still need the release key.
 - **No assumed layout.** The library is the curator's folder tree, whatever its shape, placed under each follower's
-  own tables folder; ROMs go wherever that follower's PinMAME looks for them. VPX 10.8, 10.9 and custom layouts all
-  work.
+  own tables folder; ROMs go wherever that follower's PinMAME looks for them. Custom layouts work.
 - **Hobby software:** it reuses what PinBot has, and leaves out what isn't needed.
 
 ## Roles and commands
@@ -377,7 +376,7 @@ no game, no transfer.
   the table's `.ini`, to `VPReg.stg` and to PinMAME's NVRAM. The library is built for this: the `.ini` is never
   compared. If a VPX version did touch the file without changing it, nothing happens either, because a changed
   time makes PinBot read the file again and compare its content. **Still unknown:** not checked on a real cabinet
-  with VPX 10.8 and 10.9. To check: note a table's size and time, play it, exit, compare.
+  with VPX 10.9. To check: note a table's size and time, play it, exit, compare.
 - **Whether Tailscale Funnel suits many gigabytes per member.** Tailscale's documentation says traffic through a
   Funnel has bandwidth limits that can't be changed, and gives no number. So a first sync of a large collection
   may take long. It can't fail half way: files come down in parts of 4 MB, a part that stopped is continued, and

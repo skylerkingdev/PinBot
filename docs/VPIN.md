@@ -5,6 +5,8 @@ Discord: [PLAYING.md](PLAYING.md). Sharing tables, views and fixes: [SHARING.md]
 
 ## Install
 
+PinBot needs Visual Pinball X 10.9 or newer. With an older VPX it reads no scores, and it tells you so.
+
 In your Discord server, run `/pinbot pair`. Only you see the reply: a download link for `pinbot.exe` and a one-time
 line like `https://pinbot.example.ts.net/pair/ABCDE-FGHJK` (it expires after 15 minutes). Run `pinbot.exe` on the VPin.
 If Windows warns about it (*unknown publisher* or *Windows protected your PC*), choose **More info → Run anyway**. Then
@@ -32,7 +34,7 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
 
 ### VPX 10.9
 
-PinBot works with VPX 10.8 and VPX 10.9 side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM. A table in a folder of its own with its own `pinmame` folder (the layout VPX 10.9 recommends) needs nothing else: no shared PinMAME folder, no setting, and no installed VPinMAME.
+PinBot works with several VPX installs side by side. For each VPX it reads the settings file that VPX runs with to find where its PinMAME keeps NVRAM. A table in a folder of its own with its own `pinmame` folder (the layout VPX 10.9 recommends) needs nothing else: no shared PinMAME folder, no setting, and no installed VPinMAME.
 
 PinBot does not depend on one layout. For each table it lists every folder its high scores could be in: the table's own `pinmame` folder, the folder in VPX's settings, and the folder of an installed VPinMAME. Whatever is not there is simply left out. When several are left, the first game you play shows which one it is, and PinBot remembers that. A competition only ever touches a file PinBot is sure about. If it is not sure about one table, only that table waits ("play once"), never the others.
 
@@ -44,7 +46,7 @@ For VPX 10.9, PinBot adds a small plugin of its own to `<VPX 10.9 folder>\plugin
 - prepare competition tables
 - update itself
 
-Without the plugin (VPX 10.8, or VPX launched per table by PinUP Popper or another frontend), PinBot works as before: each VPX run is one game, and updates wait until VPX is closed. `pinbot uninstall` removes the plugin and its `[Plugin.PinBot]` section. Its source is in [plugin/](../plugin/) (GPLv3).
+Without the plugin (you turned it off, or PinBot has not installed it yet), each VPX run is one game, and updates wait until VPX is closed. `pinbot uninstall` removes the plugin and its `[Plugin.PinBot]` section. Its source is in [plugin/](../plugin/) (GPLv3).
 
 It stays out of the way: below-normal priority in Windows' efficiency mode, about 15–20 MB of memory, asleep while a
 table runs. When idle it checks for VPX every 5 seconds and keeps one quiet connection to the server. New or changed
@@ -75,6 +77,8 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 ## Troubleshooting
 
 - **My score didn't show up:** see [PLAYING.md](PLAYING.md#my-score-didnt-show-up).
+- **PinBot says it needs VPX 10.9 or newer:** it found only an older VPX. Install VPX 10.9 and start a table with it
+  once. PinBot finds it by itself. Your own high scores are untouched, and `pinbot uninstall` still works.
 - **PinBot found no tables:** `pinbot scan --vpx "C:\Visual Pinball" --tables "D:\Tables"` with your own folders.
 - **A table is listed as unsupported:** its exact ROM revision has no memory map yet (see below).
 - **Anything else:** open **PinBot report** in the Start menu and attach the zip from your desktop to a
@@ -144,7 +148,7 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
 
 Only after you press **Install**, and only next to that one table:
 
-- **POV:** the table's `.ini` (VPX 10.8 table settings). Only the `View…` lines of your view mode under
+- **POV:** the table's `.ini` (VPX's table settings). Only the `View…` lines of your view mode under
   `[TableOverride]` are replaced; every other line stays. Every line installed must be a view setting with a number,
   or nothing is written.
 - **Script fix:** a `.vbs` with the table's name, which VPX runs instead of the script inside the `.vpx`. The `.vpx`

@@ -82,7 +82,7 @@ public class LibraryListTests
 
     [Theory]
     [InlineData("Attack from Mars (Bally 1995).vpx")]
-    [InlineData("VPX 10.8/Williams/Medieval Madness v1.2.vpx")]
+    [InlineData("My tables/Williams/Medieval Madness v1.2.vpx")]
     [InlineData("_kept out on the curator's side only/t.vpx")]
     public void Ordinary_places_are_fine(string place)
     {

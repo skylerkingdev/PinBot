@@ -5,12 +5,12 @@ using PinBot.Agent.Sessions;
 namespace PinBot.Agent.Tests;
 
 /// <summary>
-/// VPX 10.8 (registered VPinMAME) and VPX 10.9 (its own PinMAME plugin, own settings file) side by side: each session's
+/// VPX with its own PinMAME plugin and settings file, next to a registered VPinMAME (the plugin turned off): each session's
 /// NVRAM folder and table come from the settings file that VPX runs with, never from one global folder.
 /// </summary>
 public class VpxSetupTests
 {
-    static readonly Version V109 = new(10, 9, 0), V108 = new(10, 8, 1);
+    static readonly Version V109 = new(10, 9, 0), Older = new(10, 8, 1);
 
     /// <summary>A temp "PC": a 10.9 install with a prefs folder, its own PinMAME folder, and the registered VPinMAME.</summary>
     sealed class Pc
@@ -173,16 +173,46 @@ public class VpxSetupTests
         Assert.Equal(Path.Combine(pc.PinMame109, "nvram"), s.NvramDir);
     }
 
+    /// <summary>
+    /// A PC whose only VPX is older than 10.9, after PinBot updated itself there: it says what is needed on every
+    /// table, reads nothing from that VPX's games and prepares no competition file. Found next to a VPX 10.9, the
+    /// old one changes nothing.
+    /// </summary>
     [Fact]
-    public void VPX_108_always_uses_the_registered_VPinMAME()
+    public void A_VPX_before_109_is_told_apart_and_nothing_is_read_or_written_for_it()
     {
         var pc = new Pc();
-        pc.WriteIni(pc.Prefs, $"PinMAMEPath = {pc.PinMame109}"); // ignored: 10.8 has no plugins
-        var s = pc.Resolve(pc.Wheel, V108);
-        Assert.False(s.UsesPlugin);
-        Assert.Null(s.IniPath);
-        Assert.Equal(pc.RegisteredNvram, s.NvramDir);
-        Assert.False(VpxSetups.Resolve(pc.Wheel, null, pc.Reg, pc.AppData).Certain); // exe version unreadable
+        pc.WriteIni(pc.Prefs, $"PinMAMEPath = {pc.PinMame109}");
+        var old = pc.Resolve(new VpxLaunch(pc.Exe), Older);
+        Assert.True(old.TooOld);
+        Assert.False(old.Certain);
+        Assert.Null(old.NvramDir);
+        Assert.Contains("VPX 10.9 or newer", old.Problem);
+        Assert.False(VpxSetups.Resolve(pc.Wheel, null, pc.Reg, pc.AppData).TooOld); // exe version unreadable: not called old
+        Assert.False(VpxSetups.Resolve(pc.Wheel, null, pc.Reg, pc.AppData).Certain);
+
+        // only the old VPX: a table that would be fine otherwise (registered VPinMAME, its file there) is not offered
+        var table = pc.Table(Directory.CreateDirectory(Path.Combine(pc.Root, "VisualPinball", "Tables")).FullName, "AFM", pc.RegisteredNvram);
+        var onlyOld = new Installations([], [Path.GetDirectoryName(Path.GetDirectoryName(table)!)!], [pc.RegisteredNvram], [], SetupList: [old], Registration: pc.Reg);
+        Assert.True(onlyOld.OnlyOldVpx);
+        var t = Inventory.Describe(table, onlyOld, TestData.Maps, new LocalState());
+        Assert.False(t.Eligible);
+        Assert.Contains("VPX 10.9 or newer", t.Problem);
+        Assert.Empty(SessionWatcher.SessionDirs(old, table, onlyOld, [t], [pc.RegisteredNvram], [pc.RegisteredNvram]));
+        Assert.Empty(SessionWatcher.SessionDirs(old, null, onlyOld, [t], [pc.RegisteredNvram], [pc.RegisteredNvram]));
+        // so no competition file is prepared there
+        var comp = new LocalCompetition("c1", "afm_113b", Path.Combine(pc.RegisteredNvram, "afm_113b.nv"), "AFM", DateTime.UtcNow, DateTime.UtcNow.AddDays(1));
+        Assert.NotNull(SessionWatcher.TargetProblem(comp, [t], onlyOld));
+
+        // a VPX 10.9 found as well: the table is offered again, and only the old VPX's own games are not read
+        var both = onlyOld with { SetupList = [old, pc.Resolve(pc.Wheel)] };
+        Assert.False(both.OnlyOldVpx);
+        var again = Inventory.Describe(table, both, TestData.Maps, new LocalState());
+        Assert.True(again.Eligible, again.Problem);
+        Assert.Null(SessionWatcher.TargetProblem(comp, [again], both));
+        Assert.Empty(SessionWatcher.SessionDirs(old, table, both, [again], [pc.RegisteredNvram], [pc.RegisteredNvram]));
+        // no VPX found at all (one a frontend starts, not seen yet) is not "too old"
+        Assert.False((onlyOld with { SetupList = [] }).OnlyOldVpx);
     }
 
     [Fact]
@@ -196,7 +226,8 @@ public class VpxSetupTests
         var s = pc.Resolve(pc.Wheel);
         Assert.Equal(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "nvram"), s.NvramFor(own));
         Assert.Equal(Path.Combine(pc.PinMame109, "nvram"), s.NvramFor(plain));
-        Assert.Equal(pc.RegisteredNvram, pc.Resolve(pc.Wheel, V108).NvramFor(own)); // VPinMAME has no table-own folder
+        pc.WriteIni(pc.Prefs, "Enable = 0");
+        Assert.Equal(pc.RegisteredNvram, pc.Resolve(pc.Wheel).NvramFor(own)); // plugin off: VPinMAME has no table-own folder
     }
 
     [Fact]
@@ -239,25 +270,25 @@ public class VpxSetupTests
 
     // ---------------- inventory, sessions and competitions ----------------
 
-    /// <summary>The cabinet: the same ROM's file exists in both the 10.8 (registered) and the 10.9 NVRAM folders.</summary>
-    static (Pc Pc, Installations Inst, string Table108, string Table109) Cabinet(Func<Pc, string> pinmame)
+    /// <summary>A PC where the same ROM's file exists in both the registered VPinMAME's and the plugin's NVRAM folders.</summary>
+    static (Pc Pc, Installations Inst, string Outside, string Inside) Cabinet(Func<Pc, string> pinmame)
     {
         var pc = new Pc();
         pc.WriteIni(pc.Prefs, pinmame(pc));
-        var tables108 = Directory.CreateDirectory(Path.Combine(pc.Root, "VisualPinball", "Tables")).FullName;
-        var t108 = pc.Table(tables108, "AFM", pc.RegisteredNvram);
-        var t109 = pc.Table(pc.Tables109, "AFM", Path.Combine(pc.PinMame109, "nvram"));
-        var inst = new Installations([], [tables108, pc.Tables109], [pc.RegisteredNvram], [], SetupList: [pc.Resolve(pc.Wheel)], Registration: pc.Reg);
-        return (pc, inst, t108, t109);
+        var otherTables = Directory.CreateDirectory(Path.Combine(pc.Root, "VisualPinball", "Tables")).FullName;
+        var outside = pc.Table(otherTables, "AFM", pc.RegisteredNvram);
+        var inside = pc.Table(pc.Tables109, "AFM", Path.Combine(pc.PinMame109, "nvram"));
+        var inst = new Installations([], [otherTables, pc.Tables109], [pc.RegisteredNvram], [], SetupList: [pc.Resolve(pc.Wheel)], Registration: pc.Reg);
+        return (pc, inst, outside, inside);
     }
 
     [Fact]
     public void Each_tables_nvram_comes_from_the_vpx_setup_that_lists_it()
     {
-        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var (pc, inst, outside, inside) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
 
-        var a = Inventory.Describe(t108, inst, TestData.Maps, new LocalState());
-        var b = Inventory.Describe(t109, inst, TestData.Maps, new LocalState());
+        var a = Inventory.Describe(outside, inst, TestData.Maps, new LocalState());
+        var b = Inventory.Describe(inside, inst, TestData.Maps, new LocalState());
         Assert.Equal(Path.Combine(pc.RegisteredNvram, "afm_113b.nv"), a.NvPath);
         Assert.Equal(Path.Combine(pc.PinMame109, "nvram", "afm_113b.nv"), b.NvPath);
         Assert.True(a.Eligible, a.Problem);
@@ -267,12 +298,12 @@ public class VpxSetupTests
     [Fact]
     public void A_table_whose_setup_cannot_tell_its_folder_is_not_eligible()
     {
-        var (_, inst, t108, t109) = Cabinet(_ => "PinMAMEPath = relative\\pm");
-        Assert.Empty(Inventory.NvramDirsFor(t109, inst));
-        var b = Inventory.Describe(t109, inst, TestData.Maps, new LocalState());
+        var (_, inst, outside, inside) = Cabinet(_ => "PinMAMEPath = relative\\pm");
+        Assert.Empty(Inventory.NvramDirsFor(inside, inst));
+        var b = Inventory.Describe(inside, inst, TestData.Maps, new LocalState());
         Assert.Equal(NvState.NoNvramFolder, b.NvState);
         Assert.False(b.Eligible);
-        Assert.True(Inventory.Describe(t108, inst, TestData.Maps, new LocalState()).Eligible); // 10.8 unaffected
+        Assert.True(Inventory.Describe(outside, inst, TestData.Maps, new LocalState()).Eligible); // the table outside that setup's folders is unaffected
     }
 
     /// <summary>
@@ -331,7 +362,7 @@ public class VpxSetupTests
         Assert.Equal([freshNv], Inventory.NvramDirsFor(fresh, loose)); // never played: the only place it can be
         // but not while a VPX that uses the registered VPinMAME is here too: that one would write elsewhere
         var mixed = new Installations([], [pc.Tables109], [pc.RegisteredNvram], [], Registration: pc.Reg,
-            SetupList: [setup with { TableDirs = [] }, pc.Resolve(new VpxLaunch(pc.Exe), V108)]);
+            SetupList: [setup with { TableDirs = [] }, setup with { UsesPlugin = false, TableDirs = [], NvramDir = pc.RegisteredNvram, Problem = null }]);
         Assert.Equal([playedNv, pc.RegisteredNvram], Inventory.NvramDirsFor(played, mixed));
 
         // a relative PinMAMEPath is the same kind of problem: only tables without their own folder are affected
@@ -349,7 +380,6 @@ public class VpxSetupTests
     /// a competition, and that a game of it watches that folder. A change for one of them must not move another.
     /// </summary>
     [Theory]
-    [InlineData("10.8, registered VPinMAME")]
     [InlineData("no VPX seen yet (started by a frontend), registered VPinMAME")]
     [InlineData("10.9, plugin off, registered VPinMAME")]
     [InlineData("10.9, PinMAMEPath is a shared folder")]
@@ -358,12 +388,12 @@ public class VpxSetupTests
     public void Each_way_a_VPin_is_set_up_reads_scores_where_its_VPX_writes_them(string way)
     {
         var pc = new Pc();
-        bool v108 = way.StartsWith("10.8"), unseen = way.StartsWith("no VPX"), off = way.Contains("plugin off"),
+        bool unseen = way.StartsWith("no VPX"), off = way.Contains("plugin off"),
             sharedPath = way.Contains("shared folder"), registered = way.Contains("registered VPinMAME");
-        bool plugin = !v108 && !unseen && !off;
+        bool plugin = !unseen && !off;
         var reg = registered ? pc.Reg : new PinMameRegistration(null);
         pc.WriteIni(pc.Prefs, (off ? "Enable = 0\r\n" : "Enable = \r\n") + (sharedPath ? $"PinMAMEPath = {pc.PinMame109}" : "PinMAMEPath = "));
-        var setup = v108 ? VpxSetups.Resolve(new VpxLaunch(pc.Exe), V108, reg, pc.AppData) : VpxSetups.Resolve(pc.Wheel, V109, reg, pc.AppData);
+        var setup = VpxSetups.Resolve(pc.Wheel, V109, reg, pc.AppData);
         if (!unseen) Assert.Equal(plugin, setup.UsesPlugin);
         // the folder this VPX's PinMAME uses for a table without a pinmame folder of its own
         string? shared = sharedPath ? Path.Combine(pc.PinMame109, "nvram") : registered ? pc.RegisteredNvram : null;
@@ -386,7 +416,7 @@ public class VpxSetupTests
 
             var inst = new Installations([], [folder], registered ? [pc.RegisteredNvram] : [], [], SetupList: unseen ? [] : [setup], Registration: reg);
             bool claimed = inst.Setups.Any(s => s.Claims(plain));
-            Assert.Equal(!v108 && !unseen && folder == pc.Tables109, claimed);
+            Assert.Equal(!unseen && folder == pc.Tables109, claimed);
             var tables = new[] { plain, own, fresh }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
             IReadOnlyList<string> registeredDirs = inst.GlobalNvramDirs, all = inst.AllNvramDirs;
 
@@ -501,20 +531,20 @@ public class VpxSetupTests
     [Fact]
     public void A_session_watches_its_own_setups_folder_and_falls_back_to_all_when_unknown()
     {
-        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var (pc, inst, outside, inside) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
         var setup = inst.Setups[0];
         var own = pc.Table(pc.Tables109, "Own");
         Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "roms"));
         var ownNv = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "nvram")).FullName;
-        var tables = new[] { t108, t109, own }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        var tables = new[] { outside, inside, own }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
         IReadOnlyList<string> registered = [pc.RegisteredNvram], all = [pc.RegisteredNvram, Path.Combine(pc.PinMame109, "nvram")];
 
-        Assert.Equal([Path.Combine(pc.PinMame109, "nvram")], SessionWatcher.SessionDirs(setup, t109, inst, tables, registered, all));
+        Assert.Equal([Path.Combine(pc.PinMame109, "nvram")], SessionWatcher.SessionDirs(setup, inside, inst, tables, registered, all));
         Assert.Equal([ownNv], SessionWatcher.SessionDirs(setup, own, inst, tables, registered, all));
-        // started on the wheel: the setup's folder and its tables' own folders, never the 10.8 one
+        // started on the wheel: the setup's folder and its tables' own folders, never the registered one
         Assert.Equal([Path.Combine(pc.PinMame109, "nvram"), ownNv], SessionWatcher.SessionDirs(setup, null, inst, tables, registered, all));
-        // 10.8: as before
-        Assert.Equal(registered, SessionWatcher.SessionDirs(pc.Resolve(new VpxLaunch(pc.Exe), V108), null, inst, tables, registered, all));
+        // a VPX with its plugin turned off: the registered folders
+        Assert.Equal(registered, SessionWatcher.SessionDirs(setup with { UsesPlugin = false, NvramDir = pc.RegisteredNvram }, null, inst, tables, registered, all));
         // unknown: everything
         Assert.Equal(all, SessionWatcher.SessionDirs(null, null, inst, tables, registered, all));
         Assert.Equal(all, SessionWatcher.SessionDirs(setup with { Problem = "?" }, null, inst, tables, registered, all));
@@ -523,9 +553,9 @@ public class VpxSetupTests
     [Fact]
     public void A_competition_file_is_prepared_only_while_its_folder_is_certain()
     {
-        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var (pc, inst, outside, inside) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
         var real = Path.Combine(pc.PinMame109, "nvram");
-        var tables = new[] { t108, t109 }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        var tables = new[] { outside, inside }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
         var now = DateTime.UtcNow;
         LocalCompetition Comp(string nv) => new("7", "afm_113b", nv, "AFM", now, now.AddDays(1));
 
@@ -547,8 +577,8 @@ public class VpxSetupTests
     [Fact]
     public void Copies_of_a_table_in_both_installs_are_one_table_to_the_server_and_its_competition_covers_both_files()
     {
-        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
-        var tables = new[] { t109, t108 }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        var (pc, inst, outside, inside) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var tables = new[] { inside, outside }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
         Assert.True(tables.All(t => t.Eligible));
 
         var row = Assert.Single(Sync.AgentSync.Inventory(tables));
@@ -563,16 +593,16 @@ public class VpxSetupTests
     }
 
     [Fact]
-    public void The_shared_row_is_eligible_when_any_copy_is_and_describes_the_108_copy()
+    public void The_shared_row_is_eligible_when_any_copy_is_and_describes_the_copy_outside_VPXs_folders()
     {
-        var (pc, inst, t108, t109) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
+        var (pc, inst, outside, inside) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
         File.Delete(Path.Combine(pc.PinMame109, "nvram", "afm_113b.nv")); // never played on 10.9 yet
-        var tables = new[] { t109, t108 }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+        var tables = new[] { inside, outside }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
         Assert.False(tables[0].Eligible);
 
         Assert.True(Assert.Single(Sync.AgentSync.Inventory(tables)).Eligible);
         var shared = Assert.Single(Inventory.SharedByName(tables));
-        Assert.Equal(t108, shared[0].TablePath); // the copy the server knew before 10.9: views and fixes go there
+        Assert.Equal(outside, shared[0].TablePath); // the copy outside VPX's own folders: views and fixes go there
     }
 
     [Fact]

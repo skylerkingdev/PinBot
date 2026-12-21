@@ -254,7 +254,7 @@ channel (later perhaps a forum, one thread per game; see [Channels](#channels)).
 A POV is shared exactly like a table update: the VPin notices it, the member is asked in a DM, and only what they share
 is posted. Status: built, and tested on a real VPin (2026-11-04: X-Files, cabinet mode, VPX 10.8).
 
-- **What a POV is here:** VPX 10.8 keeps a table's view in the table's own `.ini` (next to the `.vpx`), section
+- **What a POV is here:** VPX keeps a table's view in the table's own `.ini` (next to the `.vpx`), section
   `[TableOverride]`, one set of `View…` keys per view mode: desktop (`ViewDT…`), cabinet (`ViewCab…`) and full single
   screen (`ViewFSS…`). The same file can also hold the member's other table options; only view keys are ever read.
 - **Desktop vs cabinet:** a VPin runs in one mode (`BGSet` under `[Player]` in VPinballX.ini: 0 desktop, 1 cabinet,

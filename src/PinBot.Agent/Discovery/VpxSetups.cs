@@ -5,7 +5,7 @@ namespace PinBot.Agent.Discovery;
 
 /// <summary>
 /// How a VPX was (or would be) started: its exe and the command-line options that choose its settings file. Two VPX
-/// installs on one PC (10.8 with the registered VPinMAME, 10.9 with its own PinMAME plugin folder) differ only here.
+/// installs on one PC (each with its own settings file and PinMAME folder) differ only here.
 /// </summary>
 public sealed record VpxLaunch(string Exe, string? PrefPath = null, string? Ini = null)
 {
@@ -74,8 +74,8 @@ public sealed record PinMameRegistration(string? VpmDir, string? NvramDirectory 
 /// <c>&lt;-PrefPath DIR or %APPDATA%\VPinballX\10.9&gt;\VPinballX.ini</c> (or a VPinballX.ini next to the exe when that one is
 /// missing). Its PinMAME plugin ([Plugin.PinMAME] Enable, on unless set to 0/false) takes PinMAME from the table's own
 /// <c>pinmame</c> folder (if it has <c>roms</c>), else <c>PinMAMEPath</c>, else the registered VPinMAME, and writes
-/// NVRAM to &lt;that&gt;\nvram (the registry's nvram_directory only in the last case). Older VPX, or 10.9 with the plugin
-/// off, uses the registered VPinMAME.
+/// NVRAM to &lt;that&gt;\nvram (the registry's nvram_directory only in the last case). With the plugin off, VPX uses
+/// the registered VPinMAME. A VPX before 10.9 is not supported: its setup only says so.
 /// </summary>
 /// <param name="TableDirs">the setup's own table folders ([Frontend] TableFolders): tables there use only its NVRAM folder</param>
 /// <param name="Problem">why the NVRAM folder is not known for certain (then nothing is written for its tables)</param>
@@ -86,6 +86,9 @@ public sealed record VpxSetup(
     IReadOnlyList<string> TableDirs, string? Problem, string? PinMameDir = null, string? RomsDir = null)
 {
     public bool Certain => Problem is null && NvramDir is not null;
+
+    /// <summary>A VPX before 10.9: PinBot reads nothing from its games and writes nothing for it.</summary>
+    public bool TooOld => Version is not null && Version < VpxSetups.Needed;
 
     public string VersionText => Version is null ? "?" : $"{Version.Major}.{Version.Minor}.{Math.Max(0, Version.Build)}";
 
@@ -109,7 +112,11 @@ public sealed record VpxSetup(
 
 public static class VpxSetups
 {
-    static readonly Version PluginVersion = new(10, 9);
+    /// <summary>The oldest VPX PinBot works with.</summary>
+    public static readonly Version Needed = new(10, 9);
+
+    /// <summary>What PinBot says wherever an older VPX is all it finds: the same words everywhere.</summary>
+    public const string NeedsNewerVpx = "PinBot needs VPX 10.9 or newer. Install VPX 10.9 and start a table with it once; PinBot finds it by itself";
 
     /// <summary>Works out a launch's settings file and NVRAM folder. Reads only that settings file.</summary>
     public static VpxSetup Resolve(VpxLaunch launch, Version? version, PinMameRegistration reg, string appData)
@@ -119,7 +126,7 @@ public static class VpxSetups
                 reg.BaseDir, reg.RomsDir);
 
         if (version is null) return new(launch, null, null, false, null, "", [], $"cannot read the version of {launch.Exe}");
-        if (version < PluginVersion) return Registered(version, null, [], "VPX before 10.9 has no PinMAME plugin");
+        if (version < Needed) return new(launch, version, null, false, null, "", [], $"this VPX is too old: {NeedsNewerVpx}");
 
         var (iniPath, iniProblem) = SettingsFile(launch, version, appData);
         if (iniPath is null) return new(launch, version, null, false, null, "", [], iniProblem);

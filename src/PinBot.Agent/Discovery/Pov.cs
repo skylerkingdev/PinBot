@@ -9,7 +9,7 @@ namespace PinBot.Agent.Discovery;
 public sealed record PovInfo(string Mode, string? Settings);
 
 /// <summary>
-/// VPX 10.8 keeps a table's view in the table's own .ini (next to the .vpx), section [TableOverride], one set of View…
+/// VPX keeps a table's view in the table's own .ini (next to the .vpx), section [TableOverride], one set of View…
 /// keys per view mode. Only view keys with numbers are read: the file can hold the member's other table options too.
 /// Shared on table-update posts (docs/TABLE-UPDATES.md); never used for scoring.
 /// </summary>

@@ -24,7 +24,7 @@ public sealed record BridgeState(
 }
 
 /// <summary>
-/// The plugin's files. A VPX without the plugin (10.8, or 10.9 before PinBot installed it) has none, and PinBot
+/// The plugin's files. A VPX without the plugin (turned off, or before PinBot installed it) has none, and PinBot
 /// watches it as before: the whole process is one game. With it, a 10.9 VPX playing many tables from its wheel is one
 /// session per game, and an idle wheel no longer holds back competition files, updates and setups.
 /// </summary>

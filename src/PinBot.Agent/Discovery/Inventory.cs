@@ -22,7 +22,8 @@ public sealed record TableInfo(
     bool AltSound = false,
     PovInfo? Pov = null,
     ScriptChange? Change = null,
-    bool InVpxSetupFolder = false)
+    bool InVpxSetupFolder = false,
+    string? NeedsVpx = null)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
@@ -32,9 +33,10 @@ public sealed record TableInfo(
     /// observed in a session, or a single script ROM corroborated by exactly one existing .nv file.
     /// </summary>
     public bool Eligible => Rom != null && RomSource is RomSource.Observed or RomSource.Script
-                            && NvState == NvState.Resolved && Supported;
+                            && NvState == NvState.Resolved && Supported && NeedsVpx is null;
 
     public string Problem =>
+        NeedsVpx is not null ? NeedsVpx :
         Rom == null ? (RomSource == RomSource.Ambiguous ? $"ambiguous ROM ({string.Join(", ", ScriptRoms)})" : $"no ROM found ({ScriptNote})")
         : !Supported ? $"unsupported ROM: {SupportNote}"
         : NvState == NvState.Ambiguous ? $"ambiguous NVRAM: {string.Join(" | ", NvCandidates)}"
@@ -122,7 +124,7 @@ public static class Inventory
         bool supported = map is { HasInitials: true, CompetitionBlocker: null };
         var (altColor, altSound) = Extras(rom, vpxPath, inst);
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
-            InVpxSetupFolder: inSetup);
+            InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null);
     }
 
     /// <summary>
@@ -160,9 +162,9 @@ public static class Inventory
     }
 
     /// <summary>
-    /// The tables as the server knows them: one per name. Copies of a table in several VPX installs (10.8's folder and
+    /// The tables as the server knows them: one per name. Copies of a table in several VPX installs (one folder and
     /// 10.9's own) are one table there, so its competition covers every copy's NVRAM file (one local competition per file).
-    /// The preferred copy comes first: the one outside a VPX setup's own folders (what the server knew before 10.9). A
+    /// The preferred copy comes first: the one outside a VPX setup's own folders (what the server knew first). A
     /// table without a ROM in a VPX setup's own folders (e.g. a frontend placeholder for another game) is not PinBot's.
     /// </summary>
     public static List<List<TableInfo>> SharedByName(IEnumerable<TableInfo> tables) =>

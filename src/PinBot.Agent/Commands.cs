@@ -78,7 +78,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var others = g.Skip(1).Select(x => Path.GetFileName(x.Launch.Exe)).ToList();
             Log.Out($"  VPX {s.VersionText,-8} {s.Launch}{(others.Count > 0 ? $"  (also {string.Join(", ", others)})" : "")}");
             if (s.IniPath != null) Log.Out($"           settings {s.IniPath}{(File.Exists(s.IniPath) ? "" : " (not created yet: VPX defaults)")}");
-            if (s.Problem != null && s.UsesPlugin)
+            if (s.TooOld) Log.Warn($"           too old: {VpxSetups.NeedsNewerVpx}");
+            else if (s.Problem != null && s.UsesPlugin)
                 Log.Out($"           NVRAM    each table's own pinmame folder. For a table without one: unknown ({s.Problem}), so no competitions for that table");
             else if (s.Problem != null) Log.Warn($"           NVRAM    unknown: {s.Problem} (competitions refused for its tables)");
             else Log.Out($"           NVRAM    {s.NvramDir}{(Directory.Exists(s.NvramDir) ? "" : " (missing)")}   [{s.NvramSource}]");
@@ -133,7 +134,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         if (comps.Count == 0 && entries.Count == 0) Log.Out("no competitions");
         foreach (var c in comps.OrderBy(c => c.StartsUtc))
         {
-            // one competition is prepared in each NVRAM file a table of that ROM uses here (VPX 10.8 and 10.9 keep their own)
+            // one competition is prepared in each NVRAM file a table of that ROM uses here (each VPX install can keep its own)
             var e = entries.LastOrDefault(x => x.CompetitionId == c.Id && string.Equals(x.NvPath, c.NvPath, StringComparison.OrdinalIgnoreCase));
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
@@ -194,7 +195,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var (inst, tables, _) = Discover();
         var eligible = tables.Count(t => t.Eligible);
         // VPX 10.9: PinBot's plugin tells it each game played from the VPX wheel; it is turned on in VPX's settings file
-        // when that entry is unset (a VPX open now: the watcher does it once closed). Nothing for VPX 10.8.
+        // when that entry is unset (a VPX open now: the watcher does it once closed).
         VpxPlugin.EnsureAll(inst.Setups);
         if (tables.Count == 0)
             Log.Warn("No Visual Pinball tables were found. If VPX is installed somewhere unusual, run:  pinbot scan --vpx \"C:\\path\\to\\VisualPinball\"");
@@ -307,6 +308,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var waiting = Directory.Exists(outbox) ? Directory.GetFiles(outbox, "*.json").Length : 0;
         Log.Out($"to upload:  {(waiting == 0 ? "nothing" : $"{waiting} result(s) waiting for the server")}");
         Log.Out($"files:      {LocalState.Dir}  (logs in {Log.LogDir})");
+        if (Discover().Item1 is { OnlyOldVpx: true } found)
+            Log.Warn($"VPX:        only VPX {found.Setups[0].VersionText} was found, so no scores are read. {VpxSetups.NeedsNewerVpx}.");
         if (File.Exists(PinBot.Agent.Library.LibraryStore.FilePath) && PinBot.Agent.Library.LibraryStore.Load() is { Folder: { } libraryFolder } lib)
             Log.Out($"library:    {libraryFolder}" +
                     (lib.PublicKey is { } own ? $"  (curator key {PinBot.Contracts.UpdateSigning.ShortKey(own)}, list {lib.Number})" : "") +

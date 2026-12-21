@@ -46,7 +46,7 @@ About 45 minutes, once:
 
 ## Requirements and limits
 
-- **VPin:** Windows 10 or 11 with Visual Pinball X. Only ROM-based (PinMAME) tables whose ROM has a memory map; original
+- **VPin:** Windows 10 or 11 with Visual Pinball X 10.9 or newer. Only ROM-based (PinMAME) tables whose ROM has a memory map; original
   and EM tables can't be used. A game counts once you exit the table.
 - **Server:** an always-on Docker host (a Synology NAS guide is included) and a free Tailscale account, which gives it a
   public HTTPS address without opening router ports.

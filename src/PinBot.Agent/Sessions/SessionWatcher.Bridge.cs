@@ -4,8 +4,8 @@ namespace PinBot.Agent.Sessions;
 
 /// <summary>
 /// VPX 10.9 with PinBot's plugin (<see cref="VpxBridge"/>): one VPX process can play many tables from its wheel, so a
-/// session is one game (or the time on the wheel between games), not one process. A VPX without the plugin (10.8,
-/// Popper and other frontends launching VPX per table) has no plugin file and is followed exactly as before.
+/// session is one game (or the time on the wheel between games), not one process. A VPX whose plugin file
+/// is not there (the plugin is turned off, or not installed yet) is followed as one game from start to exit.
 /// </summary>
 public sealed partial class SessionWatcher
 {
@@ -161,7 +161,7 @@ public sealed partial class SessionWatcher
         await ReportPlayingAsync(playing, ct);
     }
 
-    /// <summary>Installs or updates PinBot's plugin in each VPX 10.9 setup once those VPX are closed (nothing for 10.8).</summary>
+    /// <summary>Installs or updates PinBot's plugin in each VPX setup once those VPX are closed.</summary>
     void MaybeInstallPlugin()
     {
         if (!_pluginCheck) return;
