@@ -38,7 +38,7 @@ PinBot works with several VPX installs side by side. For each VPX it reads the s
 
 PinBot does not depend on one layout. For each table it lists every folder its high scores could be in: the table's own `pinmame` folder, the folder in VPX's settings, and the folder of an installed VPinMAME. Whatever is not there is simply left out. When several are left, the first game you play shows which one it is, and PinBot remembers that. A competition only ever touches a file PinBot is sure about. If it is not sure about one table, only that table waits ("play once"), never the others.
 
-When you move or rename your table folder, or give each table a folder of its own, PinBot keeps what it learned. It finds each table again by its file name.
+When you move or rename your table folder, or give each table a folder of its own, PinBot keeps what it learned. It finds each table again by its file name and its ROM. A table on a drive that is unplugged is left alone.
 
 For VPX 10.9, PinBot adds a small plugin of its own to `<VPX 10.9 folder>\plugins\pinbot`. It does this when it is set up and again after each update. VPX runs only the plugins turned on in its settings file, so PinBot also adds `[Plugin.PinBot] Enable = 1` to the settings file of each VPX 10.9. It does that only when the entry is missing or blank, and only while VPX is closed. If you set it yourself, for example to `0` to turn the plugin off, PinBot leaves it as you set it. The plugin tells PinBot which table is played from VPX's built-in wheel and when each game ends. That lets PinBot do three things while the wheel stays open:
 
@@ -61,7 +61,7 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 | `pinbot status` | Pairing, whether PinBot runs and starts with Windows, its release, competitions |
 | `pinbot scan --vpx DIR --tables DIR` | Point PinBot at VPX and your tables, if it found none (remembered) |
 | `pinbot scan --library DIR` | Choose the table folder your community's library uses. Only needed when you have several table folders and did not answer PinBot's question in Discord |
-| `pinbot report` | Logs and state in one zip on the desktop, to attach to a bug report. Also in the Start menu as **PinBot report**. It never holds your server credential, your Windows user name or your PC's name |
+| `pinbot report` | Logs and state in one zip on the desktop, to attach to a bug report. Also in the Start menu as **PinBot report**. It never holds your server credential, the name of your Windows user folder or your PC's name |
 | `pinbot pair LINE` | Pair again with the line from `/pinbot pair` (or `pinbot pair URL CODE [--name NAME]`) |
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |
 | `pinbot read FILE.nv` | Decode a ROM's high scores |

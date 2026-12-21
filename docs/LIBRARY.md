@@ -330,8 +330,9 @@ When PinBot can't tell:
 
 - The VPin installs and publishes nothing. It tells the server its folders (at most 5), and `/pinbot library`
   shows why it waits.
-- The server sends the VPin's owner one direct message with the folders, one button each. Only the owner can
-  answer. The same folders are never asked about twice.
+- The server sends the member who paired the VPin one direct message with the folders, one button each. Only that
+  member can answer. The same folders are never asked about twice. A VPin paired before pairing went through
+  Discord has no certain owner: nobody is asked, and the folder is chosen on the VPin.
 - The VPin takes the answer only when it is one of the folders it named itself. A server can't point the library
   at any other folder.
 - The answer changes the note on the VPin's waiting request, so the VPin starts within seconds, the next time no

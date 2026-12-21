@@ -213,6 +213,13 @@ public class VpxSetupTests
         Assert.Empty(SessionWatcher.SessionDirs(old, table, both, [again], [pc.RegisteredNvram], [pc.RegisteredNvram]));
         // no VPX found at all (one a frontend starts, not seen yet) is not "too old"
         Assert.False((onlyOld with { SetupList = [] }).OnlyOldVpx);
+
+        // a VPX 10.9 seen running for the first time counts at once, without a restart of PinBot
+        var now = SessionWatcher.WithNewerVpx(onlyOld, pc.Resolve(pc.Wheel));
+        Assert.NotNull(now);
+        Assert.True(Inventory.Describe(table, now, TestData.Maps, new LocalState()).Eligible);
+        Assert.Null(SessionWatcher.WithNewerVpx(onlyOld, old));  // another old one changes nothing
+        Assert.Null(SessionWatcher.WithNewerVpx(both, pc.Resolve(pc.Wheel))); // nothing to do where one is known
     }
 
     [Fact]
@@ -507,6 +514,25 @@ public class VpxSetupTests
             var saved = LocalState.Load().Observed;
             Assert.Equal(new[] { afm, loose, Path.Combine(oldTables, "Other", "Other.vpx") }.Order(StringComparer.OrdinalIgnoreCase), saved.Keys.Order(StringComparer.OrdinalIgnoreCase));
             Assert.Equal(Path.Combine(afmNv, "afm_113b.nv"), saved[afm].NvPath);
+
+            // a table on a drive that is unplugged has not moved: a file of the same name elsewhere takes nothing from it
+            var offline = Enumerable.Range('D', 22).Select(c => $"{(char)c}:\\").First(d => !Directory.Exists(d));
+            state.Observed[Path.Combine(offline, "Tables", "Away.vpx")] = new("afm_113b", Path.Combine(shared, "afm_113b.nv"), DateTime.UtcNow);
+            var away = pc.Table(pc.Tables109, "Away");
+            Assert.Equal(RomSource.Script, Inventory.Describe(away, inst, TestData.Maps, state).RomSource);
+            Assert.True(state.Observed.ContainsKey(Path.Combine(offline, "Tables", "Away.vpx")));
+            // a file whose script can't be read (no ROM named) takes nothing by its name alone
+            state.Observed[Path.Combine(oldTables, "Blank.vpx")] = new("afm_113b", Path.Combine(shared, "afm_113b.nv"), DateTime.UtcNow);
+            var blankDir = Directory.CreateDirectory(Path.Combine(pc.Tables109, "Blank")).FullName;
+            File.WriteAllText(Path.Combine(blankDir, "Blank.vpx"), "");
+            Inventory.Describe(Path.Combine(blankDir, "Blank.vpx"), inst, TestData.Maps, state);
+            Assert.True(state.Observed.ContainsKey(Path.Combine(oldTables, "Blank.vpx")));
+            // two files of the same name where one was learned and is gone: only one of them can take it
+            var twinA = pc.Table(Directory.CreateDirectory(Path.Combine(pc.Tables109, "A")).FullName, "Dup");
+            var twinB = pc.Table(Directory.CreateDirectory(Path.Combine(pc.Tables109, "B")).FullName, "Dup");
+            state.Observed[Path.Combine(oldTables, "Dup.vpx")] = new("afm_113b", Path.Combine(shared, "afm_113b.nv"), DateTime.UtcNow);
+            Assert.Equal(RomSource.Observed, Inventory.Describe(twinA, inst, TestData.Maps, state).RomSource);
+            Assert.Equal(RomSource.Script, Inventory.Describe(twinB, inst, TestData.Maps, state).RomSource);
 
             // a table whose old file is still there did not move: nothing is taken from it
             var kept = pc.Table(Directory.CreateDirectory(Path.Combine(pc.Root, "Kept")).FullName, "Twin");

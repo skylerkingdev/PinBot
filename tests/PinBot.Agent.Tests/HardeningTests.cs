@@ -124,6 +124,26 @@ public class HardeningTests
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
 
+    [Fact]
+    public void A_report_hides_a_user_folder_with_other_letters_and_a_PC_name_only_where_it_stands_alone()
+    {
+        var profile = @"C:\Users\Jörg O'Brien";
+        var state = new LocalState();
+        state.Observed[profile + @"\Tables\AFM.vpx"] = new("afm_113b", profile + @"\nvram\afm_113b.nv", DateTime.UtcNow);
+        var json = System.Text.Json.JsonSerializer.Serialize(state); // as PinBot's own files are written: \u00F6, \u0027, \\
+        Assert.DoesNotContain("Jörg", json);
+        var clean = Commands.WithoutPersonalDetails(json + "\n" + profile + @"\Desktop" + "\n" + profile.Replace(@"\", @"\\"), profile, "VPX");
+        Assert.DoesNotContain("rg O", clean);
+        Assert.DoesNotContain("Brien", clean);
+        Assert.Equal(4, clean.Split("%USERPROFILE%").Length - 1);
+
+        // a PC called VPX (or PINBALL): file endings, folders and longer words stay as they are
+        var text = "paired as 'VPX'\nVPin vpx: C:\\vPinball\\Tables\\AFM.vpx with VPX-test and VPX.ini\n\"name\": \"VPX\"\nthe VPX.";
+        Assert.Equal("paired as '(this PC)'\nVPin (this PC): C:\\vPinball\\Tables\\AFM.vpx with VPX-test and VPX.ini\n\"name\": \"(this PC)\"\nthe (this PC).",
+            Commands.WithoutPersonalDetails(text, profile, "VPX"));
+        Assert.Equal(@"C:\vPinball\PINBALL-PC\x on (this PC)", Commands.WithoutPersonalDetails(@"C:\vPinball\PINBALL-PC\x on PINBALL", profile, "PINBALL"));
+    }
+
     [Theory]
     [InlineData(20261021004511L, "21 Oct 2026, 00:45 UTC")]
     [InlineData(0L, "unknown date")]

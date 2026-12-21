@@ -308,8 +308,10 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var waiting = Directory.Exists(outbox) ? Directory.GetFiles(outbox, "*.json").Length : 0;
         Log.Out($"to upload:  {(waiting == 0 ? "nothing" : $"{waiting} result(s) waiting for the server")}");
         Log.Out($"files:      {LocalState.Dir}  (logs in {Log.LogDir})");
-        if (Discover().Item1 is { OnlyOldVpx: true } found)
-            Log.Warn($"VPX:        only VPX {found.Setups[0].VersionText} was found, so no scores are read. {VpxSetups.NeedsNewerVpx}.");
+        // from what PinBot remembers, nothing is searched or read here: every VPX it saw running is older than it needs
+        var seen = state.VpxLaunches.Select(l => VpxSetups.ExeVersion(l.Exe)).OfType<Version>().ToList();
+        if (seen.Count > 0 && seen.All(v => v < VpxSetups.Needed))
+            Log.Warn($"VPX:        only VPX {seen.Max()!.ToString(2)} was seen running, so no scores are read. {VpxSetups.NeedsNewerVpx}.");
         if (File.Exists(PinBot.Agent.Library.LibraryStore.FilePath) && PinBot.Agent.Library.LibraryStore.Load() is { Folder: { } libraryFolder } lib)
             Log.Out($"library:    {libraryFolder}" +
                     (lib.PublicKey is { } own ? $"  (curator key {PinBot.Contracts.UpdateSigning.ShortKey(own)}, list {lib.Number})" : "") +
@@ -373,9 +375,20 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         profile ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         pc ??= Environment.MachineName;
         if (profile.Length > 3)
-            text = text.Replace(profile.Replace(@"\", @"\\"), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase)
-                .Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-        return pc.Length >= 3 ? text.Replace(pc, "(this PC)", StringComparison.OrdinalIgnoreCase) : text;
+        {
+            // as JSON writes it (\\ for \, and \u00F6 or \u0027 for letters and signs outside plain ASCII), with only
+            // the backslashes doubled, and as it is
+            var forms = new[] { System.Text.Json.JsonSerializer.Serialize(profile)[1..^1], profile.Replace(@"\", @"\\"), profile };
+            foreach (var form in forms.Distinct().OrderByDescending(f => f.Length))
+                text = text.Replace(form, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+        }
+        if (pc.Length == 0) return text;
+        // the PC's name only where it stands alone: a PC called VPX must not turn "AFM.vpx" or a folder into "(this PC)"
+        var name = System.Text.RegularExpressions.Regex.Escape(pc);
+        foreach (var form in new[] { System.Text.RegularExpressions.Regex.Escape(System.Text.Json.JsonSerializer.Serialize(pc)[1..^1]), name }.Distinct())
+            text = System.Text.RegularExpressions.Regex.Replace(text, $@"(?<![\w.\\/-]){form}(?![\w\\/-]|\.\w)", "(this PC)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return text;
     }
 
     // Everything needed to understand a problem on this PC, in one file on the desktop: recent logs, sessions, journal
@@ -428,7 +441,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         }
         Log.Good($"Report saved: {zipPath}");
         Log.Out("Attach it to a bug report (https://github.com/skylerkingdev/PinBot/issues/new/choose) or give it to your server's admin. " +
-                "It holds logs and high scores, never your server credential, your Windows user name or your PC's name.");
+                "It holds logs and high scores, never your server credential, the name of your Windows user folder or your PC's name.");
         // started from the Start menu ("PinBot report"): show the file, since this window closes
         if (Opt("out") is null && Environment.UserInteractive)
             try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{zipPath}\"")?.Dispose(); }

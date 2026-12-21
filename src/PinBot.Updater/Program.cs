@@ -27,14 +27,24 @@ if (args.Contains("--recreate-self"))
 {
     if (!docker.Ready) { Log("cannot find this project's folder on the host: the updater is not replaced"); return 1; }
     await Task.Delay(TimeSpan.FromSeconds(3)); // let the old updater finish writing its log line
-    // the old updater is removed before the new one is created, and nothing else would create it: tried a few times
-    for (int attempt = 1; ; attempt++)
+    // The old updater is removed before the new one is created, and nothing else would create it. So this helper never
+    // gives up and Docker starts it again after a restart (--restart always): it stays until an updater from its own
+    // image runs, and that updater removes it (SelfSwitchAsync). Asked again once that is so, it does nothing.
+    var mine = await docker.ContainerImageAsync(Environment.GetEnvironmentVariable("HOSTNAME") ?? "", CancellationToken.None);
+    bool done = false;
+    while (!stop.IsCancellationRequested)
     {
-        if (await docker.TryRecreateAsync("updater", CancellationToken.None) is not { } error) return 0;
-        Log($"replacing the updater failed: {error}");
-        if (attempt == 5) { Log("giving up: start the project again in Container Manager (Action → Build) to get the updater back"); return 1; }
-        await Task.Delay(TimeSpan.FromSeconds(20));
+        done = done || (mine is not null && await docker.ServiceImageAsync("updater", CancellationToken.None) == mine
+                        && await docker.ContainerStateAsync("updater", CancellationToken.None) is { Status: "running" });
+        if (!done)
+        {
+            if (await docker.TryRecreateAsync("updater", CancellationToken.None) is { } error) Log($"replacing the updater failed: {error}; tried again");
+            // created, whatever image the project's file names for it: an updater is never replaced twice by one helper
+            else done = true;
+        }
+        try { await Task.Delay(TimeSpan.FromSeconds(done ? 60 : 20), stop.Token); } catch (OperationCanceledException) { break; }
     }
+    return 0;
 }
 
 static string? Meta(string key) => typeof(Ring).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -70,7 +80,7 @@ while (!stop.IsCancellationRequested)
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
     catch (Exception ex) { Log($"check failed: {ex.Message}"); } // the network, GitHub or Docker: next hour
     // a server this updater removed and could not create again is the only thing that can't wait for the next hour
-    try { await Task.Delay(state.ServerRemoved ? TimeSpan.FromMinutes(1) : every, stop.Token); } catch (OperationCanceledException) { break; }
+    try { await Task.Delay(state.ServerRemoved || state.Pending is not null ? TimeSpan.FromMinutes(1) : every, stop.Token); } catch (OperationCanceledException) { break; }
 }
 return 0;
 
@@ -78,22 +88,28 @@ return 0;
 // when the state was lost, so a stable server does not jump ahead of its 48 hours.
 async Task RecoverAsync(CancellationToken ct)
 {
-    if (state.Pending is { } p && docker.Ready)
-    {
-        Log($"a swap to release {p.Version} was interrupted: going back to the server that ran before");
-        if (p.PreviousImage is { } previous && await docker.ImageIdAsync(previous, ct) is not null)
-        {
-            await docker.CheckedAsync(ct, "tag", previous, Docker.ServerCurrent);
-            if (await ReplaceServerAsync(ct) is { } error) Log($"going back failed: {error}");
-        }
-        state.ClearPending(); // not refused: nothing says the release itself was at fault; it is tried again
-    }
+    await GoBackAsync(ct);
     await RestoreAsync(ct);
     if (state.Installed == 0 && await RunningReleaseAsync(ct) is { } running)
     {
         state.Adopt(running);
         Log($"the server runs release {running}: counted as installed");
     }
+}
+
+// A swap that never finished: the image that ran before becomes the server's image again, and only then is the server
+// replaced. Until that tag is back, nothing else may create the server: it would start the image that was never
+// checked. So an error here leaves the swap pending, and it is tried again.
+async Task GoBackAsync(CancellationToken ct)
+{
+    if (state.Pending is not { } p || !docker.Ready) return;
+    Log($"a swap to release {p.Version} was interrupted: going back to the server that ran before");
+    if (p.PreviousImage is { } previous && await docker.ImageIdAsync(previous, ct) is not null)
+    {
+        await docker.CheckedAsync(ct, "tag", previous, Docker.ServerCurrent);
+        if (await ReplaceServerAsync(ct) is { } error) Log($"going back failed: {error}");
+    }
+    state.ClearPending(); // not refused: nothing says the release itself was at fault; it is tried again
 }
 
 // The server's container is removed before the new one is created. That it was removed is written down first, so a
@@ -107,13 +123,15 @@ async Task<string?> ReplaceServerAsync(CancellationToken ct)
 }
 
 // Only ever after this updater removed the container itself: a project that is just being built is left to its builder.
+// Done only once the server's container runs: one that was created and never started, or that stopped, is started.
 async Task RestoreAsync(CancellationToken ct)
 {
     if (!state.ServerRemoved || !docker.Ready) return;
-    if (await docker.MissingAsync("server", ct))
+    if (await docker.ContainerStateAsync("server", ct) is not { Status: "running" or "restarting" })
     {
-        Log("the server has no container (replacing it was interrupted): creating it");
-        if (await docker.TryRecreateAsync("server", ct) is { } error) { Log($"creating the server failed: {error}; tried again at the next check"); return; }
+        Log("the server is not running (replacing it was interrupted): starting it");
+        if (await docker.UpAsync("server", ct) is { } error) { Log($"starting the server failed: {error}; tried again in a minute"); return; }
+        if (await docker.ContainerStateAsync("server", ct) is not { Status: "running" or "restarting" }) return; // looked at again in a minute
     }
     state.SetServerRemoved(false);
 }
@@ -121,6 +139,9 @@ async Task RestoreAsync(CancellationToken ct)
 async Task PassAsync()
 {
     var ct = stop.Token;
+    await SelfSwitchAsync(ct);
+    // a swap an error cut short (Docker failing between two steps): back to the server that ran before, as at a start
+    if (state.Pending is not null) await GoBackAsync(ct);
     await RestoreAsync(ct);
     if (state.ServerRemoved) return; // first the server, then anything new
     var current = state.Installed;
@@ -172,9 +193,11 @@ async Task PassAsync()
     if (oldId is not null)
     {
         Log($"going back to {(current > 0 ? $"release {current}" : "the previous image")}");
+        // if this throws, the swap stays pending and the next check goes back first (GoBackAsync): the new image is
+        // never started without its health check
         await docker.CheckedAsync(ct, "tag", oldId, Docker.ServerCurrent);
         if (await ReplaceServerAsync(ct) is { } stillBroken)
-            Log($"going back failed too: {stillBroken}. Start the project again in Container Manager (Action → Build).");
+            Log($"going back failed too: {stillBroken}. It is tried again every minute.");
     }
     else Log("there is no previous server image to go back to");
     state.ClearPending();
@@ -233,9 +256,28 @@ async Task UpdateSelfAsync(ServerRelease r, CancellationToken ct)
     }
     await docker.CheckedAsync(ct, "pull", r.UpdaterImage);
     await docker.CheckedAsync(ct, "tag", r.UpdaterImage, tag);
+    state.SetUpdater(r.UpdaterImage);
+    await SelfSwitchAsync(ct);
+}
+
+// Whether this updater is the one its image tag names, looked at on every check, so a switch that did not happen
+// (the NAS restarted, the helper was lost) is started again. The helper replaces this container; the updater it
+// creates removes the helper.
+async Task SelfSwitchAsync(CancellationToken ct)
+{
+    var self = Environment.GetEnvironmentVariable("HOSTNAME");
+    var tag = Environment.GetEnvironmentVariable("PINBOT_UPDATER_IMAGE");
+    if (self is null || tag is null || !docker.Ready) return;
+    if (await docker.ImageIdAsync(tag, ct) is not { } wanted || await docker.ContainerImageAsync(self, ct) is not { } mine) return;
+    if (wanted == mine)
+    {
+        await docker.RunAsync(ct, "rm", "-f", Docker.SwitchHelper); // done, or there never was one
+        return;
+    }
+    if (await docker.ContainerStateAsync(Docker.SwitchHelper, ct, byName: true) is { Status: "running" or "restarting" }) return; // at work
     Log("switching to the updater of this release");
-    await docker.CheckedAsync(ct, "run", "-d", "--rm", "--volumes-from", self, tag, "--recreate-self");
-    state.SetUpdater(r.UpdaterImage); // recorded once the switch has been started, so a failed start is tried again
+    await docker.RunAsync(ct, "rm", "-f", Docker.SwitchHelper);
+    await docker.CheckedAsync(ct, "run", "-d", "--restart", "always", "--name", Docker.SwitchHelper, "--volumes-from", self, tag, "--recreate-self");
 }
 
 static void Log(string line) => Console.WriteLine($"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z {line}");

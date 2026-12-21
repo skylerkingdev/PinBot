@@ -355,6 +355,48 @@ public class CoordinatorTests
         Assert.Equal(r.Original, r.Live);
     }
 
+    /// <summary>
+    /// A competition file is in place, and then PinBot stops supporting what the PC has (only a VPX older than it needs):
+    /// the player's own file goes back once when the competition ends, and nothing is prepared after that.
+    /// </summary>
+    [Fact]
+    public void A_file_prepared_before_the_setup_stopped_being_supported_is_restored_once_and_nothing_new_is_prepared()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        r.Tick();
+        Assert.Equal(CompState.Ready, r.Entry().State);
+
+        var replaced = new List<string>();
+        var refusing = new NvramCoordinator(r.Root, TestData.Maps, _ => true, () => r.Now)
+            { Replaced = replaced.Add, TargetCheck = _ => "PinBot needs VPX 10.9 or newer" };
+        refusing.Recover();
+        refusing.Tick(r.Comps);
+        Assert.Equal(CompState.Ready, r.Entry().State); // still running: left in place, as the journal says
+        Assert.Empty(replaced);
+
+        r.Now = r.Now.AddHours(25);
+        for (int i = 0; i < 4; i++) refusing.Tick(r.Comps);
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal([r.NvPath], replaced); // put back once, not again and again
+
+        // a new competition on that file is not prepared, and the file stays the player's own
+        r.Start("c2", hours: 24);
+        for (int i = 0; i < 3; i++) refusing.Tick(r.Comps);
+        Assert.DoesNotContain(refusing.LoadEntries(), e => e.CompetitionId == "c2");
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal([r.NvPath], replaced);
+
+        // ended early by uninstall while a file is in place: the same restore, whatever VPX is there
+        var u = new Rig();
+        u.Start(hours: 24);
+        u.Tick();
+        var ended = u.Comps.Select(c => c with { EndedEarlyUtc = u.Now }).ToList();
+        new NvramCoordinator(u.Root, TestData.Maps, _ => true, () => u.Now) { TargetCheck = _ => "PinBot needs VPX 10.9 or newer" }.Tick(ended);
+        Assert.Equal(u.Original, u.Live);
+    }
+
     [Fact]
     public void Deleted_competition_is_treated_as_cancelled_and_restored()
     {

@@ -517,6 +517,21 @@ public class LibraryTests
         Assert.Null((await Poll(curator))!.LibraryNote);
         Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM library_folder")); // the follower's second question is still open
 
+        // a VPin nobody paired through Discord has no certain owner: nobody is shown its folders, and nobody may choose
+        // (the member with scores on it is only a guess; the folder is then chosen on the VPin itself)
+        await using (var conn = new NpgsqlConnection(s.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE cabinet SET paired_by = NULL WHERE id = @followerId", new { followerId });
+        }
+        var open = second["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>();
+        Assert.Contains("can't be answered", await PressAsync(s, open, "u2"));
+        int dms = s.Discord.Messages.Values.Count(m => m.Channel == "dm-u2");
+        await follower.PutAsJsonAsync(ReportUrl, unsure with { Folders = [@"D:\One", @"D:\Two"] });
+        await library.NotifyOnceAsync(default);
+        Assert.Equal(dms, s.Discord.Messages.Values.Count(m => m.Channel == "dm-u2"));
+        Assert.Null((await follower.GetFromJsonAsync<LibraryFolderAnswer>(FolderUrl))!.Folder);
+
         // Library off: nothing is left to ask
         await Say(s, "pinbot-admin", "u9", Manager, Opt("off", true));
         Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_folder"));

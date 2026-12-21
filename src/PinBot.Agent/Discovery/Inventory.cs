@@ -130,8 +130,8 @@ public static class Inventory
     /// <summary>
     /// A table file PinBot knows nothing about yet, while what it learned about a file of the same name is left
     /// without its file: the table moved (its folder was renamed, or it got a folder of its own), so what a game showed
-    /// goes with it. Only when exactly one such file is missing and the script still names that ROM. An NVRAM file
-    /// that was inside the table's old folder is taken to be inside the new one.
+    /// goes with it. Only when exactly one such file is missing, its drive is there, and this file's script names that
+    /// ROM. An NVRAM file that was inside the table's old folder is taken to be inside the new one.
     /// </summary>
     internal static void Follow(string vpxPath, IReadOnlyList<string> scriptRoms, LocalState state)
     {
@@ -141,7 +141,10 @@ public static class Inventory
         if (left.Count != 1) return;
         string from = left[0];
         var seen = state.Observed[from];
-        if (scriptRoms.Count > 0 && !scriptRoms.Contains(seen.Rom, StringComparer.OrdinalIgnoreCase)) return;
+        // the name alone is not enough: this file's own script must name the ROM that was seen
+        if (!scriptRoms.Contains(seen.Rom, StringComparer.OrdinalIgnoreCase)) return;
+        // a drive that is unplugged or a share that is offline has not moved anything: its table is still there
+        if (Path.GetPathRoot(from) is not { Length: > 0 } root || !Directory.Exists(root)) return;
         string? oldDir = Path.GetDirectoryName(from), newDir = Path.GetDirectoryName(vpxPath);
         var moved = oldDir is not null && newDir is not null && VpxSetups.IsUnder(seen.NvPath, oldDir)
             ? seen with { NvPath = Path.Combine(newDir, Path.GetRelativePath(oldDir, seen.NvPath)) }

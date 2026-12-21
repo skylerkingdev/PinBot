@@ -449,7 +449,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     public async Task<string> FolderAnswerAsync(NpgsqlConnection conn, long id, int index, string userId)
     {
         var row = await conn.QueryFirstOrDefaultAsync<(string Name, string? Owner, string Folders)?>(
-            $"SELECT c.name, {Players.OwnerOf("c")}, q.folders::text FROM library_folder q JOIN cabinet c ON c.id = q.cabinet_id WHERE q.id = @id", new { id });
+            "SELECT c.name, c.paired_by, q.folders::text FROM library_folder q JOIN cabinet c ON c.id = q.cabinet_id WHERE q.id = @id", new { id });
         if (row is not { } r || r.Owner != userId || Folders(r.Folders) is not { } folders || index < 0 || index >= folders.Count)
             return "This can't be answered any more.";
         var n = await conn.ExecuteAsync("UPDATE library_folder SET state = 'answered', chosen = @folder WHERE id = @id AND state IN ('new', 'asked')",
@@ -467,8 +467,11 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     /// <summary>Asks each VPin's owner which of its table folders is the library's, once.</summary>
     async Task<bool> FolderNoticesAsync(NpgsqlConnection conn, LibraryState state, CancellationToken ct)
     {
-        var rows = (await conn.QueryAsync<(long Id, string Cabinet, string Name, string? Owner, string Folders)>($"""
-            SELECT q.id, q.cabinet_id, c.name, {Players.OwnerOf("c")}, q.folders::text
+        // Only the member who paired the VPin is asked. For a VPin paired before pairing went through Discord, the owner
+        // is a guess from its scores: good enough to tell someone what happened, not to show a PC's folders to or to
+        // let choose. Nobody is asked then; the VPin's own window says how to choose there (pinbot scan --library).
+        var rows = (await conn.QueryAsync<(long Id, string Cabinet, string Name, string? Owner, string Folders)>("""
+            SELECT q.id, q.cabinet_id, c.name, c.paired_by, q.folders::text
             FROM library_folder q JOIN cabinet c ON c.id = q.cabinet_id WHERE q.state = 'new' ORDER BY q.id
             """)).ToList();
         foreach (var r in rows)

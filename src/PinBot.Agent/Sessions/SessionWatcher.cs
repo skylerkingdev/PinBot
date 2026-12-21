@@ -902,6 +902,13 @@ public sealed partial class SessionWatcher(
         var setup = VpxSetups.Resolve(launch, VpxSetups.ExeVersion(launch.Exe), inst.Registration ?? new PinMameRegistration(null),
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
         if (!inst.Setups.Any(x => x.Launch.SameAs(launch)) && !_seenSetups.Any(x => x.Launch.SameAs(launch))) _seenSetups.Add(setup);
+        // the first VPX new enough, on a PC that had only older ones: it counts from now on, not after a restart
+        if (WithNewerVpx(inst, setup) is { } now)
+        {
+            inst = now;
+            foreach (var t in _tables) _tablesToRead[t.TablePath] = 0;
+            Log.Good($"VPX {setup.VersionText} found: PinBot reads scores again, and tables can take part in competitions.");
+        }
         if (!state.VpxLaunches.Any(l => l.SameAs(launch)))
         {
             state.VpxLaunches.Add(launch);
@@ -910,6 +917,10 @@ public sealed partial class SessionWatcher(
         }
         return setup;
     }
+
+    /// <summary>What is known about this PC once a VPX new enough was seen running where only older ones were found, or null.</summary>
+    internal static Installations? WithNewerVpx(Installations inst, VpxSetup seen) =>
+        inst.OnlyOldVpx && !seen.TooOld && seen.Version is not null ? inst with { SetupList = [.. inst.Setups, seen] } : null;
 
     /// <summary>
     /// Also the folder this table's game wrote to the last time it was watched, so that what PinBot remembers and
