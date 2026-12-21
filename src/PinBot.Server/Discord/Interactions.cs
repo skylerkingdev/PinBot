@@ -60,6 +60,11 @@ public static class Interactions
                 { "type": 3, "name": "fixes", "description": "When to share a table's script you change (a fix)", "required": false,
                   "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
                                { "name": "Never share, don't ask", "value": "never" } ] } ] },
+            { "type": 1, "name": "library", "description": "The community's table library: follow it, or see how your VPin compares (leave empty to see)",
+              "options": [
+                { "type": 3, "name": "follow", "description": "Whether your VPin follows the library", "required": false,
+                  "choices": [ { "name": "Follow, automatic", "value": "auto" }, { "name": "Follow, ask me first (manual)", "value": "manual" },
+                               { "name": "Stop following", "value": "stop" } ] } ] },
             { "type": 1, "name": "help", "description": "How PinBot works (only you see it)" }
           ]
         },
@@ -86,7 +91,11 @@ public static class Interactions
                   "choices": [ { "name": "Eastern (US/Canada)", "value": "America/New_York" }, { "name": "Central (US/Canada)", "value": "America/Chicago" },
                                { "name": "Mountain (US/Canada)", "value": "America/Denver" }, { "name": "Arizona", "value": "America/Phoenix" },
                                { "name": "Pacific (US/Canada)", "value": "America/Los_Angeles" }, { "name": "UK", "value": "Europe/London" },
-                               { "name": "Central Europe", "value": "Europe/Berlin" }, { "name": "UTC", "value": "UTC" } ] } ] }
+                               { "name": "Central Europe", "value": "Europe/Berlin" }, { "name": "UTC", "value": "UTC" } ] } ] },
+            { "type": 1, "name": "library", "description": "The table library: pick the curator's VPin to turn it on, or turn it off (leave empty to see)",
+              "options": [
+                { "type": 3, "name": "curator", "description": "The VPin whose tables are the library", "required": false, "autocomplete": true },
+                { "type": 5, "name": "off", "description": "True turns the library off", "required": false } ] }
           ]
         }]
         """)!.AsArray();
@@ -101,7 +110,7 @@ public static class Interactions
 
     static async Task<IResult> HandleAsync(HttpContext ctx, DiscordOptions discord, Db db, TimeProvider clock,
         ServerOptions options, LeaderboardPublisher publisher, WeeklyScheduler weekly, CompetitionChanges changes, TableUpdatePublisher tableUpdates,
-        Vps.VpsCatalog vps)
+        Vps.VpsCatalog vps, Library.LibraryService library)
     {
         if (!discord.Enabled) return Results.NotFound();
         // anyone can call this address: refuse oversized bodies before buffering them (Discord's are a few KB)
@@ -160,6 +169,14 @@ public static class Interactions
             tableUpdates.Wake();
             return Update(answer);
         }
+        // the library's own buttons, on its direct messages (docs/LIBRARY.md)
+        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } lib && lib.StartsWith("lib:", StringComparison.Ordinal))
+        {
+            var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
+            if (clicker is null) return Results.BadRequest();
+            await using var c = await db.OpenAsync();
+            return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
+        }
         if (interaction["guild_id"]?.GetValue<string>() != discord.GuildId) return Reply("PinBot is not set up for this server.", ephemeral: true);
 
         var member = interaction["member"]!;
@@ -193,6 +210,8 @@ public static class Interactions
         {
             ("pinbot-admin", "channels") => await ChannelsAsync(conn, args, caller, discord, publisher),
             ("pinbot-admin", "weekly") => await WeeklyAsync(conn, args, caller, now, weekly),
+            ("pinbot-admin", "library") => await Library.LibraryCommands.AdminAsync(conn, args, caller.IsManager, library),
+            (_, "library") => await Library.LibraryCommands.MemberAsync(conn, args, caller.UserId, library, now),
             (_, "start") => await StartAsync(conn, args, caller, now, discord, publisher, changes, interaction["channel_id"]?.GetValue<string>()),
             (_, "status") => await StatusAsync(conn, now, options, discord),
             (_, "games") => await GamesAsync(conn, now, options, caller),
@@ -692,6 +711,8 @@ public static class Interactions
                          .Take(25))
                 choices.Add(new JsonObject { ["name"] = Trim($"#{c.Id} {c.Title}"), ["value"] = c.Id });
         }
+        else if (subcommand == "library" && caller.IsManager)
+            choices = await Library.LibraryCommands.CuratorChoicesAsync(conn, typed);
         return Json(new JsonObject { ["type"] = 8, ["data"] = new JsonObject { ["choices"] = choices } });
     }
 

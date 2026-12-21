@@ -15,7 +15,21 @@ Only the latest release is supported. VPins update themselves to it once their s
   VPin to run unsigned code is critical.
 - **VPin files.** The agent changes NVRAM files only for a competition and puts the originals back
   ([NVRAM-SAFETY.md](docs/NVRAM-SAFETY.md)). The only other files it writes are a shared POV or script fix its owner
-  pressed **Install** for (below). Anything that makes it write, delete or overwrite other files is critical.
+  pressed **Install** for (below), and, only on a VPin whose owner follows a library, that library's files (below).
+  Anything that makes it write, delete or overwrite other files is critical.
+- **The Library** ([LIBRARY.md](docs/LIBRARY.md)), off unless a server manager turns it on. A `.vpx` and a `.vbs` are
+  programs. A VPin whose owner follows the library installs the curator's tables by itself, so it runs what the
+  curator publishes. Every list of files is signed with a key made on the curator's VPin; a follower installs only
+  from a list with that key's signature and a higher number than the last, and only files whose size and SHA-256
+  match. A follower takes the curator's key from its community's server, when it starts following and when the key
+  changes (the member gets a message then). So followers trust their own community's server for the library: a
+  server that is itself taken over could make them install its own tables. This is a deliberate choice, it applies
+  only to VPins that follow, and it does not touch PinBot's own updates, which still need the release key. The VPin
+  only writes inside its library folder and its PinMAME ROM and colour folders, only changes or removes files the
+  library placed there and that are unchanged since, never overwrites a ROM it did not place, and keeps what it
+  replaces in a `library-backups` folder. A table its owner changed is replaced only after they press **Install**
+  in a direct message. Playlist files are placed as files and never read by PinBot. Anything that makes a follower install a file the curator's key did not
+  sign, or write outside those folders, is critical.
 - **Shared POVs and script fixes** ([SHARING.md](docs/SHARING.md)). A VPX script is a program that runs with the
   player's rights, so a script fix is the one place a member's VPin runs code another member wrote. It is never
   pushed: the member reads the changed lines in the post and installs it with a click. The VPin checks every install
@@ -38,6 +52,9 @@ Only the latest release is supported. VPins update themselves to it once their s
 
 - Keep `deploy/.env` private: it holds the database password, Tailscale key, Discord bot token and any admin token.
   If one leaks, rotate it (Discord developer portal, Tailscale admin console, a new random string for the others).
+- If you turn the Library on, your server keeps the curator's table, backglass, ROM and colour files and sends them
+  to your own paired VPins that follow. You are responsible for what it keeps and sends. They are kept in a folder
+  of their own with a size limit, are never public, and need a VPin's credential.
 - The public address only forwards the paths listed in `deploy/tailscale/serve.json` (health, pairing, agent,
   Discord, downloads). Keep it that way: the admin API is meant for your LAN, and only when you set a token.
 - The `updater` container is given the Docker socket so it can swap the server for a new release: that is full control

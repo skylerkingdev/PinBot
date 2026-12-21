@@ -103,7 +103,8 @@ public static class Endpoints
 
         // known=<version>&wait=<seconds>: hold the request until a competition starts or ends (at most 25 s), so a new
         // competition reaches every online cabinet within a second instead of at its next minute-by-minute sync
-        agent.MapGet("/competitions", async (long? known, int? wait, HttpContext ctx, Db db, ServerOptions options, CompetitionChanges changes) =>
+        agent.MapGet("/competitions", async (long? known, int? wait, HttpContext ctx, Db db, ServerOptions options, CompetitionChanges changes,
+            Library.LibraryService library) =>
         {
             if (known is { } k && wait is > 0)
                 await changes.WaitAsync(k, TimeSpan.FromSeconds(Math.Min(wait.Value, MaxWaitSeconds)), ctx.RequestAborted);
@@ -111,9 +112,16 @@ public static class Endpoints
             var version = changes.Version;
             var now = ctx.Now();
             await using var conn = await db.OpenAsync();
+            // the library's part comes from memory (no query): off, or a VPin with no part in it, gets 0 and no role
+            var lib = library.Current;
+            var role = lib.RoleOf(ctx.CabinetId());
             return Results.Ok(new AgentCompetitionsResponse(now, await Competitions.ForCabinetAsync(conn, ctx.CabinetId(), now, options.UploadGrace), version,
-                AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now)));
+                AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now),
+                role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId())));
         });
+
+        // the Library (docs/LIBRARY.md): its own addresses, 404 while it is off
+        Library.LibraryEndpoints.MapLibraryApi(agent);
 
         // shared POVs a member chose to install on this VPin, and what the VPin did with each
         agent.MapGet("/setups", async (HttpContext ctx, Db db) =>

@@ -157,6 +157,9 @@ public static class TableUpdates
             changes.RemoveAll(c => c.Kind == "pov" && installed.Contains(("pov", c.File.Table, c.File.Pov ?? ""))
                                 || c.Kind == "fix" && installed.Contains(("fix", c.File.Table, c.File.ScriptHash ?? "")));
         }
+        // a file as the library placed it is not the member's own change: it becomes the table's known state, with no
+        // question and no post (docs/LIBRARY.md). The member's own view of it is still theirs to share.
+        changes.RemoveAll(c => c.Kind != "pov" && files.Any(f => f.FromLibrary && string.Equals(f.Table, c.File.Table, StringComparison.OrdinalIgnoreCase)));
         var renamed = baseline ? [] : Pair(previous, files)
             .Where(p => p.Before is { } b && !string.Equals(b.Table, p.Now.Table, StringComparison.OrdinalIgnoreCase)).ToList();
 

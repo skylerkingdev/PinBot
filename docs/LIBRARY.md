@@ -1,7 +1,10 @@
 # Library: design
 
-Status (2026-12-20): design only, nothing built. Reviewed against the code once; the review's findings are worked in,
-and its open decisions are settled. It comes after the Multiball Launcher
+Status (2026-12-21): all four build steps ("the list only", "files", "members' own tables", "playlist files") are
+built on the branch `library` and not released. What each step does differently from this design is listed
+under "Build order". The tests pass, on fakes and on GitHub's PostgreSQL. **Nothing has run between two real VPins
+yet**, and no real table, ROM or VPX has been part of a test. The design was reviewed against the code once; the
+review's findings are worked in, and its open decisions are settled. It comes after the Multiball Launcher
 refinements in that repository's `docs/TABLES-AND-PLAYLISTS.md`; only playlists depend on them.
 
 A community's curator keeps their VPin's table collection, and the VPins of members who follow it get the same
@@ -108,7 +111,7 @@ folder in a table's folder: on VPX 10.9 that would move the table's NVRAM.
 ## Server
 
 - Files are kept by hash in the folder named by `PinBot__Library__Dir`: a new volume in `deploy/docker-compose.yml`,
-  writable by the server's unprivileged user. Servers already running get it by adding that volume once
+  writable by the server. Servers already running get it by adding that volume once
   (DEPLOY-NAS.md); the updater does not change a server's compose file. Without it, the curator command explains the
   step and Library stays off.
 - A size limit (a setting, with a default) and a floor of free disk space; an upload that would pass either is
@@ -173,10 +176,150 @@ the library placed. The server stores those as the table's known state and start
 2. **Files.** The server's library folder and limits, uploads, downloads, installing whole tables, backups, moves and
    removals.
 3. **Members' own tables** and their offers; manual mode; the competition guards.
-4. Playlist files, once Multiball shows them.
+4. Playlist files (Multiball shows them since its commits of 2026-12-20).
 
 Each step is tested with fakes (replayed and older lists, bad places, a list that lost much, adoption, a table
 starting mid-download), then between two real VPins.
+
+### Step 1 as built
+
+Built as designed, except:
+
+- **Commands.** Discord does not allow `/pinbot library` to be both a command and a group of commands. So it is one
+  command: `/pinbot library` shows the state, and `/pinbot library follow:<auto|manual|stop>` follows or stops.
+  The manager's is `/pinbot-admin library`, with `curator:<VPin>` or `off:True`.
+- **Following** covers every VPin the member paired, except the curator's own.
+- **What is listed.** Each table's `.vpx`, its `.directb2s` and `.vbs` beside it, and its `.ini`. The `.ini` is
+  listed but never makes a table "differ", because it is the follower's own. ROMs, colour files and playlists are
+  not listed yet: they come with step 2 and 4. A follower refuses a list with a kind of file it does not know.
+- **The library folder** is chosen by itself when the VPin has one table folder. With several, nothing is listed
+  until one is named with `pinbot scan --library "<folder>"`. There is no question in Discord yet.
+- **A list that lost much** is not published, and `/pinbot library` says why. There is no direct message and no way
+  to confirm it yet: the list goes out again once the tables are back or fewer than a fifth are gone.
+- **A changed curator key** is taken from the server and written to the VPin's log. Members are not told in a
+  direct message yet.
+- **The list number** goes up each time a listed file changes. VPX may rewrite a table's `.ini` after a play, which
+  then makes a new list. Check this with the first point under "To check before step 2".
+- **Turning Library off** removes the list from the server and keeps who follows.
+
+### Step 2 as built
+
+Built as designed, except:
+
+- **The server's folder** is a Docker volume named `library`, mounted at `/library`. Docker keeps it, so the
+  server may write to it without any setup. A folder on a disk of the admin's choice is an option in DEPLOY-NAS.md.
+  The limits are `PinBot__Library__MaxGb` (default 200) and `PinBot__Library__MinFreeGb` (default 10). One file may
+  be 8 GB at most.
+- **Uploads.** The curator's VPin first sends the signed list it wants to publish. The server checks it and
+  answers with the files it lacks. Only files that list names are taken, in parts of 4 MB (the server allows 16),
+  and a file counts only once its whole content matches its hash. Then the list is published; the server refuses
+  it while a file is missing. A table that starts stops the upload between two parts.
+- **A list that lost much.** The curator gets a direct message with **Publish the new list** and **Keep the
+  library as it is**. The answer names that exact list, so a later, different list asks again. A folder that
+  can't be reached is never published and has no button.
+- **No room on the server** holds the list back the same way, with the reason on `/pinbot-admin library`. There
+  is no direct message for it.
+- **ROM and colour files.** The curator's VPin lists a table's ROM `.zip` only when PinBot is sure which ROM the
+  table uses (seen running, or one ROM in the script) and sure which PinMAME folder that VPX setup uses. Colour
+  files are the `.pal`, `.vni`, `.pac`, `.crz` and `.cromc` files in `altcolor\<rom>`. Alt sound is not listed.
+- **On a follower** the ROM goes to the ROM folder of the VPX setup whose table folder holds the library folder.
+  If that is not certain (several setups that disagree, no ROM folder), the tables are installed without ROMs.
+  A table's own `pinmame\roms` folder is used when it already exists; none is ever made.
+- **A ROM or colour file that is already there with other content** is left alone. `/pinbot library` says how
+  many tables that is, and how many came without their ROM (added with step 4).
+- **Backups** are `library-backups\<date-time>\…` in the library folder (and in the ROM folder for a replaced
+  ROM). Each file gets `.pinbot-bak` added to its name, so nothing takes it for a table. A backup is deleted
+  after 30 days, or earlier when the folder is over 20 GB. It is never deleted in its first 7 days, and the
+  newest one never. When a table's old files would not fit, that table is not replaced or removed, and
+  `/pinbot library` says why. The member can delete older backups to go on sooner.
+- **The record** of placed and adopted files is `library-files.json` in PinBot's own folder. A file counts as
+  unchanged by its size and time, and is read again only when the time differs.
+- **A member's own table** is left alone and counted as "differs" (the offer came with step 3).
+- **A changed curator key** sends each follower's member a direct message. A follower's "added 2 tables,
+  updated 1" message is sent after each pass that changed something.
+- **Not built:** reading the collection "at low priority". Hashing stops when a table starts; it does not lower
+  its priority.
+
+### Step 3 as built
+
+Built as designed, except:
+
+- **Offers have a table of their own**, `library_install`, and do not go through `setup_install`. Reason: a VPin's
+  session loop reads `setup_install` and refuses kinds it does not know, and the server recreates that table's
+  list of kinds at every start, so a new kind there could reach VPins and servers from before the library. The
+  library's offers are only ever seen by the library's own task.
+- **One question for several tables.** When the VPin finds several tables the member changed (usual on a first
+  sync), the member gets one message naming them, with one **Install** and one **Not now**. Each version of a
+  table is offered once. A question nobody answers closes after 14 days.
+- **Undo** is a button on the "installed" message. It puts the member's files back from `library-backups` and
+  moves the curator's there. It works for the last 20 installs and as long as the backup is still kept.
+- **Manual mode** asks once per list: "3 tables would be added, updated or removed. Install now?". A newer list
+  replaces the question. There is no Undo for it; removed and replaced files are in the backups.
+- **The ROM guard** covers more than `nvram.Owner`: a ROM `.zip` is not replaced while any competition this VPin
+  knows uses that ROM (scheduled or running), or while its high-score file is still prepared or being put back.
+  The session loop tells the library's task which ROMs those are; until it has, no ROM is replaced. The held ROM
+  is looked at again every 10 minutes.
+- **What PinBot remembered** about a replaced, removed or moved `.vpx` is changed by the session loop, when no
+  table runs, not by the library's task. When the new table's script still names the ROM PinBot saw the old one
+  use (after `VPMAlias.txt`), what was known is kept, so the table stays in its competitions. It is forgotten
+  only when the script names another ROM or can't be read, or when the table was removed; then the table must be
+  played once before it can be in a competition again.
+- **Not built:** a line on `/pinbot library` for questions that are still open.
+
+### Step 4 as built
+
+- **A playlist file** is any `*.multiball-playlist.json` under the curator's library folder, outside `_` and
+  `nosync` folders. PinBot goes by the file name only and never reads what is in the file.
+- **In the list** playlist files are a list of their own, next to the tables, with the kind `playlist`. A list
+  without playlist files is the same text as before.
+- **On a follower** a playlist file goes to the same path under the library folder. It is replaced when the
+  curator's copy changes and moved to the backups when it leaves the list, both only while it is still the file
+  the library placed. One the member has at that path with other content, or changed later, is theirs and stays.
+- **No table** is touched or counted because of a playlist file. It never makes a table "the member's own", and
+  it is in none of the numbers on `/pinbot library`.
+- **Manual mode:** playlist files come with the member's next yes. A list in which only playlist files changed
+  asks no question, so those wait for the next list that changes a table.
+- **The curator's VPin** notices a changed playlist file at its next look at the folder: within the hour, or
+  sooner when a table file changes too.
+- **Older VPins.** Every PinBot that knows the library also knows playlist files, because all four steps are
+  released together. A VPin whose PinBot is older than the library does not follow at all until it has updated
+  itself. So no follower can meet a list it does not understand today.
+- **A later new kind** would be refused whole by VPins that do not know it, as built in step 1: no table of that
+  list is installed there. Such a VPin reports the refusal once, shows it on `/pinbot library`, sends no message,
+  and does not try again by itself. It gets the list when its PinBot has updated and the server next tells it of a
+  list or a change. Until then it keeps the tables it has.
+
+### Changed after review (2026-12-21)
+
+- **Much at once needs a yes, also in automatic mode.** When a list would replace or remove more than a fifth of
+  the library's tables on a VPin, and more than 5, that VPin installs nothing by itself. It asks its member, with
+  the same message as manual mode. The curator's own check does not cover this: it forgets what it published when
+  its PinBot folder is lost, its key is new, or another VPin becomes the curator's.
+- **A table that left the library** is decided as a whole. When its `.vpx` is the member's own by now, its
+  backglass and script stay too.
+- **A follower's own renames** no longer start a second pass: for 90 seconds after a pass, a changed table file
+  on a follower is not taken as news.
+- **The server image** runs nothing in its last build stage and holds no `/library` folder. The folder exists
+  only when the compose file mounts the volume. In a container the server also checks its mount table: a library
+  folder that is not a volume is refused, because files there are lost at the next update. The image sets no
+  user, so the server runs as root, as it did before the library.
+- **A library folder that can't be used for a moment** turns the library off, shows on `/pinbot-admin library`,
+  and is looked at again every minute. The library comes back by itself.
+- **The size limit** counts what is really in the folder while a new list is sent: the files of the list before
+  and unfinished parts too. Parts of a list that was never published are removed when the next one starts. A disk
+  that can't say how much room it has takes nothing more.
+- **ROM and colour places** are checked for links out of PinMAME's folders, like table places. A folder named
+  `library-backups` is no place in a list, and the curator's VPin does not list what is in one.
+- **At most 100 questions** are kept for one VPin.
+
+## Open points
+
+- **The ROM hold goes by the `.zip` name.** A clone ROM needs its parent's `.zip`, which has another name. A
+  parent `.zip` could be replaced while a competition uses the clone. The library does not know parents.
+- **Every change in the library wakes every VPin's waiting request**, also VPins with no part in the library.
+  It costs one extra request each. A wake for library VPins only would need a second signal.
+- **One direct message per held list.** A curator whose folder keeps changing while a list is held gets a new
+  question for each different list.
 
 ## Left out
 
@@ -190,6 +333,22 @@ remains the fallback if step 2 proves too much to maintain.
 
 ## To check before step 2
 
-- Whether VPX rewrites a `.vpx` on normal play (it would make every played table "the member's own").
-- Whether Tailscale Funnel suits many gigabytes per member; if not, followers use the server's tailnet address.
-- Whether a clone ROM needs its parent ROM's `.zip` beside it.
+Looked at on 2026-12-20, from PinBot's code and from what is documented. Nothing was started or measured: no VPX,
+no game, no transfer.
+
+- **Whether VPX rewrites a `.vpx` on normal play** (it would make every played table "the member's own").
+  As far as is known, no: the player does not save the table; only the editor does. What a play changes goes to
+  the table's `.ini`, to `VPReg.stg` and to PinMAME's NVRAM. The library is built for this: the `.ini` is never
+  compared. If a VPX version did touch the file without changing it, nothing happens either, because a changed
+  time makes PinBot read the file again and compare its content. **Still unknown:** not checked on a real cabinet
+  with VPX 10.8 and 10.9. To check: note a table's size and time, play it, exit, compare.
+- **Whether Tailscale Funnel suits many gigabytes per member.** Tailscale's documentation says traffic through a
+  Funnel has bandwidth limits that can't be changed, and gives no number. So a first sync of a large collection
+  may take long. It can't fail half way: files come down in parts of 4 MB, a part that stopped is continued, and
+  every file is checked. **Still unknown:** the real speed. If it is too slow, followers on the same tailnet or
+  LAN can pair with the server's tailnet or LAN address instead; nothing in PinBot needs changing for that.
+- **Whether a clone ROM needs its parent ROM's `.zip` beside it.** It can. PinMAME looks for a ROM's files in its
+  own `.zip` and then in its parent's, and some `.zip` files in circulation hold only what differs from the
+  parent. PinBot does not know which ROM is whose parent, so the library sends the `.zip` the table names and
+  nothing more. **Known gap:** a follower who lacks the parent gets a table that does not start until they add the
+  parent ROM themselves. The curator can avoid it by keeping the parent's table in the library too.

@@ -339,3 +339,62 @@ ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS target text;
 ALTER TABLE setup_install DROP CONSTRAINT IF EXISTS setup_install_kind_check;
 ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix'));
 ALTER TABLE member_pref ADD COLUMN IF NOT EXISTS share_fixes text NOT NULL DEFAULT 'ask' CHECK (share_fixes IN ('ask', 'always', 'never'));
+
+-- v25: Library, step 1 (docs/LIBRARY.md). Off until a manager picks the curator's VPin (setting library_curator).
+-- library_list: the one current list, as the curator's VPin signed it (list is the exact signed text). library_follow:
+-- the VPins that follow, and how each last compared its own tables with the list. No table files are kept here.
+CREATE TABLE IF NOT EXISTS library_list (
+    id               int PRIMARY KEY CHECK (id = 1),
+    cabinet_id       text NOT NULL REFERENCES cabinet (id),
+    public_key       text NOT NULL,
+    number           bigint NOT NULL,
+    list             text NOT NULL,
+    signature        text NOT NULL,
+    tables           int NOT NULL,
+    published_at_utc timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS library_follow (
+    cabinet_id      text PRIMARY KEY REFERENCES cabinet (id),
+    mode            text NOT NULL CHECK (mode IN ('auto', 'manual')),
+    followed_by     text NOT NULL,
+    followed_at_utc timestamptz NOT NULL,
+    -- the VPin's last comparison: the list it compared with, and its tables to get, with other content, and the same
+    reported_number bigint,
+    to_get          int,
+    differ          int,
+    same            int,
+    problem         text,
+    reported_at_utc timestamptz
+);
+
+-- v26: Library, step 2 (docs/LIBRARY.md): the server keeps the current list's files (in PinBot__Library__Dir, never in
+-- the database) and followers install them. What a follower's VPin did since its member was last told, and the short
+-- form of a new curator key the member is still to be told about.
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS added int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS updated int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS removed int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS key_notice text;
+
+-- v27: Library, step 3 (docs/LIBRARY.md): what a member is asked before their VPin installs it. 'own': the curator's
+-- version of tables the member changed (tables: [{"place","name","sha"}], sha being the library's .vpx, so each version
+-- is offered once). 'changes': what list `number` changed, for a follower in manual mode. A table of its own, apart
+-- from setup_install, so nothing here is ever seen by a VPin's session loop or by a server from before the library.
+CREATE TABLE IF NOT EXISTS library_install (
+    id             bigserial PRIMARY KEY,
+    cabinet_id     text NOT NULL REFERENCES cabinet (id),
+    kind           text NOT NULL CHECK (kind IN ('own', 'changes')),
+    tables         jsonb NOT NULL DEFAULT '[]',
+    number         bigint NOT NULL DEFAULT 0,
+    waiting        int NOT NULL DEFAULT 0,
+    state          text NOT NULL CHECK (state IN ('new', 'asked', 'pending', 'installed', 'failed', 'declined', 'expired', 'undo', 'undone')),
+    detail         text,
+    told           boolean NOT NULL DEFAULT false,
+    created_at_utc timestamptz NOT NULL,
+    decided_at_utc timestamptz
+);
+CREATE INDEX IF NOT EXISTS library_install_cabinet ON library_install (cabinet_id);
+
+-- v28: Library (docs/LIBRARY.md): what a follower's VPin could not do for the ROMs of the library's tables, shown by
+-- /pinbot library: tables whose ROM it could not place, and tables that keep a ROM or colour file of the member's own.
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_missing int NOT NULL DEFAULT 0;
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_kept int NOT NULL DEFAULT 0;

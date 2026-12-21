@@ -99,16 +99,35 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
             .ToList();
 
     /// <summary>Every table file as it describes itself (with or without a ROM), for table-update posts: one copy per name, the preferred one.</summary>
-    public static List<TableFile> Files(IEnumerable<TableInfo> tables) =>
-        Discovery.Inventory.SharedByName(tables).Select(copies => copies[0]).Select(t => new TableFile(
+    public static List<TableFile> Files(IEnumerable<TableInfo> tables) => FilesToSend(tables, out _);
+
+    /// <summary>
+    /// The same list for the server. <paramref name="complete"/> is false when the library's records are there but
+    /// can't be read now: then the list must not be sent, because it would say "nothing is from the library".
+    /// </summary>
+    public static List<TableFile> FilesToSend(IEnumerable<TableInfo> tables, out bool complete)
+    {
+        // what the library placed here (docs/LIBRARY.md) is marked, so the server asks nothing about it. Only a VPin
+        // that follows a library has this file.
+        Library.LibraryRecords? placed = null;
+        complete = true;
+        try { if (File.Exists(Library.LibraryRecords.FilePath)) placed = Library.LibraryRecords.Load(); }
+        catch (IOException) { complete = false; }
+        return Discovery.Inventory.SharedByName(tables).Select(copies => copies[0]).Select(t => new TableFile(
                 Path.GetFileNameWithoutExtension(t.TablePath), t.Rom, t.Meta?.Name, t.Meta?.Version, t.Meta?.Authors, t.Meta?.ScriptHash,
-                t.Backglass?.Name, t.Backglass?.Author, t.Backglass?.DmdType, t.AltColor, t.AltSound, t.Pov?.Mode, t.Pov?.Settings, t.Change?.Base, t.Change?.Diff))
+                t.Backglass?.Name, t.Backglass?.Author, t.Backglass?.DmdType, t.AltColor, t.AltSound, t.Pov?.Mode, t.Pov?.Settings, t.Change?.Base, t.Change?.Diff,
+                FromLibrary: placed?.FromLibrary(t.TablePath) == true))
             .ToList();
+    }
 
     public async Task PushInventoryAsync(IEnumerable<TableInfo> tables, CancellationToken ct = default)
     {
         var list = tables.ToList();
-        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, Files(list)), ct);
+        // the inventory always goes (competitions need it); the table files only when they can be told right, and
+        // otherwise with the next push: the server keeps what it has when they are left out
+        var files = FilesToSend(list, out var complete);
+        if (!complete) Log.Warn("[sync] table files not sent this time: the library's records can't be read just now");
+        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, complete ? files : null), ct);
         r.EnsureSuccessStatusCode();
     }
 
@@ -117,6 +136,11 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
 
     /// <summary>How many shared setups (POVs) wait to be installed here, as of the last answer from the server.</summary>
     public int PendingSetups { get; private set; }
+
+    /// <summary>The library's current list number and this VPin's part in it (null: none), as of the last answer from the server.</summary>
+    public long LibraryNumber { get; private set; }
+    public string? LibraryRole { get; private set; }
+    public string? LibraryNote { get; private set; }
 
     public async Task<List<SetupInstall>> GetSetupsAsync(CancellationToken ct = default) =>
         await http.GetFromJsonAsync<List<SetupInstall>>("api/v1/agent/setups", ct) ?? [];
@@ -134,6 +158,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
                    ?? throw new InvalidDataException("empty competitions response");
         LatestRelease = resp.LatestRelease;
         PendingSetups = resp.Setups;
+        (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
         var skew = DateTime.UtcNow - resp.ServerTimeUtc;
         if (Math.Abs(skew.TotalMinutes) > 2)
             Log.Warn($"this PC's clock differs from the server's by {skew.TotalMinutes:0} min; deadlines are judged by the server clock");
@@ -150,6 +175,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
         PendingSetups = resp.Setups;
+        (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
         return (Map(resp.Competitions, tables), resp.Version, resp.LatestRelease);
     }
 

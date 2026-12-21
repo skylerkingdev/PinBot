@@ -27,6 +27,8 @@ dotnet run --project src/PinBot.Server
 | `PinBot__MaxClockSkewMinutes` | How far in the future a VPin's clock may put a game's end (default 5) |
 | `PinBot__AdminToken` | Optional: turns on the admin API with this bearer token; off when unset |
 | `PinBot__UpdaterState` | The updater's state file, read for the info channel's "skipped release" notices |
+| `PinBot__Library__Dir` | The folder for the Library's files ([LIBRARY.md](LIBRARY.md)). Unset, not writable, or (in a container) not a volume: the Library can't be turned on. A folder that stops being usable turns it off until it is back; `/pinbot-admin library` says so |
+| `PinBot__Library__MaxGb`, `__MinFreeGb` | The most the library's files may take together (default 200), and the free space an upload must leave on that disk (default 10) |
 
 In `deploy/docker-compose.yml` these come from `deploy/.env` under shorter names (`PINBOT_PUBLIC_URL`,
 `DISCORD_BOT_TOKEN`, `PINBOT_ADMIN_TOKEN`, …).
@@ -75,6 +77,13 @@ they share one memory map. The list is generated from the pinned maps (`tools/Pi
 | `PUT /api/v1/agent/activity` | a table started, or none runs any more (busy, not offline) |
 | `PUT /api/v1/agent/competition-states` | which competitions this VPin is ready for (shown on the leaderboard card) |
 | `POST /api/v1/agent/results` | batch of result events → final outcome per event |
+| `GET /api/v1/agent/library/list` | the Library's signed list and the curator's public key. All library addresses answer 404 while the Library is off and 403 to a VPin that neither follows nor is the curator's |
+| `POST /api/v1/agent/library/upload` | curator's VPin only: the signed list it is about to publish → the files the server still needs and how much of each it has; 507 with the reason when they would not fit |
+| `PUT /api/v1/agent/library/upload/{sha256}?offset=N` | curator's VPin only: one part (at most 16 MB) of a file that list names, at the place where the server's copy stops; 409 with that place otherwise. A whole file is kept only if its content matches its hash |
+| `PUT /api/v1/agent/library/list` | curator's VPin only: publishes the signed list once the server has every file it names. Files the list no longer names are removed |
+| `GET /api/v1/agent/library/file/{sha256}` | a file of the current list, with `Range` to continue a download |
+| `GET /api/v1/agent/library/installs`, `PUT …/installs/{id}` | followers only: what the member said yes to in Discord (the curator's version of tables they changed, a list's changes in manual mode, an undo), and the VPin's answer when it is done |
+| `PUT /api/v1/agent/library/report` | what a follower's VPin found and did, or why the curator's VPin held a list back |
 
 On the VPin, the agent keeps the waiting request open, so a new competition arrives within seconds; if that connection
 drops, it fetches every minute instead. It caches competitions, so high-score tables are still prepared and put back

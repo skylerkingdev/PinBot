@@ -8,7 +8,7 @@ namespace PinBot.Agent.Tests;
 
 public class TableMetadataTests
 {
-    static string Vpx(string dir, string name, Dictionary<string, string>? info, string script = "Const cGameName = \"twenty4_150\"")
+    internal static string Vpx(string dir, string name, Dictionary<string, string>? info, string script = "Const cGameName = \"twenty4_150\"")
     {
         var vpx = Path.Combine(dir, name + ".vpx");
         using var root = RootStorage.Create(vpx);

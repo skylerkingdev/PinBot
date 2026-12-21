@@ -18,10 +18,13 @@ namespace PinBot.Agent.Sessions;
 public sealed partial class SessionWatcher(
     MemoryMaps maps, Installations inst, IReadOnlyList<TableInfo> initialTables, LocalState state,
     Nvram.NvramCoordinator? nvram = null, Sync.AgentSync? sync = null, Sync.Outbox? outbox = null, Sync.AutoUpdate? updater = null,
-    Discovery.TableScriptCache? scriptCache = null)
+    Discovery.TableScriptCache? scriptCache = null, Library.LibraryWorker? library = null)
 {
     /// <summary>The cabinet's tables; replaced as a whole when one is added, changed or played for the first time.</summary>
     volatile IReadOnlyList<TableInfo> _tables = initialTables;
+
+    /// <summary>The tables as known now. The list is never changed, only replaced, so another task may read it.</summary>
+    public IReadOnlyList<TableInfo> Tables => _tables;
 
     static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(60);
     static readonly TimeSpan MaxSyncBackoff = TimeSpan.FromMinutes(2); // the server is back within minutes after an update
@@ -52,6 +55,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {tables.Count(t => t.Eligible)} eligible tables");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
+            library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
             if (sync.LatestRelease > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) _updatePending = true;
             if (sync.PendingSetups > 0) _setupsPending = true;
@@ -316,7 +320,56 @@ public sealed partial class SessionWatcher(
         var comps = LocalState.Load().Competitions;
         nvram.Tick(comps);
         _readinessChanged = true;
-        _nextTick = NextTick(comps, nvram.LoadEntries().Where(e => MayTouch(e.NvPath)), DateTime.UtcNow);
+        var entries = nvram.LoadEntries();
+        _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), DateTime.UtcNow);
+        // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
+        // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
+        library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)
+            .Concat(comps.Where(c => DateTime.UtcNow < c.EffectiveEndUtc).Select(c => c.Rom)));
+    }
+
+    /// <summary>Whether the table file now at <paramref name="vpx"/> names <paramref name="rom"/> in its script (after VPMAlias). False when it can't be read.</summary>
+    internal static bool StillUses(string vpx, string rom, Installations inst)
+    {
+        try
+        {
+            if (!File.Exists(vpx) || TableScript.Read(vpx).Script is not { } script) return false;
+            return TableScript.FindRoms(script).Select(inst.ResolveAlias).Contains(rom, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+    }
+
+    /// <summary>
+    /// A table file the library replaced, removed or moved: the ROM and NVRAM file PinBot saw the old file use are
+    /// kept when the new file's script still names that ROM, forgotten otherwise, or go with the file when it only
+    /// moved; and the table is read again. Done here, in the loop that owns this state; the library's task only says
+    /// what it changed.
+    /// </summary>
+    void ApplyLibraryChanges()
+    {
+        if (library is not { HasTableChanges: true }) return;
+        try
+        {
+            foreach (var (from, to) in library.TakeTableChanges())
+            {
+                // a replaced table whose script still names the ROM PinBot saw it use: that is still true, so it is kept
+                // (and the table stays in its competitions); anything else is forgotten until the table is played again
+                bool keep = to is null && state.Observed.TryGetValue(from, out var known) && StillUses(from, known.Rom, inst);
+                if (!keep)
+                {
+                    if (state.Observed.Remove(from, out var seen) && to is not null) state.Observed[to] = seen;
+                    LocalState.Update(st =>
+                    {
+                        if (!st.Observed.Remove(from, out var kept)) return false; // nothing was remembered: no disk write
+                        if (to is not null) st.Observed[to] = kept;
+                        return true;
+                    });
+                }
+                _tablesToRead[from] = 0;
+                if (to is not null) _tablesToRead[to] = 0;
+            }
+        }
+        catch (IOException ex) { Log.Warn($"[library] what PinBot remembered about a changed table was not updated: {ex.Message}"); }
     }
 
     /// <summary>The next moment the coordinator has something to do on its own: a competition starts or ends, or it retries.</summary>
@@ -384,6 +437,7 @@ public sealed partial class SessionWatcher(
             {
                 var (comps, version, release) = await sync.WaitForCompetitionsAsync(_tables, known, ct);
                 _liveConnection = true;
+                library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote); // the library works in its own task; this only tells it
                 if (version != known) ApplyCompetitions(comps);
                 known = version;
                 if (release > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) { _updatePending = true; Wake(); }
@@ -450,6 +504,7 @@ public sealed partial class SessionWatcher(
 
     public void TableFileChanged(string vpxPath)
     {
+        library?.FolderChanged(); // a hint only; without a part in the library it does nothing
         _tablesToRead[vpxPath] = 0;
         Wake();
     }
@@ -624,6 +679,8 @@ public sealed partial class SessionWatcher(
                     trimmed = false;
                 }
                 await SyncPlayingAsync(ct);
+                // the library works in its own task, and only while no table runs
+                library?.SetIdle(!Playing && Quiet, _active.Count);
 
                 // event-driven, also while a table runs: competition files of other tables, and the card's readiness
                 TickIfDue();
@@ -633,6 +690,7 @@ public sealed partial class SessionWatcher(
                 if (ended.Count + games > 0) await MaybeSyncAsync(now: true, ct); // upload the game's results at once
                 // idle (no VPX, or each one on its wheel): each step checks in-memory flags first and touches disk or
                 // network only when due
+                ApplyLibraryChanges();
                 RefreshTables();
                 await MaybeSyncAsync(now: false, ct);
                 MaybeInstallPlugin();

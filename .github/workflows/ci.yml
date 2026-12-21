@@ -48,3 +48,43 @@ jobs:
 
       - name: Test
         run: dotnet test PinBot.sln -c Release --no-build
+
+  # The server image as the release builds it (release.yml, job "images"): both platforms on one machine, with the
+  # same builder and no emulation, so nothing may RUN in the image's final stage. Nothing is pushed. Pull requests
+  # only: this is what shows, before a merge, that the release's image build will work.
+  image:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Server image, both platforms
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+
+      - name: This machine's image, to look inside
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          load: true
+          tags: pinbot-server:ci
+
+      # deploy/Dockerfile and docker-compose.yml say both of these; this keeps them true
+      - name: What the image runs as, and that it holds no library folder
+        run: |
+          uid="$(docker run --rm --entrypoint id pinbot-server:ci -u)"
+          echo "the server runs as uid $uid"
+          test "$uid" = 0
+          docker run --rm --entrypoint sh pinbot-server:ci -c 'test ! -e /library'

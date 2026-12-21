@@ -60,6 +60,12 @@ public sealed record PinMameRegistration(string? VpmDir, string? NvramDirectory 
         !string.IsNullOrWhiteSpace(NvramDirectory)
             ? (BaseDir != null && !Path.IsPathRooted(NvramDirectory) ? Path.GetFullPath(Path.Combine(BaseDir, NvramDirectory)) : NvramDirectory.TrimEnd('\\'))
             : BaseDir is null ? null : Path.Combine(BaseDir, "nvram");
+
+    /// <summary>Where the registered VPinMAME looks for ROMs first: the first folder of <c>rompath</c>, else &lt;base&gt;\roms.</summary>
+    public string? RomsDir =>
+        !string.IsNullOrWhiteSpace(FirstRomPath)
+            ? (Path.IsPathRooted(FirstRomPath) ? FirstRomPath.TrimEnd('\\') : VpmDir is null ? null : Path.GetFullPath(Path.Combine(VpmDir, FirstRomPath)))
+            : BaseDir is null ? null : Path.Combine(BaseDir, "roms");
 }
 
 /// <summary>
@@ -73,9 +79,11 @@ public sealed record PinMameRegistration(string? VpmDir, string? NvramDirectory 
 /// </summary>
 /// <param name="TableDirs">the setup's own table folders ([Frontend] TableFolders): tables there use only its NVRAM folder</param>
 /// <param name="Problem">why the NVRAM folder is not known for certain (then nothing is written for its tables)</param>
+/// <param name="PinMameDir">the PinMAME folder this setup uses (its altcolor folder is in it), when known</param>
+/// <param name="RomsDir">where that PinMAME looks for ROMs first, when known</param>
 public sealed record VpxSetup(
     VpxLaunch Launch, Version? Version, string? IniPath, bool UsesPlugin, string? NvramDir, string NvramSource,
-    IReadOnlyList<string> TableDirs, string? Problem)
+    IReadOnlyList<string> TableDirs, string? Problem, string? PinMameDir = null, string? RomsDir = null)
 {
     public bool Certain => Problem is null && NvramDir is not null;
 
@@ -100,7 +108,8 @@ public static class VpxSetups
     public static VpxSetup Resolve(VpxLaunch launch, Version? version, PinMameRegistration reg, string appData)
     {
         VpxSetup Registered(Version? v, string? ini, IReadOnlyList<string> tables, string why) =>
-            new(launch, v, ini, false, reg.NvramDir, $"registered VPinMAME ({why})", tables, reg.NvramDir is null ? "VPinMAME is not registered for this user" : null);
+            new(launch, v, ini, false, reg.NvramDir, $"registered VPinMAME ({why})", tables, reg.NvramDir is null ? "VPinMAME is not registered for this user" : null,
+                reg.BaseDir, reg.RomsDir);
 
         if (version is null) return new(launch, null, null, false, null, "", [], $"cannot read the version of {launch.Exe}");
         if (version < PluginVersion) return Registered(version, null, [], "VPX before 10.9 has no PinMAME plugin");
@@ -118,10 +127,11 @@ public static class VpxSetups
         var path = ini.Get("Plugin.PinMAME", "PinMAMEPath");
         if (string.IsNullOrWhiteSpace(path))
             return new(launch, version, iniPath, true, reg.NvramDir, "PinMAME plugin; PinMAMEPath empty: registered VPinMAME", tables,
-                reg.NvramDir is null ? "PinMAMEPath is empty and VPinMAME is not registered" : null);
+                reg.NvramDir is null ? "PinMAMEPath is empty and VPinMAME is not registered" : null, reg.BaseDir, reg.RomsDir);
         if (!Path.IsPathRooted(path))
             return new(launch, version, iniPath, true, null, "", tables, $"PinMAMEPath '{path}' is relative: its folder depends on how VPX was started");
-        return new(launch, version, iniPath, true, Path.Combine(Path.GetFullPath(path).TrimEnd('\\'), "nvram"), "PinMAME plugin, PinMAMEPath", tables, null);
+        var pinmame = Path.GetFullPath(path).TrimEnd('\\');
+        return new(launch, version, iniPath, true, Path.Combine(pinmame, "nvram"), "PinMAME plugin, PinMAMEPath", tables, null, pinmame, Path.Combine(pinmame, "roms"));
     }
 
     /// <summary>The settings file VPX 10.9+ reads for this launch, or why it can't be told.</summary>

@@ -1,0 +1,620 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using PinBot.Contracts;
+
+namespace PinBot.Agent.Library;
+
+/// <summary>
+/// What this VPin remembers for the library, in a file of its own (library.json), apart from state.json: a problem here
+/// never touches pairing or competitions. Written only once a VPin is the curator's or follows.
+/// </summary>
+public sealed class LibraryStore
+{
+    /// <summary>The library folder, once found or chosen (<c>pinbot scan --library DIR</c>).</summary>
+    public string? Folder { get; set; }
+
+    /// <summary>Curator's VPin: the curator key (PEM, encrypted with DPAPI for this Windows user) and its public half.</summary>
+    public string? ProtectedKey { get; set; }
+    public string? PublicKey { get; set; }
+    /// <summary>Curator's VPin: the last list published: its number, its hash, and the places of its tables.</summary>
+    public long Number { get; set; }
+    public string? PublishedSha { get; set; }
+    public List<string> PublishedTables { get; set; } = [];
+
+    /// <summary>Follower: the curator's public key, taken from the server, and the newest list seen (number and hash).</summary>
+    public string? CuratorKey { get; set; }
+    public long SeenNumber { get; set; }
+    public string? SeenSha { get; set; }
+
+    public static string FilePath => Path.Combine(LocalState.Dir, "library.json");
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    public static LibraryStore Load()
+    {
+        try { return File.Exists(FilePath) ? JsonSerializer.Deserialize<LibraryStore>(File.ReadAllText(FilePath), Json) ?? new() : new(); }
+        catch (JsonException) { return new(); }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(LocalState.Dir);
+        var tmp = FilePath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+        File.Move(tmp, FilePath, overwrite: true);
+    }
+
+    /// <summary>The curator key of this VPin, made the first time it is needed. A key this Windows user can't read is replaced.</summary>
+    public string CuratorKeyPem()
+    {
+        if (ProtectedKey is { } stored)
+        {
+            try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(stored), null, DataProtectionScope.CurrentUser)); }
+            catch (Exception ex) when (ex is CryptographicException or FormatException)
+            {
+                Log.Warn("[library] the curator key on this VPin can't be read (another Windows user, or Windows was set up again): making a new one");
+            }
+        }
+        var (pem, pub) = UpdateSigning.NewKey();
+        ProtectedKey = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(pem), null, DataProtectionScope.CurrentUser));
+        PublicKey = pub;
+        Number = 0;
+        PublishedSha = null;
+        PublishedTables = [];
+        Save();
+        Log.Good($"[library] this VPin is the curator's: curator key {UpdateSigning.ShortKey(pub)} created");
+        return pem;
+    }
+}
+
+/// <summary>
+/// The library on a VPin (docs/LIBRARY.md). As the curator's VPin it lists the library folder, sends the server the
+/// files it doesn't have, signs the list and publishes it; as a follower it checks the curator's list and makes its own
+/// library folder match (<see cref="LibraryInstaller"/>).
+///
+/// It runs in a task of its own with its own connection, does nothing at all until the server names this VPin the
+/// curator's or a follower, works only while no table runs, and keeps every failure to itself: the session loop only
+/// ever hands it values (<see cref="Notify"/>, <see cref="SetIdle"/>, <see cref="FolderChanged"/>), none of which can
+/// block or throw.
+/// </summary>
+/// <param name="tables">the VPin's tables as PinBot knows them now (the curator's VPin reads each table's ROM from it)</param>
+public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst, Func<IReadOnlyList<Discovery.TableInfo>>? tables = null)
+{
+    /// <summary>After the folder changed, this long before it is read: the wait table updates use (a copy still in progress).</summary>
+    public static readonly TimeSpan Settle = TimeSpan.FromSeconds(45);
+    static readonly TimeSpan Again = TimeSpan.FromHours(1);
+    static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(5);
+    /// <summary>Something waits (a ROM held for a competition, a file in use): looked at again after this long.</summary>
+    static readonly TimeSpan LaterAfter = TimeSpan.FromMinutes(10);
+    /// <summary>Files go up and come down in pieces this size: each is one short request, and a table can start between any two.</summary>
+    public const int PartBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Whether a ROM's <c>.zip</c> must not be replaced now. By default: while a competition on this VPin uses that ROM,
+    /// as the session loop last said (<see cref="SetHeldRoms"/>), and every ROM until it has said so once.
+    /// </summary>
+    public Func<string, bool>? RomHeld { get; set; }
+    /// <summary>
+    /// A table file was replaced or removed (no new place), or moved. By default the change is kept for the session
+    /// loop (<see cref="TakeTableChanges"/>), which alone changes what PinBot remembers about a table.
+    /// </summary>
+    public Action<string, string?>? TableChanged { get; set; }
+
+    volatile IReadOnlySet<string>? _heldRoms;
+    readonly System.Collections.Concurrent.ConcurrentQueue<(string From, string? To)> _tableChanges = new();
+
+    /// <summary>From the session loop: the ROMs a competition on this VPin uses now (its high-score file is prepared, or about to be).</summary>
+    public void SetHeldRoms(IEnumerable<string> roms) => _heldRoms = roms.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    public bool HasTableChanges => !_tableChanges.IsEmpty;
+
+    /// <summary>For the session loop: the table files the library replaced, removed or moved since it last asked.</summary>
+    public List<(string From, string? To)> TakeTableChanges()
+    {
+        var taken = new List<(string, string?)>();
+        while (_tableChanges.TryDequeue(out var change)) taken.Add(change);
+        return taken;
+    }
+
+    volatile string? _role;
+    volatile string? _note;
+    long _number;
+    volatile bool _idle;
+    int _vpxWhenIdle;
+    volatile bool _due;
+    long _settleUntilTicks;
+    /// <summary>While a follower's pass runs, and this long after one that changed table files, a changed table file is its own doing.</summary>
+    public static readonly TimeSpan OwnChanges = TimeSpan.FromSeconds(90);
+    long _ownChangesUntilTicks;
+    /// <summary>Until when the folder is left to settle after its last change (the earliest time: never changed).</summary>
+    internal DateTime SettleUntil => new(Interlocked.Read(ref _settleUntilTicks), DateTimeKind.Utc);
+    readonly SemaphoreSlim _wake = new(0, 1);
+
+    /// <summary>
+    /// From the server's answer: the library's current list number, this VPin's part in it (null: none), and a note that
+    /// changes when the VPin should look again (the member's mode, an answer they gave in Discord).
+    /// </summary>
+    public void Notify(long number, string? role, string? note = null)
+    {
+        if (role == _role && number == Interlocked.Read(ref _number) && note == _note) return;
+        if (role != _role) (_held, _reported) = (Unknown, null); // a new part: the server knows nothing from this VPin yet
+        _role = role;
+        _note = note;
+        Interlocked.Exchange(ref _number, number);
+        _due = role is not null;
+        Wake();
+    }
+
+    /// <summary>Whether no table is running, and how many VPX processes there are then (each sitting on its wheel).</summary>
+    public void SetIdle(bool idle, int vpxProcesses)
+    {
+        Volatile.Write(ref _vpxWhenIdle, vpxProcesses);
+        if (idle == _idle) return;
+        _idle = idle;
+        if (idle && _due) Wake();
+    }
+
+    /// <summary>A table file appeared, changed or went: the folder is read again once it has been quiet for a while.</summary>
+    public void FolderChanged()
+    {
+        if (_role is null) return;
+        // a follower's own pass renames table files; those are not news, and need no second pass
+        if (_role == LibraryVPin.Follower && DateTime.UtcNow.Ticks < Interlocked.Read(ref _ownChangesUntilTicks)) return;
+        Interlocked.Exchange(ref _settleUntilTicks, (DateTime.UtcNow + Settle).Ticks);
+        _due = true;
+        Wake();
+    }
+
+    void Wake()
+    {
+        try { _wake.Release(); }
+        catch (SemaphoreFullException) { } // a pass is already due
+    }
+
+    DateTime _checkedVpx;
+    bool _vpxStarted;
+
+    /// <summary>
+    /// Asked between files and every megabyte: no table may have started. The session loop says so within seconds; a new
+    /// VPX process is also looked for here, every two seconds while library work is under way.
+    /// </summary>
+    bool KeepGoing(CancellationToken ct)
+    {
+        if (!_idle || ct.IsCancellationRequested) return false;
+        if (DateTime.UtcNow - _checkedVpx > TimeSpan.FromSeconds(2))
+        {
+            _checkedVpx = DateTime.UtcNow;
+            _vpxStarted = Native.VpxProcessIds().Count > Volatile.Read(ref _vpxWhenIdle);
+        }
+        return !_vpxStarted;
+    }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var notBefore = DateTime.MinValue;
+        string? lastFailure = null;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var settle = new DateTime(Interlocked.Read(ref _settleUntilTicks), DateTimeKind.Utc);
+                var start = settle > notBefore ? settle : notBefore;
+                // nothing to do without a part in the library; otherwise a pass when due, idle and settled; the curator's
+                // VPin also looks at its folder every hour
+                var wait = _role is null ? Timeout.InfiniteTimeSpan
+                    : !_due ? (_role == LibraryVPin.Curator ? Again : Timeout.InfiniteTimeSpan) // a follower works only when something changed
+                    : !_idle || _vpxStarted ? TimeSpan.FromSeconds(30)
+                    : start > DateTime.UtcNow ? start - DateTime.UtcNow : TimeSpan.Zero;
+                if (wait != TimeSpan.Zero)
+                {
+                    var signalled = await _wake.WaitAsync(wait, ct);
+                    if (!signalled && wait == Again) _due = true;
+                    _vpxStarted = false;
+                    continue; // decide again with what is true now
+                }
+                if (_role is not { } role) continue;
+                _due = false;
+                try
+                {
+                    bool later = role == LibraryVPin.Curator ? await CuratorPassAsync(ct) : await FollowerPassAsync(ct);
+                    lastFailure = null;
+                    notBefore = DateTime.MinValue;
+                    if (later)
+                    {
+                        _due = true;
+                        notBefore = DateTime.UtcNow + LaterAfter;
+                    }
+                }
+                catch (LibraryPausedException)
+                {
+                    _due = true; // a table started: continue after it, from the hashes and parts already there
+                    Log.Info("[library] paused: a table started");
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                // anything at all (the server, the network, a locked file, a full disk): the library waits and tries again;
+                // nothing else in PinBot hears of it
+                _due = true;
+                notBefore = DateTime.UtcNow + RetryAfterFailure;
+                if (lastFailure != ex.Message) Log.Warn($"[library] {ex.GetType().Name}: {ex.Message}; trying again in 5 minutes");
+                lastFailure = ex.Message;
+            }
+        }
+    }
+
+    static string CachePath => Path.Combine(LocalState.Dir, "library-cache.json");
+
+    // ---------------- curator ----------------
+
+    /// <summary>What the server was last told is held back: a reason, null (nothing), or not told anything yet.</summary>
+    volatile string? _held = Unknown;
+    const string Unknown = "\0";
+
+    /// <summary>A table's ROM name and PinMAME folders, when PinBot is certain of both: then its ROM and colour files are listed.</summary>
+    (string Rom, PinMamePlace Place)? PinMameOf(string vpx, IReadOnlyList<Discovery.TableInfo> known)
+    {
+        var info = known.FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase));
+        if (info?.Rom is not { Length: > 0 } rom || info.RomSource is not (Discovery.RomSource.Observed or Discovery.RomSource.Script)) return null;
+        return PinMameFolders.For(vpx, inst) is { } place ? (rom, place) : null;
+    }
+
+    /// <summary>
+    /// Lists the library folder, sends the server the files it lacks, and publishes the list when it changed. Nothing is
+    /// published when the folder can't be reached or more than a fifth of the tables are gone (an unplugged drive must
+    /// never empty the library): that is reported, and the curator is asked in Discord whether to publish anyway.
+    /// </summary>
+    /// <returns>whether to look again later by itself</returns>
+    internal async Task<bool> CuratorPassAsync(CancellationToken ct)
+    {
+        var store = LibraryStore.Load();
+        var (dir, problem) = LibraryFolder.Pick(inst.TableDirs, store.Folder);
+        if (dir is null) { await HoldAsync(problem!, null, ct); return false; }
+        if (!Directory.Exists(dir))
+        {
+            await HoldAsync($"the library folder {dir} can't be reached: nothing was published", null, ct);
+            return false;
+        }
+        if (store.Folder is null)
+        {
+            store.Folder = dir;
+            store.Save();
+            Log.Info($"[library] library folder: {dir}");
+        }
+        var pem = store.CuratorKeyPem();
+
+        var cache = new HashCache(CachePath);
+        var skipped = new List<string>();
+        var sources = new Dictionary<string, string>();
+        var known = tables?.Invoke() ?? [];
+        LibraryList list;
+        try { list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources); }
+        finally { cache.Save(); }
+        foreach (var s in skipped) Log.Warn($"[library] left out: {s}");
+
+        var json = list.ToJson();
+        var sha = UpdateSigning.Sha256Hex(json);
+        var onServer = Interlocked.Read(ref _number);
+        if (sha == store.PublishedSha && onServer == store.Number)
+        {
+            if (_held is not null) await HoldAsync(null, null, ct); // the folder is as published again
+            return false;
+        }
+        var places = list.Tables.Select(t => t.Files[0].Place).ToList();
+        // the curator's "publish anyway" in Discord names exactly this list
+        if (LostMuch(store.PublishedTables, places) is { } lost && _note != sha)
+        {
+            await HoldAsync(lost, sha, ct);
+            return false;
+        }
+
+        var number = Math.Max(store.Number, onServer) + 1;
+        var request = new LibraryPublishRequest(store.PublicKey!, UpdateSigning.SignLibrary(pem, number, json));
+        if (!await UploadAsync(request, sources, ct)) return false;
+        using var r = await http.PutAsJsonAsync("api/v1/agent/library/list", request, ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return false; // Library was turned off, or another VPin is the curator's now
+        r.EnsureSuccessStatusCode();
+        store.Number = number;
+        store.PublishedSha = sha;
+        store.PublishedTables = places;
+        store.Save();
+        Interlocked.Exchange(ref _number, number);
+        _held = null; // the server clears it with a published list
+        Log.Good($"[library] list {number} published: {list.Tables.Count} tables (curator key {UpdateSigning.ShortKey(store.PublicKey!)}; {cache.Reads} files read)");
+        return false;
+    }
+
+    /// <summary>
+    /// Sends the server every file of the list it doesn't have yet, in parts, each from where the server's copy stops
+    /// (so an upload a game interrupted continues). False: not uploaded, and not to be published (off, or no room).
+    /// </summary>
+    async Task<bool> UploadAsync(LibraryPublishRequest request, Dictionary<string, string> sources, CancellationToken ct)
+    {
+        using var asked = await http.PostAsJsonAsync("api/v1/agent/library/upload", request, ct);
+        if (asked.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return false;
+        if (asked.StatusCode == HttpStatusCode.InsufficientStorage)
+        {
+            var why = (await asked.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct)).TryGetProperty("why", out var w) ? w.GetString() : null;
+            await HoldAsync(why ?? "the server has no room for the library: the list was not published", null, ct);
+            return false;
+        }
+        asked.EnsureSuccessStatusCode();
+        var plan = await asked.Content.ReadFromJsonAsync<LibraryUploadPlan>(cancellationToken: ct) ?? throw new InvalidDataException("empty upload plan");
+        long sent = 0;
+        var buffer = new byte[PartBytes];
+        foreach (var need in plan.Files)
+        {
+            if (!sources.TryGetValue(need.Sha256, out var path)) throw new InvalidDataException("the server asked for a file that is not in the list");
+            // VPX or the curator may open the file meanwhile: share everything, never lock it
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (fs.Length != need.Size) throw new IOException($"{Path.GetFileName(path)} changed while the library was being sent; it is listed again");
+            long have = need.Have;
+            for (int refused = 0; have < need.Size;)
+            {
+                if (!KeepGoing(ct)) throw new LibraryPausedException();
+                fs.Position = have;
+                int n = await fs.ReadAtLeastAsync(buffer, (int)Math.Min(PartBytes, need.Size - have), throwOnEndOfStream: false, ct);
+                if (n == 0) throw new IOException($"{Path.GetFileName(path)} changed while the library was being sent; it is listed again");
+                using var part = new ByteArrayContent(buffer, 0, n);
+                using var put = await http.PutAsync($"api/v1/agent/library/upload/{need.Sha256}?offset={have}", part, ct);
+                if (put.StatusCode == HttpStatusCode.Conflict && ++refused <= 3
+                    && await put.Content.ReadFromJsonAsync<LibraryPartResult>(cancellationToken: ct) is { } where)
+                {
+                    have = where.Have; // the server's copy stops elsewhere (an earlier try), or did not match and starts again
+                    continue;
+                }
+                put.EnsureSuccessStatusCode();
+                have = (await put.Content.ReadFromJsonAsync<LibraryPartResult>(cancellationToken: ct))?.Have ?? throw new InvalidDataException("empty upload answer");
+                sent += n;
+            }
+        }
+        if (plan.Files.Count > 0) Log.Info($"[library] sent {plan.Files.Count} files to the server ({sent >> 20} MB)");
+        return true;
+    }
+
+    /// <summary>
+    /// Why a new list must not be published by itself, or null: more than a fifth of the tables of the list before
+    /// are not in it.
+    /// </summary>
+    internal static string? LostMuch(IReadOnlyCollection<string> published, IReadOnlyCollection<string> now)
+    {
+        if (published.Count == 0) return null;
+        var gone = published.Except(now, StringComparer.OrdinalIgnoreCase).Count();
+        return gone * 5 > published.Count
+            ? $"{gone} of {published.Count} tables would be removed from everyone: the list was not published"
+            : null;
+    }
+
+    /// <summary>
+    /// Logs why a list is held back and tells the server (shown by /pinbot library); null takes it back. With
+    /// <paramref name="confirm"/> (the held list's hash) the curator is asked in Discord whether to publish it anyway.
+    /// </summary>
+    async Task HoldAsync(string? why, string? confirm, CancellationToken ct)
+    {
+        var key = why is null ? null : $"{why}|{confirm}";
+        if (key == _held) return;
+        if (why is not null) Log.Warn($"[library] {why}");
+        await ReportAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: why, Confirm: confirm), ct);
+        _held = key;
+    }
+
+    // ---------------- follower ----------------
+
+    volatile string? _reported;
+
+    /// <summary>Automatic unless the member chose to be asked first (the note starts with the mode).</summary>
+    bool Manual => _note?.StartsWith("manual", StringComparison.Ordinal) == true;
+
+    /// <summary>
+    /// Fetches the curator's list, checks it (signature, number, places), and makes this VPin's library folder match it:
+    /// what is already the same is adopted, the rest is downloaded and swapped in, what left the library goes to the
+    /// backups. In manual mode it only compares. Reports what it found and did.
+    /// </summary>
+    /// <returns>whether to look again later by itself</returns>
+    internal async Task<bool> FollowerPassAsync(CancellationToken ct)
+    {
+        if (Interlocked.Read(ref _number) == 0) return false; // the curator's VPin has not published a list yet
+        var store = LibraryStore.Load();
+        var (dir, problem) = LibraryFolder.Pick(inst.TableDirs, store.Folder);
+        if (dir is not null && !Directory.Exists(dir)) (dir, problem) = (null, $"the library folder {dir} can't be reached");
+        if (dir is null)
+        {
+            await ReportOnceAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: problem), ct);
+            return false;
+        }
+        if (store.Folder is null)
+        {
+            store.Folder = dir;
+            store.Save();
+            Log.Info($"[library] library folder: {dir}");
+        }
+
+        using var resp = await http.GetAsync("api/v1/agent/library/list", ct);
+        if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return false; // off, or no longer following
+        resp.EnsureSuccessStatusCode();
+        var answer = await resp.Content.ReadFromJsonAsync<LibraryListResponse>(cancellationToken: ct);
+        if (answer is not { PublicKey: { Length: > 0 } key, List: { } signed }) return false;
+
+        // the curator's key comes from the server: on the first follow, and when the curator's VPin has a new one
+        if (store.CuratorKey != key)
+        {
+            if (store.CuratorKey is null) Log.Info($"[library] following the library: curator key {UpdateSigning.ShortKey(key)}");
+            else Log.Warn($"[library] the curator's key changed: {UpdateSigning.ShortKey(store.CuratorKey)} -> {UpdateSigning.ShortKey(key)}");
+            store.CuratorKey = key;
+            store.SeenNumber = 0;
+            store.SeenSha = null;
+            store.Save();
+        }
+
+        var refusal = LibraryCheck.Refusal(signed, key, store.SeenNumber, store.SeenSha);
+        var list = refusal is null ? LibraryList.Parse(signed.List) : null;
+        refusal ??= LibraryCheck.ListProblem(list);
+        refusal ??= LibraryCheck.LinksProblem(list!, dir);
+        if (refusal is not null)
+        {
+            Log.Warn($"[library] list {signed.Number} refused: {refusal}");
+            await ReportOnceAsync(new LibraryReport(signed.Number, Problem: $"list {signed.Number} refused: {refusal}"), ct);
+            return false;
+        }
+        if (store.SeenNumber != signed.Number || store.SeenSha != signed.ListSha256)
+        {
+            store.SeenNumber = signed.Number;
+            store.SeenSha = signed.ListSha256;
+            store.Save();
+        }
+
+        // what the member said yes to in Discord: the curator's version of tables they changed, a list's changes
+        // (manual mode), or taking an install back
+        var offers = await InstallsAsync(ct);
+        var cache = new HashCache(CachePath);
+        var records = LibraryRecords.Load();
+        InstallOutcome did;
+        LibraryInstaller installer;
+        bool again = false;
+        var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
+        var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
+        bool saidYes = changes.Any(o => o.Number == signed.Number);
+        Interlocked.Exchange(ref _ownChangesUntilTicks, DateTime.MaxValue.Ticks);
+        try
+        {
+            installer = new LibraryInstaller(dir, records, cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
+                (file, tmp, c) => FetchAsync(file, tmp, c))
+            {
+                AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
+                RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
+                TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
+            };
+            foreach (var undo in offers.Where(o => o.Mode == LibraryInstallModes.Undo))
+            {
+                string? failed = null;
+                try
+                {
+                    if (!records.Undo.TryGetValue(undo.Id, out var files)) failed = "nothing is kept to undo this";
+                    else
+                    {
+                        installer.Undo(files);
+                        records.Undo.Remove(undo.Id);
+                        records.Save();
+                        Log.Good($"[library] undone: the member's own version is back ({files.Count} files)");
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = ex.Message; }
+                await AnswerAsync(undo.Id, failed is null, failed, ct);
+            }
+
+            bool install = !Manual || saidYes;
+            did = await installer.RunAsync(list!, install, own.SelectMany(o => o.Places).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
+            if (did.Held is not null) Log.Warn($"[library] list {signed.Number}: {did.Held}: nothing is installed until the member says so in Discord");
+
+            var listed = list!.Tables.Select(t => t.Files.First(f => f.Role == LibraryRoles.Table).Place).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var o in own)
+            {
+                // the tables it was about left the library since the question: nothing was installed, and it must not say so
+                var still = o.Places.Where(listed.Contains).ToList();
+                if (still.Count == 0) { await AnswerAsync(o.Id, false, "stale", ct); continue; }
+                // still the member's own, or it could not be placed: it stays asked for, and is tried again
+                if (still.Any(p => installer.Failed.Contains(p) || did.Own.Any(t => t.Place.Equals(p, StringComparison.OrdinalIgnoreCase)))) { again = true; continue; }
+                records.Undo[o.Id] = still.SelectMany(p => installer.Replaced.GetValueOrDefault(p) ?? []).ToList();
+                foreach (var old in records.Undo.Keys.Order().SkipLast(20).ToList()) records.Undo.Remove(old); // the last twenty can be undone
+                records.Save();
+                await AnswerAsync(o.Id, true, null, ct);
+            }
+            foreach (var o in changes)
+            {
+                if (o.Number != signed.Number) await AnswerAsync(o.Id, false, "stale", ct); // a newer list: its own question follows
+                else if (did.Problem is null) await AnswerAsync(o.Id, true, null, ct);
+                else again = true;
+            }
+        }
+        finally
+        {
+            cache.Save();
+            // the watcher's news of this pass's own renames arrives late: it is let through again after a while
+            Interlocked.Exchange(ref _ownChangesUntilTicks, (DateTime.UtcNow + OwnChanges).Ticks);
+        }
+
+        var counts = did.Counts;
+        if (did.Added + did.Updated + did.Removed > 0)
+            Log.Good($"[library] list {signed.Number}: added {did.Added} tables, updated {did.Updated}, removed {did.Removed} (to the backups)");
+        if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
+        var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
+            Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting, RomMissing: installer.RomMissing, RomKept: installer.RomKept);
+        if (JsonSerializer.Serialize(report) != _reported)
+            Log.Info($"[library] list {signed.Number}: {counts.ToGet} tables to get, {counts.Differ} differ, {counts.Same} the same");
+        await ReportOnceAsync(report, ct);
+        return did.Later || again;
+    }
+
+    async Task<IReadOnlyList<LibraryInstall>> InstallsAsync(CancellationToken ct)
+    {
+        using var r = await http.GetAsync("api/v1/agent/library/installs", ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return []; // off, not following, or a server from before this
+        r.EnsureSuccessStatusCode();
+        return (await r.Content.ReadFromJsonAsync<LibraryInstallsResponse>(cancellationToken: ct))?.Installs ?? [];
+    }
+
+    async Task AnswerAsync(long id, bool ok, string? message, CancellationToken ct)
+    {
+        using var r = await http.PutAsJsonAsync($"api/v1/agent/library/installs/{id}", new LibraryInstallResult(ok, message), ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return; // answered already, or no part in it any more
+        r.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
+    /// Downloads a file of the list to <paramref name="tmp"/> in pieces, continuing a part that is already there. A
+    /// table that starts stops it between two pieces; the part stays for the next pass.
+    /// </summary>
+    async Task FetchAsync(LibraryFile file, string tmp, CancellationToken ct)
+    {
+        long have = File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
+        if (have > file.Size) { File.Delete(tmp); have = 0; }
+        // not FileMode.Append: a stream opened that way refuses to be cut shorter than it was, which a restart needs
+        await using var fs = new FileStream(tmp, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        fs.Seek(0, SeekOrigin.End);
+        var buffer = new byte[1 << 16];
+        while (have < file.Size)
+        {
+            if (!KeepGoing(ct)) throw new LibraryPausedException();
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"api/v1/agent/library/file/{file.Sha256}");
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(have, Math.Min(file.Size, have + PartBytes) - 1);
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (resp.StatusCode == HttpStatusCode.NotFound) throw new HttpRequestException("the server no longer has this file (a newer list was published)");
+            resp.EnsureSuccessStatusCode();
+            if (resp.StatusCode != HttpStatusCode.PartialContent && have > 0)
+            {
+                fs.SetLength(0); // the whole file came instead of the piece asked for: start it again
+                fs.Seek(0, SeekOrigin.Begin);
+                have = 0;
+            }
+            var before = have;
+            await using var body = await resp.Content.ReadAsStreamAsync(ct);
+            int n;
+            while ((n = await body.ReadAsync(buffer, ct)) > 0)
+            {
+                if (have + n > file.Size) throw new InvalidDataException($"{file.Place} is larger than the list says");
+                await fs.WriteAsync(buffer.AsMemory(0, n), ct);
+                have += n;
+            }
+            if (have == before) throw new HttpRequestException("the server sent nothing");
+        }
+    }
+
+    async Task ReportOnceAsync(LibraryReport report, CancellationToken ct)
+    {
+        var text = JsonSerializer.Serialize(report);
+        if (text == _reported) return;
+        await ReportAsync(report, ct);
+        // what was done is told once: the same counts without it are what the server knows from now on
+        _reported = JsonSerializer.Serialize(report with { Added = 0, Updated = 0, Removed = 0 });
+    }
+
+    async Task ReportAsync(LibraryReport report, CancellationToken ct)
+    {
+        using var r = await http.PutAsJsonAsync("api/v1/agent/library/report", report, ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return; // off, or no part in it any more
+        r.EnsureSuccessStatusCode();
+    }
+}

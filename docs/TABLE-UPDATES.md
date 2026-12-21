@@ -46,7 +46,10 @@ One Discord embed per table:
 
 ## Rules
 
-- **Nothing is hosted.** PinBot never stores, copies or relays table, backglass or ROM files. It posts links only.
+- **Nothing is hosted.** Table updates never store, copy or relay table, backglass or ROM files. They post links
+  only. The one exception in PinBot is the Library, which is separate and off unless a server manager turns it on:
+  then that community's own server keeps the curator's table files and sends them to its own paired VPins that
+  follow ([LIBRARY.md](LIBRARY.md)). A file the library placed on a VPin starts no question and no post here.
 - **Nothing is public without a click.** A member chooses each time, or chooses once to always share.
 - **The Virtual Pinball Spreadsheet (VPS) is optional.** It makes the posts better (links, the exact VPS entry). It
   is never needed for anything to work. See [If VPS is unavailable](#if-vps-is-unavailable).

@@ -24,7 +24,7 @@ public sealed record UpdateManifest(long Version, long Size, string Sha256, stri
 /// <param name="Notes">what changed, for people (not signed: the server announces the notes inside its own image)</param>
 public sealed record ServerRelease(long Version, string ServerImage, string UpdaterImage, IReadOnlyList<string> Notes, string Signature);
 
-public static class UpdateSigning
+public static partial class UpdateSigning
 {
     /// <summary>What is signed: the version and the exact bytes of the exe.</summary>
     public static byte[] Payload(long version, long size, string sha256) =>
