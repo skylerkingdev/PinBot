@@ -62,5 +62,5 @@ Every message about a competition has a **leaderboard** link that jumps to its c
 2. Did you **exit the table** before the deadline? A game still running at the deadline doesn't count.
 3. Is the table supported? On the VPin, `pinbot scan` lists each table and whether it can be used.
 4. Was the VPin **online** within 5 minutes of the deadline? `/pinbot status` shows each VPin.
-5. Still missing? Run `pinbot report` on the VPin and attach the zip to a
+5. Still missing? Open **PinBot report** in the Start menu of the VPin and attach the zip from the desktop to a
    [bug report](https://github.com/skylerkingdev/PinBot/issues/new/choose), or give it to your server's admin.

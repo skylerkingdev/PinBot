@@ -345,6 +345,8 @@ When PinBot can't tell:
 
 ## Open points
 
+- **A report holds the library's notes.** `pinbot report` adds `library.json` (without the curator key) and
+  `library-cache.json`.
 - **A held list says what kind of change it is.** Tables whose file name is in the new list at a new place are
   called moved ("160 of 160 tables are in a new place"), not removed. The curator is still asked: PinBot compares
   names here, not contents. Followers' VPins move such tables too and download nothing.

@@ -406,15 +406,9 @@ public class VpxSetupTests
             }
 
             // a table with nothing of its own: the shared folder, or nothing when there is none
+            // (outside VPX's table folders too: with nothing nearer, the folder a VPX found here would use)
             if (shared is null) Reads(tables[0], null, NvState.NoNvramFolder);
-            else if (claimed || registered) Reads(tables[0], shared, NvState.Resolved);
-            else
-            {
-                // as before this change: outside VPX's table folders, a PinMAMEPath folder is known for a table only
-                // once a game of it was watched there (it is watched: see the session's folders)
-                Reads(tables[0], null, NvState.NoNvramFolder);
-                Assert.Contains(shared, SessionWatcher.SessionDirs(setup, plain, inst, tables, registeredDirs, all));
-            }
+            else Reads(tables[0], shared, NvState.Resolved);
 
             if (plugin && (claimed || !registered))
             {
@@ -437,6 +431,71 @@ public class VpxSetupTests
                 Reads(tables[2], shared, NvState.Resolved);
             }
         }
+    }
+
+    /// <summary>
+    /// What a watched game showed about a table goes with the table when its folder is renamed or it gets a folder of
+    /// its own, and a remembered place whose folder is gone is found again instead of trusted.
+    /// </summary>
+    [Fact]
+    public void What_PinBot_learned_about_a_table_follows_it_to_a_new_place()
+    {
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
+        try
+        {
+            var pc = new Pc();
+            var none = new PinMameRegistration(null);
+            pc.WriteIni(Path.Combine(pc.AppData, "VPinballX", "10.9"), "PinMAMEPath = ");
+            var setup = VpxSetups.Resolve(new VpxLaunch(pc.Exe), V109, none, pc.AppData);
+            var oldTables = Path.Combine(pc.Root, "Tables 10.9 old");
+            var inst = new Installations([], [pc.Tables109], [], [], SetupList: [setup], Registration: none);
+
+            // learned where the tables were: one with its own pinmame folder, one using a shared folder
+            var shared = Directory.CreateDirectory(Path.Combine(pc.Root, "Shared", "nvram")).FullName;
+            var state = LocalState.Update(s =>
+            {
+                s.Observed[Path.Combine(oldTables, "AFM", "AFM.vpx")] = new("afm_113b", Path.Combine(oldTables, "AFM", "pinmame", "nvram", "afm_113b.nv"), DateTime.UtcNow);
+                s.Observed[Path.Combine(oldTables, "Loose.vpx")] = new("afm_113b", Path.Combine(shared, "afm_113b.nv"), DateTime.UtcNow);
+                s.Observed[Path.Combine(oldTables, "Other", "Other.vpx")] = new("mm_109c", Path.Combine(shared, "mm_109c.nv"), DateTime.UtcNow);
+            });
+
+            // the folder was renamed, and the loose table got a folder of its own
+            var afm = pc.Table(pc.Tables109, "AFM");
+            Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(afm)!, "pinmame", "roms"));
+            var afmNv = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(afm)!, "pinmame", "nvram")).FullName;
+            File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(afmNv, "afm_113b.nv"));
+            var loose = pc.Table(pc.Tables109, "Loose");
+            var other = pc.Table(pc.Tables109, "Other"); // same name, but its script names another ROM than was learned
+
+            var a = Inventory.Describe(afm, inst, TestData.Maps, state);
+            Assert.Equal((RomSource.Observed, Path.Combine(afmNv, "afm_113b.nv"), NvState.Resolved), (a.RomSource, a.NvPath, a.NvState));
+            var b = Inventory.Describe(loose, inst, TestData.Maps, state);
+            Assert.Equal((RomSource.Observed, Path.Combine(shared, "afm_113b.nv")), (b.RomSource, b.NvPath)); // the shared file stayed where it is
+            Assert.Equal(RomSource.Script, Inventory.Describe(other, inst, TestData.Maps, state).RomSource);
+
+            var saved = LocalState.Load().Observed;
+            Assert.Equal(new[] { afm, loose, Path.Combine(oldTables, "Other", "Other.vpx") }.Order(StringComparer.OrdinalIgnoreCase), saved.Keys.Order(StringComparer.OrdinalIgnoreCase));
+            Assert.Equal(Path.Combine(afmNv, "afm_113b.nv"), saved[afm].NvPath);
+
+            // a table whose old file is still there did not move: nothing is taken from it
+            var kept = pc.Table(Directory.CreateDirectory(Path.Combine(pc.Root, "Kept")).FullName, "Twin");
+            state.Observed[kept] = new("afm_113b", Path.Combine(shared, "afm_113b.nv"), DateTime.UtcNow);
+            Inventory.Describe(pc.Table(pc.Tables109, "Twin"), inst, TestData.Maps, state);
+            Assert.True(state.Observed.ContainsKey(kept));
+
+            // a remembered place whose folder is gone is worked out again; the ROM that was seen stays
+            state.Observed[afm] = state.Observed[afm] with { NvPath = Path.Combine(pc.Root, "gone", "nvram", "afm_113b.nv") };
+            var again = Inventory.Describe(afm, inst, TestData.Maps, state);
+            Assert.Equal((RomSource.Observed, Path.Combine(afmNv, "afm_113b.nv"), NvState.Resolved), (again.RomSource, again.NvPath, again.NvState));
+
+            // a game also watches the folder it wrote to the last time, next to what the setup says
+            state.Observed[loose] = state.Observed[loose] with { NvPath = Path.Combine(shared, "afm_113b.nv") };
+            Assert.Equal([afmNv, shared], SessionWatcher.WithRemembered([afmNv], loose, state));
+            Assert.Equal([shared], SessionWatcher.WithRemembered([shared], loose, state));
+            Assert.Equal([afmNv], SessionWatcher.WithRemembered([afmNv], null, state));
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
 
     [Fact]

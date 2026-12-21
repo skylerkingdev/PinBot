@@ -69,7 +69,8 @@ while (!stop.IsCancellationRequested)
     try { await PassAsync(); }
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
     catch (Exception ex) { Log($"check failed: {ex.Message}"); } // the network, GitHub or Docker: next hour
-    try { await Task.Delay(every, stop.Token); } catch (OperationCanceledException) { break; }
+    // a server this updater removed and could not create again is the only thing that can't wait for the next hour
+    try { await Task.Delay(state.ServerRemoved ? TimeSpan.FromMinutes(1) : every, stop.Token); } catch (OperationCanceledException) { break; }
 }
 return 0;
 
@@ -121,6 +122,7 @@ async Task PassAsync()
 {
     var ct = stop.Token;
     await RestoreAsync(ct);
+    if (state.ServerRemoved) return; // first the server, then anything new
     var current = state.Installed;
     var all = await releases.ListAsync(ct);
     if (Ring.Choose(all, early, delay, DateTime.UtcNow, current, state.Refused) is not { } next) return;

@@ -134,7 +134,8 @@ the server and waits (up to 30 minutes) for `/healthz` to report the new release
 back to the previous image and never tries that release again; if the updater itself is interrupted half way, it puts
 the previous server back when it next starts. It swaps the server by removing its container and creating a new one,
 never by recreating it in place: that renames the old container for a moment, and Synology's Container Manager then
-shows that name and can no longer stop or build the project. It never installs an older release, keeps only the
+shows that name and can no longer stop or build the project. It writes down that it removed the container first; a
+server left without one is created again at the next start or within a minute, before anything else is done. It never installs an older release, keeps only the
 current and previous images, and finally replaces itself with the release's updater. The server posts in the info channel when it was
 updated (the lines starting `Players:` in the maintainer's commit messages), went back, or skipped a release.
 

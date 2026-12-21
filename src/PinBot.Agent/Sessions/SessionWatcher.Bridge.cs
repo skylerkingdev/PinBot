@@ -84,7 +84,7 @@ public sealed partial class SessionWatcher
         var table = b?.State == BridgeState.Table_ ? TablePath(b.Table) : null;
         bool game = b?.State == BridgeState.Table_;
         var (info, expected) = Describe(table);
-        var dirs = SessionDirs(old.Setup, table, inst, _tables, _registeredDirs, _allDirs);
+        var dirs = WithRemembered(SessionDirs(old.Setup, table, inst, _tables, _registeredDirs, _allDirs), table);
         var started = b?.AtUtc ?? now;
         var s = new Session
         {

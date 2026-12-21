@@ -88,10 +88,13 @@ public static class Inventory
         NvState nvState;
         IReadOnlyList<string> candidates;
 
+        Follow(vpxPath, scriptRoms, state);
         if (state.Observed.TryGetValue(vpxPath, out var seen))
         {
             rom = seen.Rom;
             romSource = RomSource.Observed;
+            // the folder that game wrote to is gone (moved or renamed): the ROM is still true, the place is found again
+            if (Path.GetDirectoryName(seen.NvPath) is not { } seenDir || !Directory.Exists(seenDir)) seen = null;
         }
         else if (scriptRoms.Count == 1) { rom = scriptRoms[0]; romSource = RomSource.Script; }
         else if (scriptRoms.Count > 1) romSource = RomSource.Ambiguous;
@@ -120,6 +123,40 @@ public static class Inventory
         var (altColor, altSound) = Extras(rom, vpxPath, inst);
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
             InVpxSetupFolder: inSetup);
+    }
+
+    /// <summary>
+    /// A table file PinBot knows nothing about yet, while what it learned about a file of the same name is left
+    /// without its file: the table moved (its folder was renamed, or it got a folder of its own), so what a game showed
+    /// goes with it. Only when exactly one such file is missing and the script still names that ROM. An NVRAM file
+    /// that was inside the table's old folder is taken to be inside the new one.
+    /// </summary>
+    internal static void Follow(string vpxPath, IReadOnlyList<string> scriptRoms, LocalState state)
+    {
+        if (state.Observed.Count == 0 || state.Observed.ContainsKey(vpxPath)) return;
+        var name = Path.GetFileName(vpxPath);
+        var left = state.Observed.Keys.Where(k => Path.GetFileName(k).Equals(name, StringComparison.OrdinalIgnoreCase) && !File.Exists(k)).Take(2).ToList();
+        if (left.Count != 1) return;
+        string from = left[0];
+        var seen = state.Observed[from];
+        if (scriptRoms.Count > 0 && !scriptRoms.Contains(seen.Rom, StringComparer.OrdinalIgnoreCase)) return;
+        string? oldDir = Path.GetDirectoryName(from), newDir = Path.GetDirectoryName(vpxPath);
+        var moved = oldDir is not null && newDir is not null && VpxSetups.IsUnder(seen.NvPath, oldDir)
+            ? seen with { NvPath = Path.Combine(newDir, Path.GetRelativePath(oldDir, seen.NvPath)) }
+            : seen;
+        state.Observed.Remove(from);
+        state.Observed[vpxPath] = moved;
+        try
+        {
+            LocalState.Update(st =>
+            {
+                if (st.Observed.ContainsKey(vpxPath) || !st.Observed.Remove(from)) return false;
+                st.Observed[vpxPath] = moved;
+                return true;
+            });
+            Log.Info($"[tables] {name} moved from {oldDir} to {newDir}: what PinBot learned about it ({seen.Rom}) goes with it");
+        }
+        catch (IOException ex) { Log.Warn($"[tables] {name} moved, and that could not be saved ({ex.Message}); it is found again at the next start"); }
     }
 
     /// <summary>
@@ -156,7 +193,9 @@ public static class Inventory
     /// [Frontend] TableFolders) uses exactly that setup's folder, and none at all while any setup listing it can't tell
     /// its folder for certain. With the PinMAME plugin a table's own pinmame folder is always certain
     /// (<see cref="VpxSetup.NvramFor"/>): no shared PinMAME folder and no registered VPinMAME is needed for it. Any
-    /// other table: a per-table pinmame\nvram folder, then the global ones.
+    /// other table: a per-table pinmame\nvram folder, then the global ones, and only when there is none of those, the
+    /// folder any VPX found here would use for it. Which of several candidates it is, a watched game decides
+    /// (<see cref="LocalState.Observed"/>); competitions only use a file in a folder listed here.
     /// </summary>
     public static IReadOnlyList<string> NvramDirsFor(string vpxPath, Installations inst)
     {
@@ -174,9 +213,10 @@ public static class Inventory
             if (Directory.Exists(local)) dirs.Add(local);
         }
         dirs.AddRange(inst.GlobalNvramDirs);
-        // nowhere else it could be: a table with its own pinmame folder that was never played (no nvram folder yet),
-        // on a PC whose VPX runs PinMAME as a plugin. Only ever adds a folder where there was none.
-        if (dirs.Count == 0 && inst.Setups.Any(s => s.UsesPlugin) && VpxSetups.TableLocalNvram(vpxPath) is { } ownNv) dirs.Add(ownNv);
+        // nothing nearer: wherever a VPX found on this PC would keep this table's NVRAM (the table's own pinmame folder
+        // before it was ever played, or a PinMAMEPath folder). A source that is not there adds nothing; this only ever
+        // adds folders where there were none.
+        if (dirs.Count == 0) dirs.AddRange(inst.Setups.Select(s => s.NvramFor(vpxPath)).OfType<string>());
         return dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 

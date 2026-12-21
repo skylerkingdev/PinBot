@@ -85,6 +85,45 @@ public class HardeningTests
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
 
+    [Fact]
+    public void A_report_holds_the_librarys_notes_and_no_personal_details()
+    {
+        var home = TestData.TempDir();
+        var desk = TestData.TempDir();
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", home);
+        try
+        {
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), pc = Environment.MachineName;
+            var table = Path.Combine(profile, "Tables", "AFM.vpx");
+            LocalState.Update(s => s.Observed[table] = new("afm_113b", Path.Combine(profile, "nvram", "afm_113b.nv"), DateTime.UtcNow));
+            Directory.CreateDirectory(Path.Combine(home, "logs"));
+            File.WriteAllText(Path.Combine(home, "logs", "pinbot-20261221.log"), $"paired as '{pc}'\r\nwatching {table}\r\n");
+            new PinBot.Agent.Library.LibraryStore { Folder = Path.Combine(profile, "Tables"), ProtectedKey = "the-curator-key", PublicKey = "public" }.Save();
+            File.WriteAllText(Path.Combine(home, "library-cache.json"), "{}");
+
+            Assert.Equal(0, new Commands(TestData.Maps, new Dictionary<string, List<string>> { ["out"] = [desk] }).Report());
+            using var archive = System.IO.Compression.ZipFile.OpenRead(Assert.Single(Directory.GetFiles(desk, "PinBot-report-*.zip")));
+            string Text(string name) => new StreamReader(archive.GetEntry(name)!.Open()).ReadToEnd();
+
+            Assert.NotNull(archive.GetEntry("library-cache.json"));
+            var library = Text("library.json");
+            Assert.Contains("(removed)", library);
+            Assert.DoesNotContain("the-curator-key", library);
+            Assert.Contains("%USERPROFILE%", library);
+            foreach (var name in new[] { "state.json", "library.json", "logs/pinbot-20261221.log" })
+            {
+                Assert.DoesNotContain(profile, Text(name), StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(profile.Replace(@"\", @"\\"), Text(name), StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(pc, Text(name), StringComparison.OrdinalIgnoreCase);
+            }
+            Assert.Contains(@"%USERPROFILE%\Tables\AFM.vpx", Text("logs/pinbot-20261221.log"));
+            Assert.Contains("(this PC)", Text("logs/pinbot-20261221.log"));
+            Assert.Equal("the-curator-key", PinBot.Agent.Library.LibraryStore.Load().ProtectedKey); // the PC's own copy is untouched
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+    }
+
     [Theory]
     [InlineData(20261021004511L, "21 Oct 2026, 00:45 UTC")]
     [InlineData(0L, "unknown date")]

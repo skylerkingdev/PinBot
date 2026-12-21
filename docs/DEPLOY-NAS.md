@@ -93,6 +93,8 @@ done, members connect their VPins with `/pinbot pair`.
   itself is running. Restart Container Manager once: Package Center → *Container Manager* → **Stop**, then **Run**
   (or restart the NAS). All containers on the NAS stop for a moment and start again. After that, Stop and Build work.
   The updater now replaces the server in a way Container Manager can follow, so this should not come back.
+  For a moment during an update the server has no container. If Docker fails right then, the updater creates the
+  server again by itself, and tries every minute until it is there.
 - **Backups:** `deploy/backups/pinbot-YYYYMMDD.dump`, one per day, 14 days kept. Include the folder in Hyper Backup if
   you use it. To restore one, open a terminal on the `backup` container (Container Manager → **Container** →
   `pinbot-backup-1` → **Action → Open terminal**, or `docker exec -it pinbot-backup-1 sh`) and run:

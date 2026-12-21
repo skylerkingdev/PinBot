@@ -20,11 +20,13 @@ public static class Setup
     public static string InstalledExe => Path.Combine(LocalState.Dir, "pinbot.exe");
 
     /// <summary>What to do when something needs a person: the same words wherever PinBot says it.</summary>
-    public const string ReportHint = "Run 'pinbot report' and attach the zip from your desktop to a bug report: " +
+    public const string ReportHint = "Open 'PinBot report' from the Start menu (or run 'pinbot report') and attach the zip from your desktop to a bug report: " +
                                      "https://github.com/skylerkingdev/PinBot/issues/new/choose (or give it to your server's admin).";
     public static string StartupShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "PinBot.lnk");
     /// <summary>Start menu entry: opens pinbot.exe without arguments, which shows the status.</summary>
     public static string MenuShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot.lnk");
+    /// <summary>Start menu entry: makes the report zip on the desktop and shows it, so nobody needs a terminal for it.</summary>
+    public static string ReportShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PinBot report.lnk");
 
     public static bool IsWatching()
     {
@@ -180,6 +182,7 @@ public static class Setup
         }
         CreateShortcut(StartupShortcut, InstalledExe, "watch --minimized", minimized: true);
         CreateShortcut(MenuShortcut, InstalledExe, "", minimized: false);
+        CreateShortcut(ReportShortcut, InstalledExe, "report", minimized: false);
     }
 
     /// <summary>Starts the installed watcher the same way Windows does at login (minimized).</summary>
@@ -187,7 +190,7 @@ public static class Setup
 
     public static void RemoveShortcuts()
     {
-        foreach (var s in new[] { StartupShortcut, MenuShortcut })
+        foreach (var s in new[] { StartupShortcut, MenuShortcut, ReportShortcut })
             if (File.Exists(s)) File.Delete(s);
     }
 

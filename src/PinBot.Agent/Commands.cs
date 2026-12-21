@@ -361,37 +361,75 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         return 0;
     }
 
+    /// <summary>
+    /// Text as it goes into a report: this Windows user's folder reads %USERPROFILE% and the PC's name "(this PC)", in
+    /// plain text and inside JSON. Nobody needs either to understand a problem.
+    /// </summary>
+    internal static string WithoutPersonalDetails(string text, string? profile = null, string? pc = null)
+    {
+        profile ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        pc ??= Environment.MachineName;
+        if (profile.Length > 3)
+            text = text.Replace(profile.Replace(@"\", @"\\"), "%USERPROFILE%", StringComparison.OrdinalIgnoreCase)
+                .Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+        return pc.Length >= 3 ? text.Replace(pc, "(this PC)", StringComparison.OrdinalIgnoreCase) : text;
+    }
+
     // Everything needed to understand a problem on this PC, in one file on the desktop: recent logs, sessions, journal
-    // entries, diagnostics and the state file without the server credential. High scores are the only game data in it.
+    // entries, diagnostics, the library's notes and the state file, without the server credential, the curator key,
+    // this Windows user's folder name or the PC's name. High scores are the only game data in it.
     public int Report()
     {
         var zipPath = Path.Combine(Opt("out") ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"PinBot-report-{DateTime.Now:yyyyMMdd-HHmm}.zip");
         using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
         {
+            void AddText(string name, string text)
+            {
+                using var w = new StreamWriter(zip.CreateEntry(name.Replace(Path.DirectorySeparatorChar, '/')).Open());
+                w.Write(WithoutPersonalDetails(text));
+            }
             void Add(string path, string name)
             {
-                try { System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, path, name.Replace(Path.DirectorySeparatorChar, '/')); }
-                catch (IOException) { } // in use or gone: the rest still helps
+                try
+                {
+                    if (Path.GetExtension(path).ToLowerInvariant() is ".log" or ".json" or ".jsonl" or ".txt")
+                    {
+                        // the running PinBot may be writing it: read what is there
+                        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var reader = new StreamReader(fs);
+                        AddText(name, reader.ReadToEnd());
+                    }
+                    else System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, path, name.Replace(Path.DirectorySeparatorChar, '/'));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // in use or gone: the rest still helps
             }
             string Rel(string path) => Path.GetRelativePath(LocalState.Dir, path);
             if (Directory.Exists(Log.LogDir))
                 foreach (var log in Directory.GetFiles(Log.LogDir, "pinbot-*.log").OrderDescending().Take(3)) Add(log, Rel(log));
-            foreach (var name in new[] { "sessions.jsonl", "crashes.txt", "tables-cache.json" })
+            foreach (var name in new[] { "sessions.jsonl", "crashes.txt", "tables-cache.json", "library-cache.json" })
                 if (File.Exists(Path.Combine(LocalState.Dir, name))) Add(Path.Combine(LocalState.Dir, name), name);
             foreach (var dir in new[] { "nvram", "diagnostics", "outbox" }.Select(d => Path.Combine(LocalState.Dir, d)).Where(Directory.Exists))
                 foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) Add(file, Rel(file));
             var state = LocalState.Load();
             state.Server = state.Server is { } s ? s with { ProtectedCredential = "(removed)" } : null; // never leaves this PC
-            var entry = zip.CreateEntry("state.json");
-            using (var w = new StreamWriter(entry.Open()))
-                w.Write(System.Text.Json.JsonSerializer.Serialize(state, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-            var info = zip.CreateEntry("about.txt");
-            using (var w = new StreamWriter(info.Open()))
-                w.Write($"{(PinBot.Agent.Sync.AutoUpdate.Enabled ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}" : "development build")}\n" +
-                        $"Windows {Environment.OSVersion.Version}, {Environment.ProcessorCount} CPUs\nwatching: {Setup.IsWatching()}\n");
+            var indented = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+            AddText("state.json", System.Text.Json.JsonSerializer.Serialize(state, indented));
+            if (File.Exists(PinBot.Agent.Library.LibraryStore.FilePath))
+            {
+                var library = PinBot.Agent.Library.LibraryStore.Load();
+                if (library.ProtectedKey is not null) library.ProtectedKey = "(removed)"; // the curator key never leaves this PC
+                AddText("library.json", System.Text.Json.JsonSerializer.Serialize(library, indented));
+            }
+            AddText("about.txt", $"{(PinBot.Agent.Sync.AutoUpdate.Enabled ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}" : "development build")}\n" +
+                                 $"Windows {Environment.OSVersion.Version}, {Environment.ProcessorCount} CPUs\nwatching: {Setup.IsWatching()}\n");
         }
         Log.Good($"Report saved: {zipPath}");
-        Log.Out("Attach it to a bug report (https://github.com/skylerkingdev/PinBot/issues/new/choose) or give it to your server's admin. It holds logs and high scores, never your server credential.");
+        Log.Out("Attach it to a bug report (https://github.com/skylerkingdev/PinBot/issues/new/choose) or give it to your server's admin. " +
+                "It holds logs and high scores, never your server credential, your Windows user name or your PC's name.");
+        // started from the Start menu ("PinBot report"): show the file, since this window closes
+        if (Opt("out") is null && Environment.UserInteractive)
+            try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{zipPath}\"")?.Dispose(); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
         return 0;
     }
 }

@@ -856,7 +856,7 @@ public sealed partial class SessionWatcher(
         var expected = info is null ? [] : info.ScriptRoms.Concat(info.Rom is null ? [] : [info.Rom])
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var setup = ResolveSetup(p, cmd);
-        var dirs = SessionDirs(setup, table, inst, _tables, _registeredDirs, _allDirs);
+        var dirs = WithRemembered(SessionDirs(setup, table, inst, _tables, _registeredDirs, _allDirs), table);
 
         var s = new Session
         {
@@ -908,6 +908,18 @@ public sealed partial class SessionWatcher(
         }
         return setup;
     }
+
+    /// <summary>
+    /// Also the folder this table's game wrote to the last time it was watched, so that what PinBot remembers and
+    /// what it works out can never look past each other: whichever file the game changes is seen, and remembered.
+    /// </summary>
+    IReadOnlyList<string> WithRemembered(IReadOnlyList<string> dirs, string? table) => WithRemembered(dirs, table, state);
+
+    internal static IReadOnlyList<string> WithRemembered(IReadOnlyList<string> dirs, string? table, LocalState state) =>
+        table is not null && state.Observed.TryGetValue(table, out var seen) && Path.GetDirectoryName(seen.NvPath) is { } dir
+        && Directory.Exists(dir) && !dirs.Contains(dir, StringComparer.OrdinalIgnoreCase)
+            ? [.. dirs, dir]
+            : dirs;
 
     /// <summary>
     /// The NVRAM folders to baseline and diff for one VPX session. A VPX running its own PinMAME plugin writes only its
