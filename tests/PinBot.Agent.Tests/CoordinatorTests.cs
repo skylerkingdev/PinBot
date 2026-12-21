@@ -543,7 +543,7 @@ public class CoordinatorTests
         c.WhereNow = _ => null;
         for (int i = 0; i < 3; i++) c.Tick(r.Comps);
         var e = Assert.Single(c.LoadEntries());
-        Assert.Equal(("c1", CompState.PendingRestore), (e.CompetitionId, e.State));
+        Assert.Equal(("c1", CompState.Ready), (e.CompetitionId, e.State));
         Assert.Equal(competitionFile, r.Live);
 
         if (found)
@@ -608,32 +608,234 @@ public class CoordinatorTests
         Assert.Equal(r.Original, r.Live);
     }
 
-    [Fact]
-    public void A_copy_of_a_table_made_during_its_competition_is_never_backed_up_as_a_players_own_and_gets_the_original_too()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void A_copy_or_second_name_of_the_competition_file_is_never_backed_up_as_a_players_own(bool hardLink, bool played)
     {
         var r = new Rig();
         r.Start(hours: 24);
         r.Tick();
-        r.PlayGame("SKY", 900_000_000);
+        if (played) r.PlayGame("SKY", 900_000_000);
         var copy = Path.Combine(TestData.TempDir(), "afm_113b.nv");
-        File.Copy(r.NvPath, copy); // the table's folder is copied; the server maps the competition to the copy as well
+        // the table's folder is copied (or the score file has a second name, a hard link); the competition is mapped there too
+        if (hardLink) Assert.True(CreateHardLinkW(copy, r.NvPath, IntPtr.Zero)); else File.Copy(r.NvPath, copy);
         r.Start(hours: 24, nvPath: copy);
-        var played = File.ReadAllBytes(copy);
+        var before = File.ReadAllBytes(copy);
         for (int i = 0; i < 3; i++) r.Tick();
-        Assert.Equal(CompState.Ready, Assert.Single(r.Coordinator().LoadEntries()).State); // no entry for the copy
-        Assert.Equal(played, File.ReadAllBytes(copy));
+        Assert.Equal(CompState.Ready, Assert.Single(r.Coordinator().LoadEntries()).State); // no entry for it
+        Assert.Equal(before, File.ReadAllBytes(copy));
+
+        // the competition ends: its own file gets the original (a hard link then is a file of its own, competition
+        // scores still in it), and nothing knows of the other file any more. The next competition is mapped to it.
+        r.Now = r.Now.AddHours(25);
+        r.Comps.Clear();
+        r.Start("c2", hours: 24, nvPath: copy);
+        for (int i = 0; i < 3; i++) r.Tick();
+        Assert.Equal(r.Original, r.Live);
+        var entries = r.Coordinator().LoadEntries();
+        if (!played)
+        {
+            // byte for byte PinBot's unplayed competition file: it gets the player's own scores, and c2 starts from those
+            Assert.Equal([("c1", CompState.Restored), ("c2", CompState.Ready)], entries.Select(x => (x.CompetitionId, x.State)));
+            Assert.Equal(r.Original, File.ReadAllBytes(entries[1].BackupPath));
+            return;
+        }
+        // played on: not certainly PinBot's, so it is not written, and never kept as anyone's own scores
+        Assert.Equal(("c1", CompState.Restored), Assert.Single(entries.Select(x => (x.CompetitionId, x.State))));
+        Assert.Equal(before, File.ReadAllBytes(copy));
+        // the way out the message names loses nothing: the file is renamed, the kept scores take its name
+        var kept = r.Entry("c1").KeptCopy;
+        Assert.NotNull(kept);
+        File.Move(copy, copy + ".mine");
+        File.Copy(kept, copy);
+        for (int i = 0; i < 2; i++) r.Tick();
+        entries = r.Coordinator().LoadEntries();
+        Assert.Equal([("c1", CompState.Restored), ("c2", CompState.Ready)], entries.Select(x => (x.CompetitionId, x.State)));
+        Assert.Equal(r.Original, File.ReadAllBytes(entries[1].BackupPath));
+        Assert.Equal(before, File.ReadAllBytes(copy + ".mine"));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    static extern bool CreateHardLinkW(string newName, string existing, IntPtr security);
+
+    /// <summary>
+    /// The score file leaves a folder that stays (a shared VPinMAME\nvram folder): moved to another drive, or copied
+    /// and the old one deleted. It is another file there, so PinBot is not certain. It must not take the empty place
+    /// for "the player deleted it", restore there, and then back up the competition file as the player's own.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_score_file_moved_out_of_a_folder_that_stays_is_never_backed_up_as_a_players_own(bool playedOut)
+    {
+        var r = new Rig();
+        string first = r.NvPath;
+        var q = Path.Combine(TestData.TempDir(), "afm_113b.nv");
+        r.Start("c1", hours: 24);
+        var c = r.Coordinator();
+        c.WhereNow = _ => new[] { first, q }.Where(File.Exists).ToList();
+        c.Tick(r.Comps);
+        if (playedOut)
+        {
+            // enough games that none of PinBot's scores is left: the content says nothing any more
+            var nv = r.Live;
+            for (int i = 0; i < 5; i++) TestData.SetEntry(nv, TestData.Map("afm_113b"), i, "SK" + (char)('A' + i), 900_000_000 - i * 1_000_000);
+            File.WriteAllBytes(r.NvPath, nv);
+        }
+        else r.PlayGame("SKY", 900_000_000);
+        var played = r.Live;
+        File.Copy(first, q); // as a move to another drive does it: a new file there, the old one gone, its folder still there
+        File.Delete(first);
+        r.Comps = [r.Comps[0] with { NvPath = q }];
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        var e = Assert.Single(c.LoadEntries()); // not restored into the empty place, and no entry with the file as its original
+        Assert.Equal(CompState.NeedsRecovery, e.State);
+        Assert.True(e.Lost);
+        Assert.False(File.Exists(first));
+        Assert.Equal(played, File.ReadAllBytes(q));
 
         r.Now = r.Now.AddHours(25);
         r.Comps.Clear();
-        r.Start("c2", hours: 24, nvPath: copy); // the next competition, on the copy
-        r.Tick();
-        var entries = r.Coordinator().LoadEntries();
-        Assert.Equal([("c1", CompState.Restored), ("c2", CompState.Ready)], entries.Select(x => (x.CompetitionId, x.State)));
-        Assert.Equal(r.Original, r.Live);
-        Assert.Equal(r.Original, File.ReadAllBytes(entries[1].BackupPath)); // the copy got the player's own scores first
-        Assert.Contains(Directory.GetFiles(entries[0].Dir, "competition-final-copy-*.nv"), f => File.ReadAllBytes(f).SequenceEqual(played));
+        r.Start("c2", hours: 24, nvPath: q);
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        e = Assert.Single(c.LoadEntries()); // closed, the scores kept; the file still nobody's original
+        Assert.Equal(CompState.Kept, e.State);
+        Assert.Equal(r.Original, File.ReadAllBytes(e.KeptCopy!));
+        Assert.Equal(played, File.ReadAllBytes(q));
+
+        File.Move(q, q + ".mine"); // the way out: nothing is overwritten
+        File.Copy(e.KeptCopy!, q);
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        var entries = c.LoadEntries();
+        Assert.Contains(entries, x => x.CompetitionId == "c2" && x.State == CompState.Ready && SamePathForTest(x.NvPath, q));
+        Assert.Equal(r.Original, File.ReadAllBytes(entries.Last().BackupPath));
     }
 
+    /// <summary>An entry that lost its file never takes a path another unfinished entry holds, whatever it thinks is there.</summary>
+    [Fact]
+    public void A_lost_entry_never_takes_a_path_another_unfinished_entry_holds()
+    {
+        var r = new Rig();
+        r.Start("c1", hours: 24);
+        var c = r.Coordinator();
+        c.WhereNow = _ => File.Exists(r.NvPath) ? [r.NvPath] : [];
+        c.Tick(r.Comps);
+        Directory.Delete(r.NvDir, recursive: true);
+        r.Now = r.Now.AddHours(25);
+        r.Comps.Clear();
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        Directory.CreateDirectory(r.NvDir);
+        var returned = (byte[])r.Original.Clone();
+        TestData.SetEntry(returned, TestData.Map("afm_113b"), 0, "NEW", 800_000_000);
+        File.WriteAllBytes(r.NvPath, returned);
+        r.Start("c2", hours: 24);
+        for (int i = 0; i < 2; i++) c.Tick(r.Comps);
+        Assert.Equal(CompState.Ready, r.Entry("c2").State);
+        var competitionFile = r.Live;
+
+        // as a journal could be after an earlier version, or damaged: c1 still open, and sure that the file there is its own
+        var first = r.Entry("c1");
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(first.Dir, "entry.json")))!.AsObject();
+        json["LostFrom"] = "PendingRestore";
+        json["FileKey"] = FileIdentity.Of(r.NvPath);
+        File.WriteAllText(Path.Combine(first.Dir, "entry.json"), json.ToJsonString());
+        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
+        Assert.Equal([("c1", CompState.Kept), ("c2", CompState.Ready)], c.LoadEntries().Select(x => (x.CompetitionId, x.State)));
+        Assert.Equal(competitionFile, r.Live);
+    }
+
+    /// <summary>A file someone put at the entry's place is not taken for the entry's file, and so never followed as it.</summary>
+    [Fact]
+    public void A_stranger_at_the_entrys_place_is_not_noted_as_its_file()
+    {
+        var r = new Rig();
+        r.Start(hours: 24);
+        r.Tick();
+        string noted = r.Entry().FileKey!;
+        Assert.Equal(noted, FileIdentity.Of(r.NvPath));
+        r.PlayGame("SKY", 900_000_000); // PinMAME saves into the same file
+        r.Tick();
+        Assert.Equal(noted, r.Entry().FileKey);
+
+        File.Delete(r.NvPath);
+        var stranger = (byte[])r.Original.Clone();
+        for (int i = 0; i < 5; i++) TestData.SetEntry(stranger, TestData.Map("afm_113b"), i, "ZZ" + (char)('A' + i), 700_000_000 - i * 1_000_000);
+        File.WriteAllBytes(r.NvPath, stranger);
+        Assert.NotEqual(noted, FileIdentity.Of(r.NvPath));
+        for (int i = 0; i < 2; i++) r.Tick();
+        Assert.Equal(noted, r.Entry().FileKey);
+    }
+
+    [Fact]
+    public void A_file_is_known_by_its_number_only_where_the_number_is_for_good()
+    {
+        var dir = TestData.TempDir();
+        var a = Path.Combine(dir, "a.nv");
+        File.WriteAllBytes(a, [1, 2, 3]);
+        var key = FileIdentity.Of(a);
+        Assert.NotNull(key); // the tests' own folder is on a local NTFS drive
+        File.WriteAllBytes(a, [4, 5, 6, 7]); // written anew in place, as PinMAME saves
+        Assert.Equal(key, FileIdentity.Of(a));
+        var b = Path.Combine(dir, "b.nv");
+        File.Move(a, b);
+        Assert.Equal(key, FileIdentity.Of(b));
+        var moved = Path.Combine(TestData.TempDir(), "sub");
+        Directory.Move(dir, moved);
+        b = Path.Combine(moved, "b.nv");
+        Assert.Equal(key, FileIdentity.Of(b));
+        var copy = Path.Combine(moved, "copy.nv");
+        File.Copy(b, copy);
+        Assert.NotEqual(key, FileIdentity.Of(copy));
+        var link = Path.Combine(moved, "link.nv");
+        Assert.True(CreateHardLinkW(link, b, IntPtr.Zero));
+        Assert.Equal(key, FileIdentity.Of(link)); // a second name of the same file
+        File.Delete(link);
+        File.Delete(b);
+        File.WriteAllBytes(b, [4, 5, 6, 7]); // a new file of the same name and content
+        Assert.NotEqual(key, FileIdentity.Of(b));
+        Assert.Null(FileIdentity.Of(Path.Combine(moved, "missing.nv")));
+        Assert.Null(FileIdentity.Of(moved)); // a folder
+
+        // NTFS only, and never over the network; the number holds the count of how often its place was used anew
+        Assert.NotNull(FileIdentity.Key("NTFS", false, 0xABCD1234, 0x0015_0000_0002_4D64));
+        Assert.NotEqual(FileIdentity.Key("NTFS", false, 0xABCD1234, 0x0015_0000_0002_4D64), FileIdentity.Key("NTFS", false, 0xABCD1234, 0x0016_0000_0002_4D64));
+        Assert.NotEqual(FileIdentity.Key("NTFS", false, 0xABCD1234, 0x0015_0000_0002_4D64), FileIdentity.Key("NTFS", false, 0xABCD1235, 0x0015_0000_0002_4D64));
+        foreach (var other in new[] { "exFAT", "FAT32", "FAT", "ReFS", "" })
+            Assert.Null(FileIdentity.Key(other, false, 0xABCD1234, 0x0015_0000_0002_4D64));
+        Assert.Null(FileIdentity.Key("NTFS", true, 0xABCD1234, 0x0015_0000_0002_4D64));
+        Assert.Null(FileIdentity.Key("NTFS", false, 0xABCD1234, 0));
+    }
+
+    [Fact]
+    public void Competition_scores_are_recognised_in_the_file_alone_and_one_coincidence_is_not_enough()
+    {
+        var map = TestData.Map("afm_113b");
+        var original = TestData.Nv("afm_113b");
+        Assert.False(map.HoldsCompetitionScores(original));
+        var image = map.BuildCompetitionImage(original).Bytes!;
+        Assert.True(map.HoldsCompetitionScores(image));
+        // games played on it: scores come in at the top, the ladder moves down and out
+        long[] ladder = [50_000, 40_000, 30_000, 20_000, 10_000];
+        for (int games = 1; games <= 5; games++)
+        {
+            var nv = (byte[])image.Clone();
+            for (int i = 0; i < 5; i++)
+                TestData.SetEntry(nv, map, i, "SK" + (char)('A' + i), i < games ? 900_000_000 - i * 1_000_000 : ladder[i - games]);
+            Assert.Equal(games <= 3, map.HoldsCompetitionScores(nv)); // two of PinBot's scores left, next to each other: yes; one or none: no
+        }
+        // a player's own file in which one score happens to be a ladder value
+        var own = (byte[])original.Clone();
+        TestData.SetEntry(own, map, 4, "AAA", 30_000);
+        Assert.False(map.HoldsCompetitionScores(own));
+        // where the top score stays the player's own, the ladder below it still shows
+        var de = TestData.Map("tmnt_104");
+        Assert.False(de.HoldsCompetitionScores(TestData.Nv("tmnt_104")));
+        Assert.True(de.HoldsCompetitionScores(de.BuildCompetitionImage(TestData.Nv("tmnt_104")).Bytes!));
+    }
     [Fact]
     public void One_install_deleted_during_a_competition_closes_its_entry_and_the_other_install_goes_on()
     {
@@ -760,38 +962,6 @@ public class CoordinatorTests
         for (int i = 0; i < 3; i++) c.Tick(r.Comps);
         Assert.Contains(c.LoadEntries(), x => x.CompetitionId == "c2" && x.State == CompState.Ready);
         Assert.Equal(r.Original, File.ReadAllBytes(r.Entry("c2").BackupPath));
-    }
-
-    [Fact]
-    public void A_copy_on_a_drive_that_is_away_when_the_competition_ends_is_remembered_until_it_is_back()
-    {
-        var r = new Rig();
-        r.Start(hours: 24);
-        r.Tick();
-        r.PlayGame("SKY", 900_000_000);
-        var copy = Path.Combine(TestData.TempDir(), "afm_113b.nv");
-        File.Copy(r.NvPath, copy);
-        var played = File.ReadAllBytes(copy);
-        r.Start(hours: 24, nvPath: copy);
-        r.Tick(); // seen and noted as a copy
-
-        bool away = true; // the copy's drive (a USB disk, a share) is not there when the competition ends
-        var c = new NvramCoordinator(r.Root, TestData.Maps, _ => true, () => r.Now) { DriveThere = p => !(away && SamePathForTest(p, copy)) };
-        r.Now = r.Now.AddHours(25);
-        r.Comps.Clear();
-        r.Start("c2", hours: 24, nvPath: copy);
-        for (int i = 0; i < 3; i++) c.Tick(r.Comps);
-        var e = Assert.Single(c.LoadEntries());
-        Assert.Equal(CompState.Restored, e.State);
-        Assert.Equal([Path.GetFullPath(copy)], e.Copies); // not forgotten
-        Assert.Equal(played, File.ReadAllBytes(copy));    // and not backed up as a player's own by c2
-
-        away = false;
-        c.Tick(r.Comps);
-        var entries = c.LoadEntries();
-        Assert.Equal([("c1", CompState.Restored), ("c2", CompState.Ready)], entries.Select(x => (x.CompetitionId, x.State)));
-        Assert.Empty(entries[0].Copies);
-        Assert.Equal(r.Original, File.ReadAllBytes(entries[1].BackupPath));
     }
 
     /// <summary>An entry an earlier PinBot stopped on for good because its file was gone: looked at again, and closed or healed.</summary>
