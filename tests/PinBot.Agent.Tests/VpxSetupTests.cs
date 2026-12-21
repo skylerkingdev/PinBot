@@ -313,10 +313,12 @@ public class VpxSetupTests
         Assert.Equal(NvState.NoNvramFolder, c.NvState);
         Assert.False(c.Eligible);
 
-        // a game of such a table is read from its own folder, and only from there
+        // a game of such a table is read from its own folder (with every other known folder, as for any setup whose
+        // shared folder is not certain)
         var tables = new[] { a, b, c };
         Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, played, inst, tables, [], [playedNv]));
-        Assert.Equal([freshNv], SessionWatcher.SessionDirs(setup, fresh, inst, tables, [], [playedNv]));
+        Assert.Equal([playedNv, freshNv], SessionWatcher.SessionDirs(setup, fresh, inst, tables, [], [playedNv]));
+        Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, null, inst, tables, [], [playedNv])); // started on the wheel
         // and its ROM and colour files, for the library, are its own too
         Assert.Equal(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "roms"), PinBot.Agent.Library.PinMameFolders.For(played, inst)?.RomsDir);
         Assert.Null(PinBot.Agent.Library.PinMameFolders.For(bare, inst));
@@ -326,6 +328,7 @@ public class VpxSetupTests
         Assert.Equal([playedNv], Inventory.NvramDirsFor(played, loose));
         Assert.True(Inventory.Describe(played, loose, TestData.Maps, new LocalState()).Eligible);
         Assert.Empty(Inventory.NvramDirsFor(bare, loose));
+        Assert.Equal([freshNv], Inventory.NvramDirsFor(fresh, loose)); // never played: the only place it can be
         // but not while a VPX that uses the registered VPinMAME is here too: that one would write elsewhere
         var mixed = new Installations([], [pc.Tables109], [pc.RegisteredNvram], [], Registration: pc.Reg,
             SetupList: [setup with { TableDirs = [] }, pc.Resolve(new VpxLaunch(pc.Exe), V108)]);
@@ -339,6 +342,101 @@ public class VpxSetupTests
         Assert.Null(relative.NvramFor(bare));
         // a settings file that can't tell whether the plugin is on at all says nothing about any table
         Assert.Null((setup with { UsesPlugin = false }).NvramFor(played));
+    }
+
+    /// <summary>
+    /// Every way a VPin can be set up, side by side: where each kind of table keeps its NVRAM, that it can take part in
+    /// a competition, and that a game of it watches that folder. A change for one of them must not move another.
+    /// </summary>
+    [Theory]
+    [InlineData("10.8, registered VPinMAME")]
+    [InlineData("no VPX seen yet (started by a frontend), registered VPinMAME")]
+    [InlineData("10.9, plugin off, registered VPinMAME")]
+    [InlineData("10.9, PinMAMEPath is a shared folder")]
+    [InlineData("10.9, PinMAMEPath empty, registered VPinMAME")]
+    [InlineData("10.9, PinMAMEPath empty, nothing registered")]
+    public void Each_way_a_VPin_is_set_up_reads_scores_where_its_VPX_writes_them(string way)
+    {
+        var pc = new Pc();
+        bool v108 = way.StartsWith("10.8"), unseen = way.StartsWith("no VPX"), off = way.Contains("plugin off"),
+            sharedPath = way.Contains("shared folder"), registered = way.Contains("registered VPinMAME");
+        bool plugin = !v108 && !unseen && !off;
+        var reg = registered ? pc.Reg : new PinMameRegistration(null);
+        pc.WriteIni(pc.Prefs, (off ? "Enable = 0\r\n" : "Enable = \r\n") + (sharedPath ? $"PinMAMEPath = {pc.PinMame109}" : "PinMAMEPath = "));
+        var setup = v108 ? VpxSetups.Resolve(new VpxLaunch(pc.Exe), V108, reg, pc.AppData) : VpxSetups.Resolve(pc.Wheel, V109, reg, pc.AppData);
+        if (!unseen) Assert.Equal(plugin, setup.UsesPlugin);
+        // the folder this VPX's PinMAME uses for a table without a pinmame folder of its own
+        string? shared = sharedPath ? Path.Combine(pc.PinMame109, "nvram") : registered ? pc.RegisteredNvram : null;
+        Assert.Equal(shared, setup.Certain ? setup.NvramDir : null);
+
+        // a table with nothing of its own, one with its own pinmame folder that was played, and one never played:
+        // in a table folder this VPX's settings name (10.9), and the same three in a folder no settings name
+        foreach (var folder in new[] { pc.Tables109, Directory.CreateDirectory(Path.Combine(pc.Root, "Other tables")).FullName })
+        {
+            var plain = pc.Table(folder, "Plain");
+            var own = pc.Table(folder, "Own");
+            Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "roms"));
+            var ownNv = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "nvram")).FullName;
+            var fresh = pc.Table(folder, "Fresh");
+            Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fresh)!, "pinmame", "roms"));
+            var freshNv = Path.Combine(Path.GetDirectoryName(fresh)!, "pinmame", "nvram");
+            // the file is where this VPX's PinMAME wrote it: in the table's own folder only with the plugin
+            if (shared is not null) File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(shared, "afm_113b.nv"), overwrite: true);
+            if (plugin) File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(ownNv, "afm_113b.nv"), overwrite: true);
+
+            var inst = new Installations([], [folder], registered ? [pc.RegisteredNvram] : [], [], SetupList: unseen ? [] : [setup], Registration: reg);
+            bool claimed = inst.Setups.Any(s => s.Claims(plain));
+            Assert.Equal(!v108 && !unseen && folder == pc.Tables109, claimed);
+            var tables = new[] { plain, own, fresh }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
+            IReadOnlyList<string> registeredDirs = inst.GlobalNvramDirs, all = inst.AllNvramDirs;
+
+            void Reads(TableInfo t, string? nvDir, NvState state)
+            {
+                var what = $"{way}; {(claimed ? "in VPX's table folder" : "in another folder")}; {t.Name}";
+                Assert.True(state == t.NvState, $"{what}: {t.NvState} {t.Problem}");
+                Assert.Equal(nvDir is null ? null : Path.Combine(nvDir, "afm_113b.nv"), t.NvPath);
+                Assert.Equal(state == NvState.Resolved, t.Eligible); // competitions
+                // a game of it, started with the table named or on VPX's own wheel, watches that folder
+                if (nvDir is null) return;
+                Assert.Contains(nvDir, SessionWatcher.SessionDirs(unseen ? null : setup, t.TablePath, inst, tables, registeredDirs, all), StringComparer.OrdinalIgnoreCase);
+                // (VPX's own wheel only starts tables from the table folders its settings name)
+                if (state == NvState.Resolved && (claimed || !plugin))
+                    Assert.Contains(nvDir, SessionWatcher.SessionDirs(unseen ? null : setup, null, inst, tables, registeredDirs,
+                        all.Concat(tables.SelectMany(x => Inventory.NvramDirsFor(x.TablePath, inst))).Distinct().ToList()), StringComparer.OrdinalIgnoreCase);
+            }
+
+            // a table with nothing of its own: the shared folder, or nothing when there is none
+            if (shared is null) Reads(tables[0], null, NvState.NoNvramFolder);
+            else if (claimed || registered) Reads(tables[0], shared, NvState.Resolved);
+            else
+            {
+                // as before this change: outside VPX's table folders, a PinMAMEPath folder is known for a table only
+                // once a game of it was watched there (it is watched: see the session's folders)
+                Reads(tables[0], null, NvState.NoNvramFolder);
+                Assert.Contains(shared, SessionWatcher.SessionDirs(setup, plain, inst, tables, registeredDirs, all));
+            }
+
+            if (plugin && (claimed || !registered))
+            {
+                // the plugin runs a table with its own pinmame folder from that folder, whatever else there is
+                Reads(tables[1], ownNv, NvState.Resolved);
+                Reads(tables[2], freshNv, NvState.NotCreatedYet);
+            }
+            else if (plugin)
+            {
+                // as before this change: outside VPX's table folders, with a registered VPinMAME as well, both folders
+                // are candidates until a game shows which one it is
+                Assert.Equal(NvState.Ambiguous, tables[1].NvState);
+                Assert.Contains(Path.Combine(ownNv, "afm_113b.nv"), tables[1].NvCandidates);
+                Assert.Contains(Path.Combine(shared!, "afm_113b.nv"), tables[1].NvCandidates);
+            }
+            else
+            {
+                // without the plugin a table's own pinmame folder means nothing to VPX: the registered folder, as ever
+                Assert.Contains(Path.Combine(shared!, "afm_113b.nv"), tables[1].NvCandidates);
+                Reads(tables[2], shared, NvState.Resolved);
+            }
+        }
     }
 
     [Fact]

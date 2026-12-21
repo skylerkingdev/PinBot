@@ -881,7 +881,7 @@ public sealed partial class SessionWatcher(
             Log.Info($"[{s.Id}] no .vpx on the command line ({(setup?.IniPath is { } ini ? $"table read from {ini} when its NVRAM changes" : "table unknown; scores still read from NVRAM")}): {cmd}");
         if (setup is null) Log.Warn($"[{s.Id}] VPX setup unknown: watching every known NVRAM folder ({dirs.Count})");
         else if (!setup.Certain && table is not null && setup.NvramFor(table) is { } ownFolder)
-            Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } own ? $" settings {own}" : "")}; NVRAM {ownFolder} [the table's own pinmame folder]");
+            Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } own ? $" settings {own}" : "")}; NVRAM {ownFolder} [the table's own pinmame folder]; every known NVRAM folder is watched too ({dirs.Count})");
         else if (!setup.Certain) Log.Warn($"[{s.Id}] VPX {setup.VersionText} NVRAM folder unknown ({setup.Problem}): watching every known NVRAM folder ({dirs.Count})");
         else Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } i ? $" settings {i}" : "")}; NVRAM {string.Join(", ", dirs)} [{setup.NvramSource}]");
         return s;
@@ -912,20 +912,18 @@ public sealed partial class SessionWatcher(
     /// <summary>
     /// The NVRAM folders to baseline and diff for one VPX session. A VPX running its own PinMAME plugin writes only its
     /// setup's folder (the table's own pinmame folder when it has one): exactly that, or, with the table not known yet
-    /// (started on the 10.9 wheel), that folder plus the table-own folders of its tables. A table with its own pinmame
-    /// folder needs nothing else to be known. A VPX using the registered VPinMAME: the registered folders, as always.
-    /// Unknown setup: every known folder.
+    /// (started on the 10.9 wheel), that folder plus the table-own folders of its tables. A VPX using the registered
+    /// VPinMAME: the registered folders, as always. Unknown setup, or one whose shared folder is not certain: every
+    /// known folder, and the table's own.
     /// </summary>
     internal static IReadOnlyList<string> SessionDirs(VpxSetup? setup, string? table, Installations inst, IReadOnlyList<TableInfo> tables,
         IReadOnlyList<string> registeredDirs, IReadOnlyList<string> allDirs)
     {
         static List<string> Distinct(IEnumerable<string> d) => d.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        // a table with its own pinmame folder: that folder, also when the setup has no certain folder for other tables
-        if (setup is { UsesPlugin: true } && table is not null && setup.NvramFor(table) is { } own) return [own];
         if (setup is not { Certain: true })
             return Distinct(table is null ? allDirs : allDirs.Concat(Inventory.NvramDirsFor(table, inst)));
         if (setup.UsesPlugin)
-            return table is not null ? [setup.NvramDir!]
+            return table is not null ? [setup.NvramFor(table)!]
                 : Distinct(tables.Where(t => setup.Claims(t.TablePath)).Select(t => VpxSetups.TableLocalNvram(t.TablePath)).OfType<string>()
                     .Where(Directory.Exists).Prepend(setup.NvramDir!));
         return Distinct(table is null ? registeredDirs : registeredDirs.Concat(Inventory.NvramDirsFor(table, inst)));
