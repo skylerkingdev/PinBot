@@ -34,7 +34,9 @@ public sealed class GameTests : IDisposable
         public Installations Inst;
         public List<TableInfo> Tables = [];
 
-        public DateTime Now => DateTime.UtcNow + Skew;
+        // a clock of its own: time passes only where a test says so, however slow the machine that runs it
+        readonly DateTime _t0 = DateTime.UtcNow;
+        public DateTime Now => _t0 + Skew;
 
         public Rig(bool withScoreFile = true, int tables = 1)
         {
