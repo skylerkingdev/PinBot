@@ -52,8 +52,10 @@ public static class Inventory
 {
     public static List<TableInfo> Build(Installations inst, MemoryMaps maps, LocalState state, TableScriptCache? cache = null)
     {
+        // and every table a game was watched on, wherever it is: a folder nothing names, or deeper than the search goes
         var vpxFiles = inst.TableDirs
             .SelectMany(d => SafeEnumerate(d))
+            .Concat(state.Observed.Keys.Where(k => Path.IsPathRooted(k) && File.Exists(k)))
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);

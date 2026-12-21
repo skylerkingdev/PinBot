@@ -554,6 +554,101 @@ public class VpxSetupTests
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
 
+    /// <summary>
+    /// One VPX 10.9 (settings by -PrefPath, nothing registered) and a library laid out every way at once: tables loose
+    /// in one folder with a shared PinMAME folder, one with its own pinmame folder among them, tables grouped in
+    /// subfolders, in a second table folder, all in folders with spaces and letters outside plain ASCII.
+    /// </summary>
+    [Fact]
+    public void Tables_are_found_and_read_however_the_folders_are_laid_out()
+    {
+        var pc = new Pc();
+        var none = new PinMameRegistration(null);
+        var pinmame = Directory.CreateDirectory(Path.Combine(pc.Root, "Flipper Kästen ö", "PinMAME")).FullName;
+        var sharedNv = Directory.CreateDirectory(Path.Combine(pinmame, "nvram")).FullName;
+        File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(sharedNv, "afm_113b.nv"));
+        var flat = Directory.CreateDirectory(Path.Combine(pc.Root, "Tische für alle")).FullName;
+        var second = Directory.CreateDirectory(Path.Combine(pc.Root, "second drive", "More tables")).FullName;
+        var prefs = Directory.CreateDirectory(Path.Combine(pc.Root, "Präferenzen 10.9")).FullName;
+        File.WriteAllText(Path.Combine(prefs, "VPinballX.ini"),
+            $"[Frontend]\r\nTableFolders = {flat};{second}\r\n\r\n[Plugin.PinMAME]\r\nEnable = \r\nPinMAMEPath = {pinmame}\r\n");
+        var setup = VpxSetups.Resolve(VpxLaunch.FromCommandLine($"\"{pc.Exe}\" -PrefPath \"{prefs}\" -play \"Flat.vpx\"")!, V109, none, pc.AppData);
+        Assert.True(setup.Certain, setup.Problem);
+        Assert.Equal([flat, second], setup.TableDirs);
+
+        static string Vpx(string dir, string name)
+        {
+            var vpx = Path.Combine(Directory.CreateDirectory(dir).FullName, name + ".vpx");
+            File.WriteAllText(vpx, "");
+            File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Const cGameName = \"afm_113b\"");
+            return vpx;
+        }
+        var loose = Vpx(flat, "Flat");                                             // no folder of its own
+        var own = Vpx(Path.Combine(flat, "Own"), "Own");                           // its own pinmame folder, among the loose ones
+        Directory.CreateDirectory(Path.Combine(flat, "Own", "pinmame", "roms"));
+        var ownNv = Directory.CreateDirectory(Path.Combine(flat, "Own", "pinmame", "nvram")).FullName;
+        File.Copy(Path.Combine(TestData.FixtureDir, "afm_113b.nv"), Path.Combine(ownNv, "afm_113b.nv"));
+        var grouped = Vpx(Path.Combine(second, "SS", "Williams", "Deep"), "Deep"); // three folders down
+        var deeper = Vpx(Path.Combine(second, "a", "b", "c", "d"), "Deeper");      // further than the search goes
+        var elsewhere = Vpx(Path.Combine(pc.Root, "nothing names this"), "Elsewhere");
+
+        var inst = new Installations([], setup.TableDirs, [], [], SetupList: [setup], Registration: none);
+        var state = new LocalState();
+        var tables = Inventory.Build(inst, TestData.Maps, state);
+        Assert.Equal(new[] { loose, own, grouped }.Order(), tables.Select(t => t.TablePath).Order());
+        TableInfo T(string path) => tables.Single(t => t.TablePath == path);
+        foreach (var t in tables) Assert.True(t.Eligible, $"{t.Name}: {t.Problem}"); // competitions included
+        Assert.Equal(Path.Combine(sharedNv, "afm_113b.nv"), T(loose).NvPath);
+        Assert.Equal(Path.Combine(sharedNv, "afm_113b.nv"), T(grouped).NvPath);
+        Assert.Equal(Path.Combine(ownNv, "afm_113b.nv"), T(own).NvPath);
+        Assert.Equal([sharedNv], SessionWatcher.SessionDirs(setup, loose, inst, tables, [], inst.AllNvramDirs));
+        Assert.Equal([ownNv], SessionWatcher.SessionDirs(setup, own, inst, tables, [], inst.AllNvramDirs));
+        var now = DateTime.UtcNow;
+        Assert.Null(SessionWatcher.TargetProblem(new("7", "afm_113b", T(own).NvPath!, "Own", now, now.AddDays(1)), tables, inst));
+
+        // a table the search does not reach, or in a folder nothing names, is known from the first game watched on it
+        // (and stays known after a restart); one on a drive that is not there is left out until it is back
+        var absent = Enumerable.Range('D', 22).Select(c => $"{(char)c}:\\").First(d => !Directory.Exists(d));
+        foreach (var played in new[] { deeper, elsewhere, Path.Combine(absent, "Tables", "Away.vpx") })
+            state.Observed[played] = new("afm_113b", Path.Combine(sharedNv, "afm_113b.nv"), now);
+        tables = Inventory.Build(inst, TestData.Maps, state);
+        Assert.Equal(new[] { loose, own, grouped, deeper, elsewhere }.Order(), tables.Select(t => t.TablePath).Order());
+        Assert.True(T(deeper).Eligible && T(elsewhere).Eligible);
+    }
+
+    /// <summary>Two VPX 10.9 installs, each with its own settings, table folder and PinMAME folder, and the same table in both.</summary>
+    [Fact]
+    public void Two_109_installs_side_by_side_each_keep_their_own_scores_for_the_same_ROM()
+    {
+        var pc = new Pc();
+        (VpxSetup Setup, string Table, string Nv) Install(string name)
+        {
+            var root = Path.Combine(pc.Root, name);
+            var tables = Directory.CreateDirectory(Path.Combine(root, "Tables")).FullName;
+            var nv = Directory.CreateDirectory(Path.Combine(root, "PinMAME", "nvram")).FullName;
+            var prefs = Directory.CreateDirectory(Path.Combine(root, "prefs")).FullName;
+            File.WriteAllText(Path.Combine(prefs, "VPinballX.ini"), $"[Frontend]\r\nTableFolders = {tables}\r\n[Plugin.PinMAME]\r\nPinMAMEPath = {Path.Combine(root, "PinMAME")}\r\n");
+            var setup = VpxSetups.Resolve(new VpxLaunch(Path.Combine(root, "VPinballX_BGFX64.exe"), PrefPath: prefs), V109, new PinMameRegistration(null), pc.AppData);
+            return (setup, pc.Table(tables, "AFM", nv), nv);
+        }
+        var (a, b) = (Install("VPX A"), Install("VPX B"));
+        var inst = new Installations([], [.. a.Setup.TableDirs, .. b.Setup.TableDirs], [], [], SetupList: [a.Setup, b.Setup], Registration: new PinMameRegistration(null));
+        var tables = Inventory.Build(inst, TestData.Maps, new LocalState());
+        Assert.Equal(2, tables.Count);
+        Assert.True(tables.All(t => t.Eligible));
+        foreach (var x in new[] { a, b })
+        {
+            Assert.Equal(Path.Combine(x.Nv, "afm_113b.nv"), tables.Single(t => t.TablePath == x.Table).NvPath);
+            Assert.Equal([x.Nv], SessionWatcher.SessionDirs(x.Setup, x.Table, inst, tables, [], inst.AllNvramDirs));
+        }
+        // one table to the server, and its competition prepares the file of each install
+        Assert.Single(Sync.AgentSync.Inventory(tables));
+        var now = DateTime.UtcNow;
+        var comps = Sync.AgentSync.Map([new Contracts.AgentCompetition(5, "afm", "Attack from Mars", ["afm_113b"], now, now.AddDays(1), "running")], tables);
+        Assert.Equal(new[] { Path.Combine(a.Nv, "afm_113b.nv"), Path.Combine(b.Nv, "afm_113b.nv") }.Order(), comps.Select(c => c.NvPath).Order());
+        foreach (var c in comps) Assert.Null(SessionWatcher.TargetProblem(c, tables, inst));
+    }
+
     [Fact]
     public void A_session_watches_its_own_setups_folder_and_falls_back_to_all_when_unknown()
     {
