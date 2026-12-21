@@ -249,7 +249,7 @@ public static class Inventory
     /// <summary>"afm_113b.nv", or "afm_113b v2.nv" when the table sets NVOffset 2.</summary>
     public static string NvFileName(string rom, int nvOffset) => nvOffset > 0 ? $"{rom} v{nvOffset}.nv" : $"{rom}.nv";
 
-    static IEnumerable<string> SafeEnumerate(string dir) =>
+    internal static IEnumerable<string> SafeEnumerate(string dir) =>
         Directory.EnumerateFiles(dir, "*.vpx", new EnumerationOptions
         {
             RecurseSubdirectories = true,

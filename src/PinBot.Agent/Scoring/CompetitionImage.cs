@@ -102,6 +102,26 @@ public sealed partial class RomMap
     static CompetitionImage Fail(string why) => new(null, [], why);
 
     /// <summary>
+    /// Whether this NVRAM holds the scores PinBot starts a competition with, read from the file alone: no journal, no
+    /// original to compare with. A competition file begins as the ladder: n, n-1, ... 1 times a step, one below the
+    /// other. Games played on it put scores in and push ladder scores out, but those that are left stay next to each
+    /// other in their order. So: two places next to each other that hold k and k-1 times a step (k no larger than
+    /// the table). A player's own file would need two neighbouring scores to be exactly such a pair; one score that
+    /// happens to equal a ladder value is not enough. One ladder score left (or none) says nothing, and neither does
+    /// a table with a single place.
+    /// </summary>
+    public bool HoldsCompetitionScores(byte[] nv)
+    {
+        var read = HighScoreReader.Extract(this, nv);
+        if (read.Status != ExtractStatus.Ok) return false;
+        var scores = read.Entries.Where(e => e.Section == "high_scores" && e.Score != null).Select(e => e.Score!.Value).ToList();
+        int n = HighScores.Count(d => d.Section == "high_scores" && d.Score != null && !KeepsOwn(d.Label));
+        foreach (var step in LadderSteps)
+            for (int i = 0; i + 1 < scores.Count; i++)
+                if (scores[i] % step == 0 && scores[i] / step is >= 2 and var k && k <= n && scores[i + 1] == (k - 1) * step) return true;
+        return false;
+    }
+    /// <summary>
     /// For the emulator self-test only: the ladder written into the score fields and nothing else (no checksums, no
     /// backup copies). A ROM that resets its table on this file is shown to check its scores, so a competition file
     /// it keeps is proven; a ROM that keeps this one does not check at power-on, and the test cannot judge it.
@@ -155,6 +175,17 @@ public sealed partial class RomMap
                 }
             return null;
         }
+    }
+
+    /// <summary>
+    /// Whether one place or more that PinBot's ladder is written to holds a score of this ladder. Weaker than
+    /// <see cref="HoldsCompetitionScores"/> (one coincidence is enough), so only for a file that is already in doubt.
+    /// </summary>
+    public bool HoldsLadderScore(byte[] nv, IEnumerable<long> ladder)
+    {
+        var read = HighScoreReader.Extract(this, nv);
+        return read.Status == ExtractStatus.Ok
+               && read.Entries.Any(e => e.Section == "high_scores" && e.Score is { } score && !KeepsOwn(e.Label) && ladder.Contains(score));
     }
 
     /// <summary>

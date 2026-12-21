@@ -15,6 +15,7 @@ public enum CompState
     Abandoned,       // stopped before the live file was touched; may be retried (terminal)
     Refused,         // this ROM cannot get a verified competition file (terminal)
     NeedsRecovery,   // something unexpected; both copies kept; manual check (terminal for automation)
+    Kept,            // its table is no longer on this PC; the original is kept in PinBot's folder (terminal; taken up again if the file is found)
 }
 
 /// <summary>One competition's ownership of one actual NVRAM file. Persisted as entry.json next to the backup.</summary>
@@ -31,9 +32,22 @@ public sealed class JournalEntry
     public DateTime? ReadyAtUtc { get; set; }
     public string? Problem { get; set; }
     public List<string> History { get; set; } = [];
+    /// <summary>The state this entry had when its file could no longer be found: it goes on from there once the file is found.</summary>
+    public CompState? LostFrom { get; set; }
+    /// <summary>Other score files of this ROM that were on this PC while this entry's file was in its place: never this entry's file, moved.</summary>
+    public List<string> Others { get; set; } = [];
+    /// <summary>Where the player's own scores were put for them to find, once the table was gone (<see cref="CompState.Kept"/>).</summary>
+    public string? KeptCopy { get; set; }
+
+    /// <summary>
+    /// Which file this entry's score file is (<see cref="FileIdentity"/>), as last seen at its place: how it is known
+    /// again after its table moved. Null where the drive gives files no lasting identity.
+    /// </summary>
+    public string? FileKey { get; set; }
 
     [JsonIgnore] public string Dir { get; set; } = "";
-    [JsonIgnore] public bool Finished => State is CompState.Restored or CompState.Abandoned or CompState.Refused;
+    [JsonIgnore] public bool Lost => LostFrom is not null && State is CompState.NeedsRecovery or CompState.Kept;
+    [JsonIgnore] public bool Finished => State is CompState.Restored or CompState.Abandoned or CompState.Refused or CompState.Kept;
     [JsonIgnore] public bool Blocking => !Finished; // includes NeedsRecovery: never prepare that path again automatically
     [JsonIgnore] public string BackupPath => Path.Combine(Dir, "original.nv");
 }
@@ -54,6 +68,7 @@ public sealed class SimulatedCrash(string point) : Exception($"simulated crash a
 public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, bool> mayTouch, Func<DateTime> utcNow)
 {
     public Action<string>? FaultInjection { get; init; }
+
 
     /// <summary>Called with the path each time a live NVRAM file was replaced (swapped in or restored).</summary>
     public Action<string>? Replaced { get; set; }
@@ -148,8 +163,12 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         finally { mutex.ReleaseMutex(); }
     }
 
+    /// <summary>The last pass left work that no event will bring up again: the next pass should come soon, by the clock.</summary>
+    public bool RetrySoon { get; private set; }
+
     void TickLocked(IReadOnlyList<LocalCompetition> competitions)
     {
+        RetrySoon = false;
         FollowMoved(LoadEntries(), competitions);
         RecoverLocked();
         var now = utcNow();
@@ -157,8 +176,16 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
 
         foreach (var e in entries.Where(e => e.State is CompState.BackedUp or CompState.Ready or CompState.PendingRestore))
         {
-            var comp = competitions.FirstOrDefault(c => c.Id == e.CompetitionId && SamePath(c.NvPath, e.NvPath));
+            // its competition, also when that is still mapped to where the table was before it moved (no word from the
+            // server since): a file that was followed is not taken to be without a competition, and restored early
+            var comp = competitions.FirstOrDefault(c => c.Id == e.CompetitionId && SamePath(c.NvPath, e.NvPath))
+                       ?? competitions.FirstOrDefault(c => c.Id == e.CompetitionId && SameRom(c.Rom, e.Rom) && !File.Exists(c.NvPath));
             bool over = comp is null || now >= comp.EffectiveEndUtc;
+            // its file is not at its place and the tables are being read again: where it went is not known yet, so
+            // nothing is decided in this pass (not that its competition is over, and not where its scores go back)
+            if (!File.Exists(e.NvPath) && WhereNow is not null && WhereNow(e.Rom) is null) { RetrySoon = true; continue; }
+            RememberOthers(e, entries, competitions);
+            NoteFile(e);
             if (e.State == CompState.Ready && over) Transition(e, CompState.PendingRestore, "competition ended");
             if (e.State == CompState.BackedUp && over)
             {
@@ -172,6 +199,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             else if (e.State == CompState.PendingRestore) Restore(e);
         }
 
+
         foreach (var comp in competitions.Where(c => c.IsActive(now)))
         {
             var mine = entries.Where(e => e.CompetitionId == comp.Id && SamePath(e.NvPath, comp.NvPath)).ToList();
@@ -181,10 +209,17 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             // a competition (this one or an earlier one) still holds a file of this ROM whose folder is no longer
             // where it was: this file may be that one, moved with its table, with competition scores in it. It is
             // never backed up as a second "original": FollowMoved takes it over and restores it, or says why not.
-            if (entries.FirstOrDefault(e => e.Blocking && SameRom(e.Rom, comp.Rom) && !SamePath(e.NvPath, comp.NvPath) && Gone(e)) is { } elsewhere)
+            if (entries.FirstOrDefault(e => e.Blocking && SameRom(e.Rom, comp.Rom) && !SamePath(e.NvPath, comp.NvPath) && !File.Exists(e.NvPath) && (Gone(e) || e.Lost)) is { } elsewhere)
             {
                 if (_reportedTargets.Add($"{comp.Id}|{comp.NvPath}|moved"))
                     Log.Warn($"[nvram] {comp.Id} {comp.Rom}: not prepared at {comp.NvPath} - competition {elsewhere.CompetitionId}'s score file for this ROM is no longer at {elsewhere.NvPath} and must be settled first");
+                continue;
+            }
+            // never the "original" of a new entry: a file that is, or can't be told from, the competition file of an
+            // entry that was never restored (a copy of the table's folder, or a table that turned up again)
+            if (NotCertainlyOwn(entries, comp) is { } held)
+            {
+                if (_reportedTargets.Add($"{comp.Id}|{comp.NvPath}|{held}")) Log.Warn($"[nvram] {comp.Id} {comp.Rom}: not prepared at {comp.NvPath} - {held}");
                 continue;
             }
             if (!mayTouch(comp.NvPath)) continue;
@@ -201,48 +236,311 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     /// <summary>
     /// A table that moved while its competition file was in place (its folder renamed, or moved with its own pinmame
     /// folder): the entry goes with the file, so the player's own scores go back beside the table where it now is.
-    /// Only when the entry's file is gone from a drive that is there, this competition is now mapped to another file
-    /// of the same ROM that no entry holds, and that file is recognisably this entry's. A file that is there but
-    /// can't be recognised stops automation for the entry (every copy kept); it is never taken as a new original.
+    /// Only when the entry's file is gone from a drive that is there, and a file of the same ROM that no entry holds
+    /// is certainly this entry's: the very file PinBot put there (<see cref="FileIdentity"/>: it keeps its number when
+    /// it moves on its drive, and a copy never has it), or byte for byte the player's original. Nothing else is ever
+    /// followed: when it is not certain, nothing is written, the original stays kept, and the owner is told.
     /// </summary>
     void FollowMoved(List<JournalEntry> entries, IReadOnlyList<LocalCompetition> competitions)
     {
         var now = utcNow();
         foreach (var e in entries)
         {
-            if (e.State is not (CompState.BackedUp or CompState.Ready or CompState.PendingRestore or CompState.Restoring)) continue;
-            if (File.Exists(e.NvPath) || Path.GetPathRoot(Path.GetFullPath(e.NvPath)) is not { Length: > 0 } drive || !Directory.Exists(drive)) continue;
-            // where this ROM's score files are now: where its competition is mapped, and where the tables are (which
-            // still says it once the competition has ended and is no longer listed)
+            AdoptOldLoss(e);
+            // also an entry given up on earlier (NeedsRecovery or Kept because its file could not be found): what PinBot
+            // knows about the tables may have been out of date then, so it is looked for again at every pass, for good
+            if (!e.Lost && e.State is not (CompState.BackedUp or CompState.Ready or CompState.PendingRestore or CompState.Restoring)) continue;
+            var was = e.Lost ? e.LostFrom!.Value : e.State;
+            bool over = !competitions.Any(c => c.Id == e.CompetitionId && now < c.EffectiveEndUtc);
+            string table = competitions.FirstOrDefault(c => c.Id == e.CompetitionId)?.Table is { Length: > 0 } t ? $"{t} ({e.Rom})" : e.Rom;
             var known = WhereNow?.Invoke(e.Rom);
+            // a later competition holds this path now: whatever is there is that competition's, never this entry's
+            bool heldByOther = entries.Any(x => x != e && x.Blocking && SamePath(x.NvPath, e.NvPath));
+            if (File.Exists(e.NvPath))
+            {
+                if (!e.Lost || heldByOther) continue;
+                if (IsFileOf(e, e.NvPath, was)) Resume(e, was, $"its score file is back at {e.NvPath}");
+                // another file is at its place now, and its competition is over: closed, so this path is not held for good
+                else if (e.State == CompState.NeedsRecovery && over && known is not null) Keep(e, table, e.NvPath, [e.NvPath]);
+                continue;
+            }
+            if (Path.GetPathRoot(Path.GetFullPath(e.NvPath)) is not { Length: > 0 } drive || !Directory.Exists(drive)) continue;
+            // where this ROM's score files are now: where its competition is mapped, and where the tables are (which
+            // still says it once the competition has ended and is no longer listed). Never a file that was there
+            // beside this one while this one was in its place.
             var free = competitions.Where(c => c.Id == e.CompetitionId && SameRom(c.Rom, e.Rom)).Select(c => c.NvPath).Concat(known ?? [])
                 .Where(p => !SamePath(p, e.NvPath) && File.Exists(p) && !entries.Any(x => x.Blocking && SamePath(x.NvPath, p)))
-                .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(p => !e.Others.Contains(p, StringComparer.OrdinalIgnoreCase)).ToList();
             string from = e.NvPath;
-            var fits = free.Where(p => IsFileOf(e, p)).ToList();
+            var fits = free.Where(p => IsFileOf(e, p, was)).ToList();
             if (fits.Count == 1)
             {
                 e.NvPath = fits[0];
                 e.History.Add($"{now:O} moved with its table: {from} -> {e.NvPath}");
-                Save(e);
+                if (e.Lost) Resume(e, was, $"its score file was found at {e.NvPath}"); else Save(e);
                 Log.Info($"[nvram] {e.CompetitionId} {e.Rom}: the score file moved with its table, from {from} to {e.NvPath}; your own scores go back there");
                 continue;
             }
-            // only the file is gone, its folder is still there (the player deleted it to reset the scores): nothing
-            // moved, and the player's own scores go back there when the competition ends
-            if (!Gone(e)) continue;
-            string table = competitions.FirstOrDefault(c => c.Id == e.CompetitionId)?.Table is { Length: > 0 } t ? $"{t} ({e.Rom})" : e.Rom;
-            if (free.Count > 0)
-                Transition(e, CompState.NeedsRecovery, $"the score file of {table} is no longer at {from}, and the file at {string.Join(" or ", free)} is not certainly " +
+            // files that may be this entry's, moved where its number does not follow (another drive, or copied and
+            // deleted): of this ROM, not there before, and not byte for byte the original (which the competition
+            // file never is)
+            var suspects = free.Where(p => LiveSha(p) != e.OriginalSha256).ToList();
+            if (e.Lost)
+            {
+                // its folder is there (again) without a score file, the competition file had been in place, and no
+                // file has turned up that may be it: as when the file alone was deleted, the player's own scores go
+                // back there
+                if (!Gone(e) && !heldByOther && was != CompState.BackedUp && suspects.Count == 0 && known is not null)
+                {
+                    Resume(e, was, $"its folder is there and no other score file of this ROM has turned up; your own scores go back to {e.NvPath}");
+                    continue;
+                }
+                // not found while its competition ran; that is over now and the tables here are known: closed, so
+                // nothing else waits on it
+                if (e.State != CompState.Kept && over && known is not null) Keep(e, table, from, suspects);
+                continue;
+            }
+            // only the file is gone, its folder is still there, and no file of this ROM has turned up anywhere that
+            // was not there before (the player deleted it to reset the scores): nothing moved, and the player's own
+            // scores go back there when the competition ends. With such a file somewhere (the score file was moved
+            // out of a shared folder, or copied and deleted), that file may be this one: the entry stops, below.
+            if (!Gone(e) && suspects.Count == 0) continue;
+            if (suspects.Count > 0)
+            {
+                e.LostFrom = e.State;
+                Transition(e, CompState.NeedsRecovery, $"the score file of {table} is no longer at {from}, and the file at {string.Join(" or ", suspects)} is not certainly " +
                                                        $"the one PinBot prepared, so nothing was changed. Your own high scores from before are kept in {e.BackupPath}");
+            }
             // Nothing says where it went. While its competition runs it waits (the table may yet be found, or come
-            // back). Once that has ended and the tables here are known, waiting would be for good: said plainly.
-            else if (known is not null && !competitions.Any(c => c.Id == e.CompetitionId && now < c.EffectiveEndUtc))
-                Transition(e, CompState.NeedsRecovery, $"the score file of {table} is no longer at {from}, and PinBot can't find where its table went, so your own " +
-                                                       $"high scores were not put back. They are kept in {e.BackupPath}");
+            // back). Once that has ended and the tables here are known, the table is gone from this PC.
+            else if (known is not null && over) Keep(e, table, from, suspects);
         }
     }
 
+    /// <summary>
+    /// An entry an earlier PinBot stopped on (NeedsRecovery, with nothing written down about why) whose score file is
+    /// not at its place and whose backup is whole: it lost its file. It is looked for like any other lost entry, from
+    /// the state its history says it had, so it is found again or closed, and never holds its table for good.
+    /// </summary>
+    void AdoptOldLoss(JournalEntry e)
+    {
+        if (e.State != CompState.NeedsRecovery || e.LostFrom is not null || File.Exists(e.NvPath)) return;
+        if (e.History.Count == 0 || e.OriginalSha256 is null || !File.Exists(e.BackupPath)) return;
+        var last = e.History[^1];
+        int arrow = last.IndexOf(" -> NeedsRecovery:", StringComparison.Ordinal);
+        if (arrow < 0 || !Enum.TryParse<CompState>(last[..arrow].Split(' ')[^1], out var from)) return;
+        if (from is not (CompState.BackedUp or CompState.Ready or CompState.PendingRestore)) return;
+        if (HighScoreReader.Sha256(File.ReadAllBytes(e.BackupPath)) != e.OriginalSha256) return;
+        e.LostFrom = from;
+        e.History.Add($"{utcNow():O} its score file is not at its place: looked for again");
+        Save(e);
+    }
+
+    /// <summary>Where the player's own scores are put, by name, when their table is gone from this PC.</summary>
+    public string KeptDir => Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + "-kept";
+
+    /// <summary>
+    /// The table is gone and its competition is over: the entry is closed. The player's own scores are copied, under a
+    /// name that says what they are, to a folder of PinBot's own (the verified backup in the journal stays as well).
+    /// Nothing waits on the entry any more; should its file turn up, it is taken up again and restored.
+    /// </summary>
+    void Keep(JournalEntry e, string table, string from, IReadOnlyList<string> notCertain)
+    {
+        if (KeptFile(e) is not { } copy)
+        {
+            e.LostFrom = null;
+            Transition(e, CompState.NeedsRecovery, $"the score file of {table} is no longer at {from}, and the backup is missing or its checksum does not match the journal");
+            return;
+        }
+        e.LostFrom ??= e.State;
+        e.Problem = null;
+        string how = "To have them back: rename the table's score file if there is one (so it is not lost), then copy the kept file to its name";
+        Transition(e, CompState.Kept, notCertain.Count > 0
+            ? $"the score file of {table} is no longer the one PinBot prepared at {from}, and the file at {string.Join(" or ", notCertain)} is not certainly it, " +
+              $"so nothing was changed. Your own high scores from before the competition are kept in {copy}. {how}"
+            : $"{table} is no longer on this PC (its score file was at {from}), so your own high scores from before the competition " +
+              $"were not put back. They are kept in {copy}. PinBot puts them back by itself only if that same file comes back (the table moved back on its drive). {how}");
+    }
+    /// <summary>An entry whose file was lost goes on from the state it had, now that the file is found.</summary>
+    void Resume(JournalEntry e, CompState was, string note)
+    {
+        var readyAt = e.ReadyAtUtc;
+        e.LostFrom = null;
+        e.Problem = null;
+        Transition(e, was, note);
+        if (readyAt != e.ReadyAtUtc) { e.ReadyAtUtc = readyAt; Save(e); }
+    }
+
+    /// <summary>
+    /// Which file the entry's file is, is noted by PinBot when it puts it there (Prepare, Swap). Here for an entry
+    /// that has no note yet (from an earlier version): the file at its place. And for one whose noted file is no
+    /// longer the one at its place, only when what is there now shows itself as PinBot's: byte for byte the original before the swap, the
+    /// competition file or one that still holds its scores after it. A stranger put at its place is never noted, so
+    /// it is never followed as this entry's file.
+    /// </summary>
+    void NoteFile(JournalEntry e)
+    {
+        if (FileIdentity.Of(e.NvPath) is not { } key || key == e.FileKey) return;
+        var (live, _, _) = HighScoreReader.ReadShared(e.NvPath);
+        if (live is null) return;
+        string sha = HighScoreReader.Sha256(live);
+        // an entry from a version that noted no number: the file at its own place is taken for its file, once, as that
+        // version did at every pass (it may hold none of PinBot's scores any more, and could never be noted otherwise)
+        bool pinBots = e.FileKey is null || (e.State == CompState.BackedUp ? sha == e.OriginalSha256 || sha == e.CompetitionSha256
+            : sha == e.CompetitionSha256 || maps.TryLoad(e.Rom, out _)?.HoldsCompetitionScores(live) == true);
+        if (!pinBots) return;
+        e.FileKey = key;
+        Save(e);
+    }
+
+    /// <summary>
+    /// Notes the other score files of this ROM that are on this PC while this entry's file is in its place: whatever
+    /// happens to this entry's file later, those are not it. Written only when one is new.
+    /// </summary>
+    void RememberOthers(JournalEntry e, List<JournalEntry> entries, IReadOnlyList<LocalCompetition> competitions)
+    {
+        if (!File.Exists(e.NvPath)) return;
+        var seen = competitions.Where(c => SameRom(c.Rom, e.Rom)).Select(c => c.NvPath)
+            .Concat(entries.Where(x => SameRom(x.Rom, e.Rom)).Select(x => x.NvPath)).Concat(WhereNow?.Invoke(e.Rom) ?? [])
+            .Where(p => !SamePath(p, e.NvPath) && File.Exists(p)).Select(Path.GetFullPath)
+            .Where(p => !e.Others.Contains(p, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase)
+            // a file that may be a copy of this one is never noted as another; one that an entry of its own holds is another
+            .Where(p => entries.Any(x => x != e && x.Blocking && SamePath(x.NvPath, p)) || !MayBeCopyOf(e, p)).ToList();
+        if (seen.Count == 0) return;
+        e.Others.AddRange(seen);
+        Save(e);
+    }
+
+    /// <summary>
+    /// Why the competition's file is not certainly a player's own, from what the journal knows, or null. (That it
+    /// does not hold competition scores is Prepare's own check, whatever the journal says.)
+    /// - It is the very file of an entry that has not given its original back (a second name for it, a hard link).
+    /// - An entry of this ROM has not given its original back, and this file was not there beside that entry's file
+    ///   and holds one of its ladder's scores: a copy made during the competition.
+    /// - An entry of this ROM lost its file (or was closed because its table was gone), and this file was not there
+    ///   beside that one and does not show itself as the player's own: it may be that file, played on until none of
+    ///   PinBot's scores are left in it.
+    /// Exactly that entry's original always passes: that is the way out.
+    /// </summary>
+    string? NotCertainlyOwn(List<JournalEntry> entries, LocalCompetition comp)
+    {
+        string here = Path.GetFullPath(comp.NvPath);
+        string? sha = null;
+        foreach (var e in entries.Where(e => (e.Blocking || (e.State == CompState.Kept && e.LostFrom is not null)) && e.CompetitionSha256 is not null && e.ReadyAtUtc is not null
+                                             && SameRom(e.Rom, comp.Rom) && (e.State == CompState.Kept || !SamePath(e.NvPath, comp.NvPath))))
+        {
+            sha ??= LiveSha(comp.NvPath);
+            if (sha is null) return null; // no file, or busy: nothing is prepared now anyway
+            if (sha == e.OriginalSha256) continue;
+            if (e.Blocking && e.FileKey is not null && FileIdentity.Of(comp.NvPath) == e.FileKey)
+                return $"this is the score file of competition {e.CompetitionId} itself (prepared at {e.NvPath}) under a second name. It takes part again when that competition has given your own scores back";
+            // while that entry is unfinished: a file that was not there beside its file before (a copy of the table
+            // made during the competition) and still holds one of its ladder's scores
+            if (e.Blocking && !e.Others.Contains(here, StringComparer.OrdinalIgnoreCase) && MayBeCopyOf(e, comp.NvPath))
+                return $"this file holds scores competition {e.CompetitionId} started with (its score file is at {e.NvPath}), so it may be a copy made during that competition. " +
+                       "It is not taken as your own while that competition has not given your own scores back";
+            if ((e.State == CompState.Kept || !File.Exists(e.NvPath)) && ClassifyAt(e, comp.NvPath) != LiveKind.Original && !e.Others.Contains(here, StringComparer.OrdinalIgnoreCase))
+                return $"this file can't be told from the one of competition {e.CompetitionId}, which was at {e.NvPath} and is gone from there. {WayOut(e)}";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// What the owner can do about a score file PinBot will not take as a player's own, without losing that file:
+    /// it is renamed, not overwritten, and the scores PinBot kept are put in its place.
+    /// </summary>
+    string WayOut(JournalEntry? kept) =>
+        kept is not null && KeptFile(kept) is { } file
+            ? $"Your scores from before competition {kept.CompetitionId} are kept in {file}. To let the table take part again: rename the table's score file (so it is not lost), then copy the kept file to its name"
+            : "To let the table take part again: rename the table's score file (so it is not lost); its next game makes a new one";
+
+    /// <summary>The entry's original as a file its owner can copy (the journal's own backup is read-only and stays where it is), or null.</summary>
+    string? KeptFile(JournalEntry e)
+    {
+        if (e.KeptCopy is { } known && File.Exists(known) && LiveSha(known) == e.OriginalSha256) return known;
+        var backup = File.Exists(e.BackupPath) ? File.ReadAllBytes(e.BackupPath) : null;
+        if (backup is null || HighScoreReader.Sha256(backup) != e.OriginalSha256) return null;
+        Directory.CreateDirectory(KeptDir);
+        string name = $"{Sanitize(e.Rom)} - your scores before competition {Sanitize(e.CompetitionId)}";
+        string copy = Path.Combine(KeptDir, name + ".nv");
+        for (int i = 2; File.Exists(copy) && LiveSha(copy) != e.OriginalSha256; i++) copy = Path.Combine(KeptDir, $"{name} ({i}).nv");
+        if (!File.Exists(copy)) WriteDurable(copy, backup, atomic: true);
+        e.KeptCopy = copy;
+        Save(e);
+        return copy;
+    }
+
+    /// <summary>
+    /// The one check every file passes before PinBot records it as a player's own, whatever the journal says or has
+    /// forgotten: a file that holds the scores PinBot starts a competition with is not a player's file, and is never
+    /// backed up as one. True when the file may be prepared.
+    ///
+    /// One case is put right here: the file is, byte for byte, the unplayed competition file of an entry that is
+    /// finished (a copy of the table made during that competition, or a second name its file had). Those bytes are
+    /// PinBot's own and nothing of the player's is in them, so that entry's original is written there, and the next
+    /// pass prepares from it. Anything else that holds competition scores is left exactly as it is, and the owner is
+    /// told what to do.
+    /// </summary>
+    bool PassesGate(LocalCompetition comp, RomMap? map, byte[] file)
+    {
+        if (map is null || !map.HoldsCompetitionScores(file)) return true;
+        string sha = HighScoreReader.Sha256(file);
+        var entries = LoadEntries().Where(e => SameRom(e.Rom, comp.Rom) && e.OriginalSha256 is not null).ToList();
+        var running = entries.FirstOrDefault(e => e.Blocking && e.CompetitionSha256 == sha);
+        // an entry whose "original" is itself a competition file (an earlier version could record one) owns nothing
+        // that could be given back: it is passed over, here and in the way out
+        var (owner, original) = entries.Where(e => e.State is CompState.Restored or CompState.Kept && e.CompetitionSha256 == sha)
+            .Select(e => (Entry: e, Original: TrueOriginal(e, map))).LastOrDefault(x => x.Original is not null);
+        if (running is null && owner is not null && original is not null)
+        {
+            var tmp = comp.NvPath + TempSuffix;
+            WriteDurable(tmp, original, atomic: false);
+            if (!mayTouch(comp.NvPath) || LiveSha(comp.NvPath) != sha) { File.Delete(tmp); return false; }
+            File.Move(tmp, comp.NvPath, overwrite: true);
+            Replaced?.Invoke(comp.NvPath);
+            owner.History.Add($"{utcNow():O} {comp.NvPath} was a copy of the unplayed competition file: it got the original");
+            Save(owner);
+            Log.Info($"[nvram] {comp.Id} {comp.Rom}: {comp.NvPath} was a copy of competition {owner.CompetitionId}'s unplayed file; your own scores from before it were put there");
+            RetrySoon = true; // prepared from the player's own scores at the next pass
+            return false;
+        }
+        if (_reportedTargets.Add($"{comp.Id}|{comp.NvPath}|competition scores"))
+            Log.Warn($"[nvram] {comp.Id} {comp.Rom}: not prepared at {comp.NvPath} - this file holds the scores PinBot starts a competition with, so it is not a player's own, " +
+                     $"and PinBot does not keep it as one. " + (running is not null
+                         ? $"It is a copy of competition {running.CompetitionId}'s file; it gets your own scores when that competition is over, if nobody plays on it"
+                         : WayOut(entries.LastOrDefault(e => e.State is not (CompState.Abandoned or CompState.Refused or CompState.Preparing) && TrueOriginal(e, map) is not null))));
+        return false;
+    }
+
+    /// <summary>The entry's verified backup, when that is a player's own file and not itself a competition file; else null.</summary>
+    static byte[]? TrueOriginal(JournalEntry e, RomMap map)
+    {
+        if (e.OriginalSha256 is null || e.OriginalSha256 == e.CompetitionSha256 || !File.Exists(e.BackupPath)) return null;
+        var bytes = File.ReadAllBytes(e.BackupPath);
+        return HighScoreReader.Sha256(bytes) == e.OriginalSha256 && !map.HoldsCompetitionScores(bytes) ? bytes : null;
+    }
+
+    /// <summary>
+    /// Whether the file may be a copy of this entry's competition file: not the player's original, and it is the
+    /// competition file or holds at least one score of its ladder in a place the ladder is written to.
+    /// </summary>
+    bool MayBeCopyOf(JournalEntry e, string path)
+    {
+        var (live, _, _) = HighScoreReader.ReadShared(path);
+        if (live is null) return false;
+        string sha = HighScoreReader.Sha256(live);
+        if (sha == e.OriginalSha256) return false;
+        return sha == e.CompetitionSha256 || maps.TryLoad(e.Rom, out _)?.HoldsLadderScore(live, e.Ladder) == true;
+    }
+
+    LiveKind ClassifyAt(JournalEntry e, string path)
+    {
+        string at = e.NvPath;
+        e.NvPath = path;
+        try { return Classify(e); }
+        finally { e.NvPath = at; }
+    }
     /// <summary>The entry's file is gone together with its folder, on a drive that is there: moved or removed, not just deleted.</summary>
     static bool Gone(JournalEntry e)
     {
@@ -258,18 +556,13 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     public Func<string, IReadOnlyList<string>?>? WhereNow { get; set; }
 
     /// <summary>Whether the file at <paramref name="path"/> is what this entry's live file should be in its state.</summary>
-    bool IsFileOf(JournalEntry e, string path)
+    bool IsFileOf(JournalEntry e, string path, CompState state)
     {
-        string was = e.NvPath;
-        e.NvPath = path;
-        try
-        {
-            var kind = Classify(e);
-            if (e.State == CompState.BackedUp) return kind != LiveKind.Unknown; // the player's own still, or swapped just before a crash
-            // the competition file; or, where a restore had begun, exactly the original it put back
-            return kind == LiveKind.Competition || (e.State != CompState.Ready && LiveSha(path) == e.OriginalSha256);
-        }
-        finally { e.NvPath = was; }
+        // the very file: what it holds by now does not matter, and no copy and no later competition's file is it
+        if (e.FileKey is not null && FileIdentity.Of(path) == e.FileKey) return true;
+        // or exactly the original: not swapped yet, or a restore had begun and put it back, or the entry was given up
+        // on and the owner put it there. Writing the original over itself loses nothing.
+        return (state != CompState.Ready || e.Lost) && LiveSha(path) == e.OriginalSha256;
     }
 
     static bool SameRom(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -290,6 +583,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (status != ExtractStatus.NoFile) Log.Warn($"[nvram] {comp.Id} {comp.Rom}: deferred, {status} {detail}");
             return;
         }
+        if (!PassesGate(comp, map, original)) return;
 
         var e = new JournalEntry
         {
@@ -327,7 +621,18 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         e.OriginalLength = original.Length;
         e.CompetitionSha256 = HighScoreReader.Sha256(image.Bytes!);
         e.Ladder = image.Ladder.ToList();
+        e.FileKey = FileIdentity.Of(e.NvPath);
         Transition(e, CompState.BackedUp, $"backup verified ({original.Length} bytes)");
+        // An entry closed because its table was gone (Kept) ends here for good: a new competition now holds its
+        // place, or the player's file here is exactly the original it kept. It is never taken up again, so it can
+        // never put its old original over this competition's file. Its kept file stays.
+        foreach (var k in LoadEntries().Where(k => k.State == CompState.Kept && k.LostFrom is not null && SameRom(k.Rom, e.Rom)
+                                                   && (SamePath(k.NvPath, e.NvPath) || k.OriginalSha256 == e.OriginalSha256)))
+        {
+            k.LostFrom = null;
+            k.History.Add($"{utcNow():O} closed for good: competition {e.CompetitionId} was prepared at {e.NvPath}");
+            Save(k);
+        }
         Fault("prepare.backed-up");
 
         Swap(e, image.Bytes);
@@ -370,6 +675,10 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             Transition(e, CompState.NeedsRecovery, "competition temp file did not verify");
             return;
         }
+        // The rename below makes this very file the live one. Which file it is, is written down first: stopped right
+        // after the rename, PinBot still knows the file it put there, also when its table has moved by the next start.
+        // (Stopped before the rename, the file at its place is the original, and that is noted at the next pass.)
+        if (FileIdentity.Of(tmp) is { } key && key != e.FileKey) { e.FileKey = key; Save(e); }
         Fault("swap.tmp-written");
         if (!mayTouch(e.NvPath)) { File.Delete(tmp); return; } // its table started: defer, live file untouched
         File.Move(tmp, e.NvPath, overwrite: true); // atomic replace on the same volume
@@ -381,6 +690,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             Transition(e, CompState.NeedsRecovery, "live file does not match the competition file after the swap");
             return;
         }
+        e.FileKey = FileIdentity.Of(e.NvPath);
         Transition(e, CompState.Ready, $"competition file in place (ladder {string.Join("/", e.Ladder.Select(v => v.ToString("N0")))})");
     }
 

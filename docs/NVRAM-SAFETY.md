@@ -30,6 +30,7 @@ Each competition gets its own journal folder in `%LOCALAPPDATA%\PinBot\nvram\<ti
 6. **One owner per file.** A second competition on the same `.nv` waits until the first is restored, so its backup is the player's own file, never another competition's.
 7. **Absent original: not prepared.** A ROM with no `.nv` yet has nothing to protect and no verified base for a competition file. Play it once first.
 8. **Single process.** `watch` and `uninstall` take a per-journal lock. A busy lock skips the pass, and the next tick retries.
+9. **A competition file is never a player's own.** Before any file is backed up as a player's own, PinBot reads the file itself, whatever its journal says. A competition file starts with a fixed ladder of scores. If two places next to each other still hold two neighbouring ladder scores, the file is not backed up, and that table is not prepared until its owner acts. One score that happens to equal a ladder value is not enough to refuse a file.
 
 ## The competition file
 
@@ -65,11 +66,36 @@ Every row is covered by tests, including a simulated crash at each of 8 steps an
 
 `pinbot status` shows any `NEEDS RECOVERY` entry with its folder. `original.nv` in that folder is the verified original; `entry.json` records its SHA-256 as `OriginalSha256`. With no table running, copy it over the live `.nv` to restore the player's file by hand.
 
+## A table that moves or goes away
+
+- PinBot knows its competition file as a file, not by what is in it. Windows gives every file on an NTFS drive a
+  number. The number stays the same when the file is renamed or moved on that drive, and when PinMAME saves into it.
+  A copy has another number, and so has the file after a move to another drive. PinBot writes the number down when
+  it puts the competition file in place.
+- A table that is moved or renamed on its drive while its competition file is in place is followed: the player's own
+  scores go back where the table now is. PinBot looks again at every start, after every game and when a folder changes.
+- Where the number does not follow (the table or its score file went to another drive, the file was copied and the
+  old one deleted, the drive is not NTFS, or it is a network share), PinBot is not certain which file it is. Then it
+  writes nothing. The entry is closed when the competition ends, and the player's own scores are kept as below.
+- A table that is gone from the PC when its competition ends closes its entry. The player's own scores are copied to
+  `%LOCALAPPDATA%\PinBot\nvram-kept\<rom> - your scores before competition <n>.nv`, and `pinbot status` says so. Nothing
+  waits on that entry any more. PinBot puts the scores back by itself only if that same file comes back (the table
+  is moved back on its drive), or if the table's folder comes back without a score file.
+- To have kept scores back yourself: rename the table's `.nv` (so it is not lost), then copy the kept file to its
+  name. Nothing is overwritten that way.
+- A closed entry ends for good when a new competition is prepared at its place. It never puts its old scores over a
+  later competition's file. Its kept file stays.
+- A copy of a table made during its competition (or a second name for its score file) is caught by rule 9. If it is
+  still exactly the unplayed competition file, it gets the player's own scores when that competition is over. If
+  someone played on it, PinBot does not change it and says what to do.
+- If a table comes back with a file PinBot can't tell from a lost competition file, that one table is not prepared, and
+  the log says why and what to do.
 ## Known limits
 
 - Detection relies on the process name `VPinball*`. Another emulator writing the same `.nv` would not be seen.
 - Changes to settings or audits made during a competition are not merged back. The original is restored as it was.
 - VPin Studio competitions must be switched off on the same VPin; its resets would fight PinBot's.
+- A competition file played until none of PinBot's starting scores are left cannot be told from a player's own file by any means. If such a table is copied to a second place, also while its competition still runs, the copy's scores (which the player did earn) are taken as that copy's own; the true original is still put back at the first place, or kept.
 
 ## Platform rules
 

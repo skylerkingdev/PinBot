@@ -131,6 +131,13 @@ public class HardeningTests
         Assert.False(Setup.NoLongerPaired(new HttpRequestException("502", null, System.Net.HttpStatusCode.BadGateway)));
         Assert.False(Setup.NoLongerPaired(new HttpRequestException("no route to host")));
         Assert.False(Setup.NoLongerPaired(new TaskCanceledException()));
+        // table folders that keep failing are looked at less and less often, and at once again after a quiet while
+        var pause = TimeSpan.Zero;
+        var pauses = new List<double>();
+        for (int i = 0; i < 9; i++) pauses.Add((pause = Sessions.SessionWatcher.NextRediscoverPause(pause, pause)).TotalMinutes);
+        Assert.Equal([1, 2, 4, 8, 16, 32, 60, 60, 60], pauses);
+        Assert.Equal(TimeSpan.Zero, Sessions.SessionWatcher.NextRediscoverPause(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(30)));
+        Assert.Equal(TimeSpan.Zero, Sessions.SessionWatcher.NextRediscoverPause(TimeSpan.Zero, TimeSpan.FromDays(1)));
         Assert.Contains("/pinbot pair", Setup.NotPairedAnyMore);
         // remembered next to the pairing, so the status says it too, and gone again with a new pairing
         var state = System.Text.Json.JsonSerializer.Deserialize<LocalState>(System.Text.Json.JsonSerializer.Serialize(new LocalState { ServerRefusedUtc = DateTime.UtcNow }))!;
