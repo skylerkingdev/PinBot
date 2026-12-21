@@ -456,7 +456,7 @@ public class LibraryWorkerTests
                 null => new VpxSetup(launch, null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
             };
             Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: [setup]), () => Known);
-            Worker.SetIdle(true, int.MaxValue); // whatever runs on the test machine
+            Worker.SetIdle(true);
         }
 
         public string At(string place) => Path.Combine(Tables, place.Replace('/', '\\'));
@@ -815,12 +815,12 @@ public class LibraryWorkerTests
         File.WriteAllBytes(curator.At("Big.vpx"), big);
 
         // a table starts on the curator's VPin after the first part went up
-        server.OnUpload = () => curator.Worker.SetIdle(false, 0);
+        server.OnUpload = () => curator.Worker.SetIdle(false);
         await Assert.ThrowsAsync<LibraryPausedException>(() => curator.PassAsync(LibraryVPin.Curator, 0));
         Assert.Null(server.Published);
         Assert.Equal(1, server.Uploads);
         server.OnUpload = null;
-        curator.Worker.SetIdle(true, int.MaxValue);
+        curator.Worker.SetIdle(true);
         await curator.PassAsync(LibraryVPin.Curator, 0);
         Assert.Equal(1, server.Published!.List.Number);
         Assert.Equal(3, server.Uploads); // the first part was not sent again
@@ -828,12 +828,12 @@ public class LibraryWorkerTests
 
         // the same on the follower: the part stays next to the destination, and the table is not there until it is whole
         var ranges = new List<string>();
-        server.OnDownload = r => { ranges.Add(r); follower.Worker.SetIdle(false, 0); };
+        server.OnDownload = r => { ranges.Add(r); follower.Worker.SetIdle(false); };
         await Assert.ThrowsAsync<LibraryPausedException>(() => follower.PassAsync(LibraryVPin.Follower, 1));
         Assert.False(File.Exists(follower.At("Big.vpx")));
         Assert.Equal(LibraryWorker.PartBytes, new FileInfo(follower.At("Big.vpx") + LibraryInstaller.TmpSuffix).Length);
         server.OnDownload = ranges.Add;
-        follower.Worker.SetIdle(true, int.MaxValue);
+        follower.Worker.SetIdle(true);
         await follower.PassAsync(LibraryVPin.Follower, 1);
         Assert.Equal(big, File.ReadAllBytes(follower.At("Big.vpx")));
         Assert.Equal($"{LibraryWorker.PartBytes}-{LibraryWorker.PartBytes * 2 - 1}", ranges[1]);
@@ -843,12 +843,12 @@ public class LibraryWorkerTests
 
         // a download that stopped half way, and then the whole file comes instead of the rest: it starts again, cleanly
         var other = new VPin(server);
-        server.OnDownload = _ => other.Worker.SetIdle(false, 0);
+        server.OnDownload = _ => other.Worker.SetIdle(false);
         await Assert.ThrowsAsync<LibraryPausedException>(() => other.PassAsync(LibraryVPin.Follower, 1));
         Assert.Equal(LibraryWorker.PartBytes, new FileInfo(other.At("Big.vpx") + LibraryInstaller.TmpSuffix).Length);
         server.OnDownload = null;
         server.IgnoreRange = true;
-        other.Worker.SetIdle(true, int.MaxValue);
+        other.Worker.SetIdle(true);
         await other.PassAsync(LibraryVPin.Follower, 1);
         Assert.Equal(big, File.ReadAllBytes(other.At("Big.vpx")));
         Assert.Equal(new LibraryReport(1, Same: 1, Added: 1), server.Reports[^1]);
@@ -1412,7 +1412,7 @@ public class LibraryWorkerTests
         try
         {
             var curator = new LibraryWorker(server.Client(), new Installations([], [a, b], [], []));
-            curator.SetIdle(true, int.MaxValue);
+            curator.SetIdle(true);
             curator.Notify(0, LibraryVPin.Curator);
             await curator.CuratorPassAsync(default);
             Assert.Null(server.Published);
@@ -1437,7 +1437,7 @@ public class LibraryWorkerTests
             Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
             server.FolderAnswer = null;
             var follower = new LibraryWorker(server.Client(), new Installations([], [a, b], [], []));
-            follower.SetIdle(true, int.MaxValue);
+            follower.SetIdle(true);
             follower.Notify(1, LibraryVPin.Follower, "auto:0");
             await follower.FollowerPassAsync(default);
             Assert.Equal([a, b], server.Reports[^1].Folders);
@@ -1465,7 +1465,7 @@ public class LibraryWorkerTests
         try
         {
             var worker = new LibraryWorker(server.Client(), new Installations([], [a, b], [], [])) { StoreLook = TimeSpan.FromMilliseconds(100) };
-            worker.SetIdle(true, int.MaxValue);
+            worker.SetIdle(true);
             using var cts = new CancellationTokenSource();
             var run = worker.RunAsync(cts.Token);
             using var stopped = new Stopper(cts, run); // also when an assertion fails: no worker outlives its test
@@ -1547,8 +1547,8 @@ public class LibraryWorkerTests
             var run = vpin.Worker.RunAsync(cts.Token);
             vpin.Worker.Notify(0, null);     // what a server with Library off answers
             vpin.Worker.FolderChanged();     // tables change, the VPin is idle
-            vpin.Worker.SetIdle(false, 0);
-            vpin.Worker.SetIdle(true, int.MaxValue);
+            vpin.Worker.SetIdle(false);
+            vpin.Worker.SetIdle(true);
             await Task.Delay(300);
             Assert.False(run.IsCompleted);
             Assert.Equal(0, server.Requests);
@@ -1590,7 +1590,7 @@ public class LibraryWorkerTests
             var worker = new LibraryWorker(down, new Installations([], [tables], [], []));
             using var cts = new CancellationTokenSource();
             var run = worker.RunAsync(cts.Token);
-            worker.SetIdle(true, int.MaxValue);
+            worker.SetIdle(true);
             worker.Notify(0, LibraryVPin.Curator);
             worker.Notify(3, LibraryVPin.Follower);
             worker.FolderChanged();

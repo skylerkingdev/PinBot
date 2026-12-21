@@ -7,13 +7,13 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Sessions;
 
 /// <summary>
-/// Observes real VPX processes (VPinball*.exe) independently of any frontend. On exit it waits for the
-/// NVRAM folders to settle, finds the .nv files that changed, and reports new high-score entries.
+/// Reads each game's result from the score file PinMAME saves when a table stops (SessionWatcher.Games.cs), whatever
+/// started VPX: a frontend, a double-click, or VPX's own wheel.
 ///
-/// Footprint: while a table runs PinBot sleeps until VPX exits (no checks, no disk, no network). When idle it looks
-/// for VPX every 5 s, keeps one waiting connection to the server, and does any other work
-/// (competition files, readiness, inventory, uploads, updates) only when something happened. Reads NVRAM only; the
-/// coordinator alone swaps competition files.
+/// Footprint: while a VPX is open PinBot sleeps until Windows reports a saved score file, that VPX closes, or a
+/// competition arrives (no checks, no disk, no network). When none is open it looks for VPX every 5 s, keeps one
+/// waiting connection to the server, and does any other work (competition files, readiness, inventory, uploads,
+/// updates) only when something happened. Reads NVRAM only; the coordinator alone swaps competition files.
 /// </summary>
 public sealed partial class SessionWatcher(
     MemoryMaps maps, Installations inst, IReadOnlyList<TableInfo> initialTables, LocalState state,
@@ -33,6 +33,7 @@ public sealed partial class SessionWatcher(
     volatile bool _inventorySent;
     volatile bool _liveConnection;          // the waiting connection works: competitions arrive through it
     volatile bool _updatePending = true;    // check for a release once at start, then when the server announces one
+    bool _resultsWaiting;                   // results are queued that the server has not taken yet
 
     /// <summary>
     /// Inventory up (when it changed), queued results up, competitions down. Runs at start, after a game, and as the
@@ -63,8 +64,9 @@ public sealed partial class SessionWatcher(
             if (_syncFailures > 0) Log.Good("[sync] server reachable again");
             _syncFailures = 0;
             if (_refused) { _refused = _refusedTold = false; try { LocalState.Update(s => { s.ServerRefusedUtc = null; }); } catch (IOException) { } }
+            _resultsWaiting = left > 0;
             _nextSync = left > 0 || !_liveConnection ? DateTime.UtcNow + RetryInterval : DateTime.MaxValue;
-            if (left > 0) Log.Warn($"[sync] {left} results still queued");
+            if (left > 0) Log.Warn($"[sync] {Plural.Of(left, "result")} still queued");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
@@ -86,7 +88,7 @@ public sealed partial class SessionWatcher(
             var backoff = TimeSpan.FromSeconds(Math.Min(MaxSyncBackoff.TotalSeconds, RetryInterval.TotalSeconds * Math.Pow(2, _syncFailures - 1)));
             _nextSync = DateTime.UtcNow + backoff;
             var queued = outbox?.Pending().Count ?? 0;
-            Log.Warn($"[sync] server unreachable ({ex.Message}); {queued} results queued; retry in {backoff.TotalMinutes:0.#} min");
+            Log.Warn($"[sync] server unreachable ({ex.Message}); {Plural.Of(queued, "result")} queued; retry in {backoff.TotalMinutes:0.#} min");
         }
     }
 
@@ -120,13 +122,13 @@ public sealed partial class SessionWatcher(
     }
 
     /// <summary>
-    /// With no table running: installs the shared POVs a member chose for this VPin (docs/TABLE-UPDATES.md), each only
+    /// With no VPX open: installs the shared POVs a member chose for this VPin (docs/TABLE-UPDATES.md), each only
     /// into the table and view mode it was checked for, and tells the server what happened. The VPin checks everything
     /// again itself: the server is never trusted to write anything but view settings.
     /// </summary>
     async Task MaybeInstallSetupsAsync(CancellationToken ct)
     {
-        if (sync is null || !_setupsPending || !Quiet || !NoTableRunning()) return;
+        if (sync is null || !_setupsPending || !Quiet || !NoVpx()) return;
         _setupsPending = false;
         List<SetupInstall> pending;
         try { pending = await sync.GetSetupsAsync(ct); }
@@ -169,17 +171,15 @@ public sealed partial class SessionWatcher(
         }
     }
 
-    /// <summary>With no table running for a while: install a newer signed release if the server has one.</summary>
+    /// <summary>With no VPX open for a while: install a newer signed release if the server has one.</summary>
     async Task MaybeUpdateAsync(CancellationToken ct)
     {
         if (updater is null || !_updatePending || !Quiet) return;
         _updatePending = false;
         try
         {
-            // VPX without PinBot's plugin: only with VPX closed. A wheel left open with
-            // the plugin no longer holds updates back: the new PinBot picks the wheel up where this one leaves it
-            await updater.MaybeUpdateAsync(ct, () => Quiet && NoTableRunning());
-            if (updater.Deferred) _updatePending = true; // a table started during the download: after it closes
+            await updater.MaybeUpdateAsync(ct, () => Quiet && NoVpx());
+            if (updater.Deferred) _updatePending = true; // a VPX opened during the download: after it closes
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or NotSupportedException)
         {
@@ -187,110 +187,19 @@ public sealed partial class SessionWatcher(
         }
     }
 
-    /// <summary>Durably queues every new, trusted, attributable entry that counts for a server competition.</summary>
-    void QueueResults(Session s, DateTime exited, List<RomOutcome> outcomes, List<string> sessionProblems,
-        Dictionary<string, (string Id, bool Counts, string Text)?> verdicts)
+    bool _leftovers = PluginLeftovers.MayBeHere;
+    DateTime _leftoversNext = DateTime.MinValue;
+
+    /// <summary>Where VPX keeps its settings by default (%APPDATA%).</summary>
+    internal string AppData { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+    /// <summary>With no VPX open: takes away what PinBot's former VPX plugin left on this PC (<see cref="PluginLeftovers"/>).</summary>
+    void RemovePluginLeftovers()
     {
-        if (outbox is null || sessionProblems.Count > 0) return;
-        foreach (var o in outcomes.Where(o => o.Trusted && o.Diff != null))
-        {
-            if (verdicts.GetValueOrDefault(o.NvPath) is not { Counts: true } v || !long.TryParse(v.Id, out var competitionId)) continue;
-            foreach (var e in o.Diff!.NewEntries.Where(e => e.Initials != null && e.Score > 0))
-            {
-                var ev = new ResultEvent(Guid.NewGuid(), competitionId, s.Id, o.Rom, e.Initials!, e.Score!.Value, ServerTime(exited), MemoryMaps.ParserVersion);
-                outbox.Enqueue(ev);
-                Log.Info($"[sync] queued {e.Initials} {e.Score:N0} for competition {competitionId} (event {ev.EventId})");
-            }
-        }
+        if (!_leftovers || !Quiet || Now() < _leftoversNext) return;
+        _leftoversNext = Now() + TimeSpan.FromMinutes(10); // something in use: again later
+        _leftovers = !PluginLeftovers.Remove(inst.Setups, NoVpx, AppData);
     }
-
-    /// <summary>
-    /// After a table closes (and its NVRAM has settled), this long before its competition file is swapped: covers a
-    /// frontend relaunching. Other tables' files are handled even while a table runs (see <see cref="MayTouch"/>).
-    /// </summary>
-    public static readonly TimeSpan QuietPeriod = TimeSpan.FromSeconds(3);
-    DateTime _lastExit = DateTime.MinValue;
-
-    /// <summary>No table running for a while: no VPX at all, or (VPX 10.9 with PinBot's plugin) each one sitting on its wheel.</summary>
-    bool Quiet
-    {
-        get
-        {
-            var now = DateTime.UtcNow;
-            return now - _lastExit >= QuietPeriod && _active.Values.All(s => RestingFor(s, now));
-        }
-    }
-
-    /// <summary>A game is running or loading somewhere (what the server shows as busy).</summary>
-    bool Playing => _active.Values.Any(s => !s.Resting);
-
-    static bool RestingFor(Session s, DateTime now) => s.Resting && now - s.RestingSinceUtc >= QuietPeriod;
-
-    /// <summary>
-    /// Read again now: the plugin has written nothing since PinBot last looked, so this VPX still sits on its wheel. A
-    /// table that has just started (its game state not yet acted on) makes it busy at once.
-    /// </summary>
-    bool StillResting(Session s)
-    {
-        if (VpxBridge.Read(s.Pid, s.ProcessStartUtc) is { } b && b.Seq == s.Bridge.Seq) return true;
-        Wake();
-        return false;
-    }
-
-    /// <summary>The running VPX processes that sit on their wheel, confirmed afresh (none without PinBot's plugin).</summary>
-    HashSet<int> RestingPids(IReadOnlyCollection<int> running)
-    {
-        var now = DateTime.UtcNow;
-        return running.Where(pid => _active.TryGetValue(pid, out var s) && RestingFor(s, now) && StillResting(s)).ToHashSet();
-    }
-
-    /// <summary>
-    /// No table can be running: no VPX, or every one sits on its wheel (VPX 10.9 with PinBot's plugin). What updates and
-    /// shared setups wait for; without PinBot's plugin that is still "VPX is closed".
-    /// </summary>
-    bool NoTableRunning()
-    {
-        var running = Native.VpxProcessIds();
-        return running.Count == 0 || RestingPids(running).Count == running.Count;
-    }
-
-    /// <summary>
-    /// Whether the competition coordinator may replace this NVRAM file now: no running VPX may be using it. Each
-    /// running table uses only its own ROM's file, so other files are free; a VPX whose table or ROM is unknown (or one
-    /// not seen yet) keeps every file off limits, except one that sits on its wheel (PinBot's plugin says so, read again
-    /// now). Asks Windows afresh, so a table that just started is never missed.
-    /// </summary>
-    public bool MayTouch(string nvPath)
-    {
-        var running = Native.VpxProcessIds();
-        if (running.Count == 0) return DateTime.UtcNow - _lastExit >= QuietPeriod;
-        var resting = RestingPids(running);
-        return FileFree(nvPath, running.Where(p => !resting.Contains(p)).ToList(),
-            _active.Values.Where(s => !resting.Contains(s.Pid)).Select(s => (s.Pid, s.RomConfirmed ? s.ExpectedRoms : [], LearnedNv(s))).ToList());
-    }
-
-    /// <summary>
-    /// Whether no running VPX can be using <paramref name="nvPath"/>: every running process is a known session, each
-    /// with a known ROM, and none of them uses this file (by ROM name, or the NVRAM file learned for its table).
-    /// </summary>
-    internal static bool FileFree(string nvPath, IReadOnlyCollection<int> runningPids,
-        IReadOnlyCollection<(int Pid, IReadOnlyList<string> Roms, string? LearnedNv)> sessions)
-    {
-        if (runningPids.Any(pid => sessions.All(s => s.Pid != pid))) return false; // a table PinBot has not looked at yet
-        var name = Path.GetFileNameWithoutExtension(nvPath);
-        return sessions.All(s => s.Roms.Count > 0 && !s.Roms.Any(r => UsesFile(r, name))
-                                 && !string.Equals(s.LearnedNv, nvPath, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>"afm_113b" uses afm_113b.nv, and "afm_113b v2.nv" with an NVRAM offset.</summary>
-    internal static bool UsesFile(string rom, string nvName) =>
-        nvName.Equals(rom, StringComparison.OrdinalIgnoreCase) || nvName.StartsWith(rom + " v", StringComparison.OrdinalIgnoreCase);
-
-    string? LearnedNv(Session s) => s.TablePath is null ? null
-        : _tables.FirstOrDefault(t => t.TablePath.Equals(s.TablePath, StringComparison.OrdinalIgnoreCase))?.NvPath;
-
-
-    public static bool VpxRunning() => Native.VpxProcessIds().Count > 0;
 
     /// <summary>
     /// Why the competition's NVRAM file is not certainly the one its table's VPX writes, or null. The file must be the
@@ -315,10 +224,10 @@ public sealed partial class SessionWatcher(
         string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The installations with each VPX setup resolved again from its settings file as it is now.</summary>
-    static Installations Refreshed(Installations inst) => inst with
+    static Installations Refreshed(Installations inst, string appData) => inst with
     {
         SetupList = inst.Setups.Select(s => VpxSetups.Resolve(s.Launch, s.Version, inst.Registration ?? new PinMameRegistration(null),
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData))).ToList(),
+            appData)).ToList(),
     };
 
     /// <summary>
@@ -331,15 +240,17 @@ public sealed partial class SessionWatcher(
 
     void TickIfDue()
     {
-        // while a table runs too: the coordinator asks MayTouch for each file, so only that table's file waits
-        if (nvram is null || DateTime.UtcNow - _lastExit < QuietPeriod || (!_tickSoon && DateTime.UtcNow < _nextTick)) return;
+        var now = Now();
+        // a VPX closed a moment ago: after the quiet period. While one is open the coordinator asks MayTouch for each
+        // file, and only a file that was saved a moment ago is touched then
+        if (nvram is null || (_vpx.Count == 0 && now - _lastExit < QuietPeriod) || (!_tickSoon && now < _nextTick)) return;
         _tickSoon = false;
         var comps = LocalState.Load().Competitions;
         nvram.Tick(comps);
         _readinessChanged = true;
         var entries = nvram.LoadEntries();
-        _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), DateTime.UtcNow);
-        if (nvram.RetrySoon) _nextTick = Min(_nextTick, DateTime.UtcNow + RetryInterval);
+        _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), now);
+        if (nvram.RetrySoon) _nextTick = Min(_nextTick, now + RetryInterval);
         // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
         // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
         library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)
@@ -426,7 +337,7 @@ public sealed partial class SessionWatcher(
         foreach (var c in applied.Where(c => !before.Contains(c.Id)))
         {
             Log.Info($"[sync] competition {c.Id}: {c.Table} ({c.Rom}) until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}");
-            if (!File.Exists(c.NvPath)) Log.Warn($"[sync] competition {c.Id}: {c.Table} was {TableInfo.FirstGameNote}. Play it once, then your games count.");
+            if (!File.Exists(c.NvPath)) Log.Warn($"[sync] competition {c.Id}: {c.Table} has not been played on this VPin yet. {TableInfo.StartOnce}");
         }
         _tickSoon = true;
         _readinessChanged = true;
@@ -497,9 +408,9 @@ public sealed partial class SessionWatcher(
                 // shown on the leaderboard card to everyone: what it means for them; the technical reason stays in this PC's log
                 Nvram.CompState.Refused => (CompetitionStates.Refused, "this table's ROM can't be used for competitions yet"),
                 Nvram.CompState.NeedsRecovery => (CompetitionStates.Refused, "needs a check on that VPin (pinbot status)"),
-                // shown on the card: a table nobody has played there yet needs one game before games count
-                null when !File.Exists(c.NvPath) => (CompetitionStates.Waiting, "never played there: the first game creates the score file and does not count"),
-                _ => (CompetitionStates.Waiting, MayTouch(c.NvPath) ? "preparing" : "being played right now"),
+                // the card names this VPin with what to do: PinMAME writes the score file when the table is closed
+                null when !File.Exists(c.NvPath) => (CompetitionStates.Waiting, CompetitionStates.NeverPlayed),
+                _ => (CompetitionStates.Waiting, NoVpx() ? "preparing" : "waiting for Visual Pinball to be closed there"),
             };
             // a cabinet with several revisions of the game is ready once one of them is
             if (!states.TryGetValue(id, out var have) || state.Item1 == CompetitionStates.Ready || have.State != CompetitionStates.Ready && state.Item1 == CompetitionStates.Waiting)
@@ -514,12 +425,23 @@ public sealed partial class SessionWatcher(
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { _readinessChanged = true; } // again next time
     }
 
-    /// <summary>Tells the server a table is running (the cabinet is busy, not offline) or no longer is: one request each.</summary>
+    /// <summary>Tells the server a VPX is open (the cabinet is busy, not offline) or no longer is: one request each.</summary>
     async Task ReportPlayingAsync(bool playing, CancellationToken ct)
     {
         if (sync is null) return;
         try { await sync.SetPlayingAsync(playing, ct); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { } // shown as offline at worst
+    }
+
+    bool? _reportedOpen;
+
+    /// <summary>Tells the server when a VPX opens and when none is open any more.</summary>
+    async Task SyncPlayingAsync(CancellationToken ct)
+    {
+        bool open = VpxOpen;
+        if (_reportedOpen == open || (_reportedOpen is null && !open)) { _reportedOpen = open; return; }
+        _reportedOpen = open;
+        await ReportPlayingAsync(open, ct);
     }
 
     /// <summary>Table files that appeared, changed or were played for the first time: re-read when idle.</summary>
@@ -578,7 +500,7 @@ public sealed partial class SessionWatcher(
             Log.Warn($"[tables] the table folders keep changing or failing: looked at again, and not before {_rediscoverPause.TotalMinutes:0} min from now");
         _rediscover = false;
         var st = LocalState.Load();
-        try { inst = Installations.Discover(st.TableDirs, st.VpxDirs, st.VpxLaunches); }
+        try { inst = Installations.Discover(st.VpxLaunches); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Warn($"[tables] the table folders could not be looked at again ({ex.Message}); tried again in a minute");
@@ -592,11 +514,12 @@ public sealed partial class SessionWatcher(
         _tableWatchers?.Dispose();
         _tableWatchers = WatchTableFolders();
         foreach (var d in roots) _foldersChanged[d] = 0;
-        // tables a game was watched on, wherever they are (a folder nothing names)
+        // tables a game was seen on, wherever they are (a folder nothing names)
         foreach (var k in st.Observed.Keys.Where(k => Path.IsPathRooted(k) && File.Exists(k))) _tablesToRead[k] = 0;
         foreach (var t in _tables) _tablesToRead[t.TablePath] = 0;
-        _allDirs = inst.AllNvramDirs.Concat(_tables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        _allDirs = ScoreFolders(inst, _tables, st);
+        _scoreWatchers?.Dispose();
+        _scoreWatchers = WatchScoreFolders();
         _absent = null;
         _tickSoon = true;
     }
@@ -613,7 +536,7 @@ public sealed partial class SessionWatcher(
         var watched = _watchedRoots;
         var before = _absent;
         var st = state; // as known in memory: nothing is read from disk for this
-        var wanted = st.TableDirs.Concat(st.VpxDirs).Concat(inst.Setups.SelectMany(s => s.TableDirs))
+        var wanted = inst.Setups.SelectMany(s => s.TableDirs)
             .Concat(st.Observed.Keys.Select(k => Path.IsPathRooted(k) ? Path.GetPathRoot(k) : null).OfType<string>())
             .Where(d => d.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (watched.Count + wanted.Count == 0) return;
@@ -666,11 +589,15 @@ public sealed partial class SessionWatcher(
     /// <summary>A shared fix shows its whole change: larger ones are a new version of the table, not a fix.</summary>
     const int MaxFixDiff = 16_000;
 
-    /// <summary>Re-reads only the tables that changed; the server hears about it only if the list really changed.</summary>
-    void RefreshTables()
+    /// <summary>
+    /// Re-reads only the tables that changed; the server hears about it only if the list really changed. With no VPX
+    /// open, or right after a game (<paramref name="afterGame"/>): the table that was played has stopped, and what its
+    /// save showed about it counts at once, also when its VPX stays open.
+    /// </summary>
+    void RefreshTables(bool afterGame = false)
     {
-        if (!Quiet) return;
-        ReadChangedFolders();
+        if (!Quiet && !afterGame) return;
+        if (!afterGame) ReadChangedFolders();
         if (_tablesToRead.IsEmpty) return;
         var paths = _tablesToRead.Keys.ToList();
         foreach (var p in paths) _tablesToRead.TryRemove(p, out _);
@@ -741,163 +668,65 @@ public sealed partial class SessionWatcher(
     /// <summary>A moment on this PC's clock as the server's clock has it.</summary>
     DateTime ServerTime(DateTime local) => local + _serverOffset;
 
-    /// <summary>The competition for this NVRAM file that was running when a game started (it had begun, not ended), if any.</summary>
-    internal static LocalCompetition? CompetitionAtStart(IEnumerable<LocalCompetition> competitions, string nvPath, DateTime startedUtc) =>
-        competitions.FirstOrDefault(c => string.Equals(c.NvPath, nvPath, StringComparison.OrdinalIgnoreCase)
-                                         && startedUtc >= c.StartsUtc && startedUtc < c.EffectiveEndUtc);
+    /// <summary>Every folder PinMAME may save a score file in here: each VPX setup's, each table's, and where a game was seen to save.</summary>
+    IReadOnlyList<string> _allDirs = ScoreFolders(inst, initialTables, state);
 
-    /// <summary>Whether this session's new entries count for the competition that owns the NVRAM file, if any.</summary>
-    (string Id, bool Counts, string Text)? CompetitionVerdict(Session s, DateTime exited, string nvPath)
-    {
-        exited = ServerTime(exited); // deadlines are the server's
-        var owner = nvram?.Owner(nvPath);
-        if (owner is null || owner.State is not (Nvram.CompState.Ready or Nvram.CompState.PendingRestore))
-        {
-            // the competition had begun but its file was not in place yet (the game started first): the game ran on
-            // the table's own high scores, and a new entry there was still earned during the competition
-            var running = s.StartObserved ? CompetitionAtStart(LocalState.Load().Competitions, nvPath, ServerTime(s.StartedUtc)) : null;
-            if (running is null || nvram is null) return null;
-            if (exited >= running.EffectiveEndUtc) return (running.Id, false, $"session exited after the deadline {running.EffectiveEndUtc:yyyy-MM-dd HH:mm}Z");
-            return (running.Id, true, $"deadline {running.EffectiveEndUtc:yyyy-MM-dd HH:mm}Z; played on the table's own high scores (the competition file was not in place yet)");
-        }
-        var comp = LocalState.Load().Competitions.FirstOrDefault(c => c.Id == owner.CompetitionId);
-        string id = owner.CompetitionId;
-        if (comp is null) return (id, false, "competition no longer exists");
-        if (owner.ReadyAtUtc is null || owner.ReadyAtUtc > s.StartedUtc || !s.StartObserved)
-            return (id, false, "competition file was not in place when this session started");
-        if (exited >= comp.EffectiveEndUtc) return (id, false, $"session exited after the deadline {comp.EffectiveEndUtc:yyyy-MM-dd HH:mm}Z");
-        return (id, true, $"deadline {comp.EffectiveEndUtc:yyyy-MM-dd HH:mm}Z");
-    }
-
-    internal sealed class Session
-    {
-        public required string Id;
-        public required int Pid;
-        public required string Exe;
-        public Process? Handle;
-        public string? CommandLine;
-        /// <summary>The exe and settings file this VPX runs with, and so its NVRAM folder (null: unknown).</summary>
-        public VpxSetup? Setup;
-        public string? TablePath;
-        public DateTime StartedUtc;
-        public bool StartObserved;
-        /// <summary>VPX processes that ran at the same time as this one.</summary>
-        public readonly List<Session> Others = [];
-        /// <summary>Predecessors this session's baseline was re-read after (their exit-time NVRAM writes are theirs, not ours).</summary>
-        public readonly HashSet<Session> RebasedAfter = [];
-        public IReadOnlyList<string> ExpectedRoms = [];
-        /// <summary>The table's ROM is confirmed (seen in a session, or its script's ROM matches an existing .nv): only then
-        /// are other tables' competition files handled while this one runs.</summary>
-        public bool RomConfirmed;
-        public DateTime? ExitedUtc;
-        /// <summary>When the process started (Windows), to tell its plugin file from one of an earlier process with the same id.</summary>
-        public DateTime? ProcessStartUtc;
-        /// <summary>
-        /// What its PinBot plugin (VPX 10.9) last said. Without the plugin (Seq 0) the whole process is one game, as
-        /// always; with it, this session is one game, or the wheel (or editor) between games.
-        /// </summary>
-        public BridgeView Bridge = new(0, true, null);
-        /// <summary>When this session started sitting on the wheel or editor (no game, nothing loading).</summary>
-        public DateTime? RestingSinceUtc;
-        /// <summary>On the wheel or in the editor: no game runs and none is loading (only known through the plugin).</summary>
-        public bool Resting => Bridge.Seq > 0 && !Bridge.Game && Bridge.EndingUtc is null && RestingSinceUtc is not null;
-        public required NvramSnapshot Baseline;
-        /// <summary>Other tables' NVRAM files PinBot swapped or restored while this one ran: changed, but not by this game.</summary>
-        public readonly HashSet<string> ReplacedByPinBot = new(StringComparer.OrdinalIgnoreCase);
-    }
-
-    readonly Dictionary<int, Session> _active = [];
-
-    /// <summary>Every NVRAM folder known: watched by a session whose own folder can't be worked out (one VPX runs at a time).</summary>
-    IReadOnlyList<string> _allDirs = inst.AllNvramDirs
-        .Concat(initialTables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
-        .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-
-    /// <summary>The folders a VPX using the registered VPinMAME (its PinMAME plugin turned off) may write.</summary>
-    readonly IReadOnlyList<string> _registeredDirs = inst.GlobalNvramDirs
-        .Concat(initialTables.Where(t => !inst.Setups.Any(s => s.Claims(t.TablePath))).SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
-        .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    internal static IReadOnlyList<string> ScoreFolders(Installations inst, IReadOnlyList<TableInfo> tables, LocalState state) =>
+        inst.AllNvramDirs
+            .Concat(tables.SelectMany(t => Inventory.NvramDirsFor(t.TablePath, inst)))
+            .Concat(state.Observed.Values.Select(o => Path.GetDirectoryName(o.NvPath)).OfType<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <summary>
-    /// How often PinBot looks for a starting VPX while none runs. Noticing a start late loses nothing: a game's start
-    /// time comes from Windows, PinMAME writes NVRAM only when it exits, and competition files are never touched without
-    /// asking Windows afresh (<see cref="MayTouch"/>). A "game" shorter than this cannot post a score anyway.
+    /// How often PinBot looks for a VPX while none is open. Noticing one late loses nothing: PinMAME saves a score file
+    /// only when a table stops, so what the files hold seconds after VPX opened is still what its first game starts
+    /// from, and competition files are never touched without asking Windows afresh (<see cref="MayTouch"/>).
     /// </summary>
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>Connects the coordinator to this loop: it runs on this loop's thread.</summary>
+    internal void Attach()
+    {
+        if (nvram is null) return;
+        nvram.Replaced = ScoreFileReplaced;
+        nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst, AppData));
+        nvram.WhereNow = NvramFilesNow;
+    }
 
     public async Task RunAsync(CancellationToken ct)
     {
         Log.Info($"watching for VPinball*.exe; NVRAM folders watched: {_allDirs.Count}");
         foreach (var d in _allDirs) Log.Info($"  nvram: {d}");
         if (inst.OnlyOldVpx) Log.Warn($"Only VPX {inst.Setups[0].VersionText} was found on this PC, so no scores are read and no competition is prepared. {VpxSetups.NeedsNewerVpx}.");
-        else if (_allDirs.Count == 0) Log.Warn("no NVRAM folder known: sessions will be observed but no scores can be read");
+        else if (_allDirs.Count == 0) Log.Warn("no NVRAM folder known: no scores can be read until one is found (start a table in VPX once)");
 
+        Attach();
         if (nvram != null)
         {
-            // the coordinator runs on this loop's thread, like everything that reads _active
-            nvram.Replaced = path => { foreach (var s in _active.Values) s.ReplacedByPinBot.Add(path); };
-            nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst));
-            nvram.WhereNow = NvramFilesNow;
             nvram.Recover();
-            Log.Info($"competition NVRAM: journal at {nvram.Root}; a table's file changes only while that table is closed");
+            Log.Info($"competition NVRAM: journal at {nvram.Root}; a score file changes only while no VPX is open, or right after its own save");
         }
 
-        Poll(startup: true);
-        VpxBridge.DeleteStale(_active.Keys.ToList());
-        await ApplyBridgeAsync(ct); // a VPX already open: its plugin says whether it sits on the wheel
+        _scoreWatchers = WatchScoreFolders();
+        using var scoreFiles = new Late(() => _scoreWatchers);
+        await PassAsync(ct); // a VPX that is open already
         await SyncPlayingAsync(ct);
         _tableWatchers = WatchTableFolders();
-        using var tableFiles = new Disposables([new Late(() => _tableWatchers)]);
-        using var bridgeFiles = VpxBridge.Watch(Wake);
-        _bridgeWatched = bridgeFiles is not null;
+        using var tableFiles = new Late(() => _tableWatchers);
         var watching = Task.Run(() => WatchCompetitionsAsync(ct), CancellationToken.None);
         bool trimmed = false;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (_active.Count > 0 && _active.Values.All(s => s.Handle != null))
-                    await WaitForExitOrWakeAsync(BridgeRecheck(DateTime.UtcNow), ct); // a table runs: asleep until it exits, its plugin writes, or a competition arrives
+                if (_vpx.Count > 0 && _vpx.Values.All(v => v.Handle != null))
+                    // a VPX is open: asleep until it closes, a score file is saved, or a competition arrives
+                    await WaitForExitOrWakeAsync(_resultsWaiting ? RetryInterval : null, ct);
                 else
                     await _wake.WaitAsync(PollInterval, ct);
 
-                var ended = Poll(startup: false);
-                foreach (var s in ended)
-                {
-                    await ReportAsync(s, ct);
-                    VpxBridge.Delete(s.Pid);
-                    _pluginCheck = true; // a 10.9 VPX closed: its plugin files can be replaced now
-                }
-                // VPX 10.9 with PinBot's plugin: games that ended on the wheel while VPX stays open
-                var games = await ApplyBridgeAsync(ct);
-                if (ended.Count + games > 0)
-                {
-                    _lastExit = DateTime.UtcNow; // its NVRAM has settled: the quiet period counts from here
-                    _tickSoon = true;
-                    _readinessChanged = true;
-                    trimmed = false;
-                }
-                await SyncPlayingAsync(ct);
-                // the library works in its own task, and only while no table runs
-                library?.SetIdle(!Playing && Quiet, _active.Count);
-
-                // event-driven, also while a table runs: competition files of other tables, and the card's readiness
-                TickIfDue();
-                await ReportReadinessAsync(ct);
-                if (Playing) continue;
-
-                if (ended.Count + games > 0) await MaybeSyncAsync(now: true, ct); // upload the game's results at once
-                // idle (no VPX, or each one on its wheel): each step checks in-memory flags first and touches disk or
-                // network only when due
-                ApplyLibraryChanges();
-                CheckRoots();
-                Rediscover();
-                RefreshTables();
-                await MaybeSyncAsync(now: false, ct);
-                MaybeInstallPlugin();
-                await MaybeUpdateAsync(ct);
-                await MaybeInstallSetupsAsync(ct);
-                if (!trimmed && Quiet) { Native.TrimMemory(); trimmed = true; }
+                if (await StepAsync(ct) > 0 || VpxOpen) trimmed = false;
+                else if (!trimmed && Quiet) { Native.TrimMemory(); trimmed = true; }
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
@@ -909,8 +738,43 @@ public sealed partial class SessionWatcher(
         await watching;
     }
 
+    /// <summary>What is done each time the loop wakes. Returns how many games ended.</summary>
+    internal async Task<int> StepAsync(CancellationToken ct)
+    {
+        var (games, _) = await PassAsync(ct);
+        await SyncPlayingAsync(ct);
+        // the library works in its own task, and only while no VPX is open
+        library?.SetIdle(Quiet);
+
+        // event-driven, also while a VPX is open: a score file that was just saved, and the card's readiness
+        TickIfDue();
+        await ReportReadinessAsync(ct);
+        if (games > 0)
+        {
+            // what the game showed, and its results, at once: also when its VPX stays open
+            RefreshTables(afterGame: true);
+            await MaybeSyncAsync(now: true, ct);
+        }
+        else if (VpxOpen && _resultsWaiting) await MaybeSyncAsync(now: false, ct); // results the server did not take yet
+        if (VpxOpen) return games;
+
+        // no VPX open: each step checks in-memory flags first and touches disk or network only when due
+        ApplyLibraryChanges();
+        CheckRoots();
+        Rediscover();
+        RefreshTables();
+        await MaybeSyncAsync(now: false, ct);
+        RemovePluginLeftovers();
+        await MaybeUpdateAsync(ct);
+        await MaybeInstallSetupsAsync(ct);
+        return games;
+    }
+
+    /// <summary>The competition files are looked at on the next step, whatever the clock says (a test's own clock).</summary>
+    internal void TickSoon() => _tickSoon = true;
+
     /// <summary>
-    /// Returns when a running table exits or something needs attention (Windows signals the exit; nothing is checked
+    /// Returns when an open VPX closes or something needs attention (Windows signals the exit; nothing is checked
     /// meanwhile). The waits that did not fire are cancelled, so none of them consumes a later signal.
     /// </summary>
     async Task WaitForExitOrWakeAsync(TimeSpan? limit, CancellationToken ct)
@@ -918,7 +782,7 @@ public sealed partial class SessionWatcher(
         using var done = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            var waits = _active.Values.Select(s => s.Handle!.WaitForExitAsync(done.Token)).Append(_wake.WaitAsync(done.Token)).ToList();
+            var waits = _vpx.Values.Select(v => v.Handle!.WaitForExitAsync(done.Token)).Append(_wake.WaitAsync(done.Token)).ToList();
             if (limit is { } l) waits.Add(Task.Delay(l, done.Token));
             await await Task.WhenAny(waits);
         }
@@ -930,9 +794,6 @@ public sealed partial class SessionWatcher(
         ct.ThrowIfCancellationRequested();
     }
 
-    /// <summary>
-    /// New or changed .vpx files in the table folders: Windows reports them (no scanning); they are read when idle.
-    /// </summary>
     /// <summary>Disposes whatever is there at the end (the watchers are replaced when the table folders change).</summary>
     sealed class Late(Func<IDisposable?> current) : IDisposable
     {
@@ -1036,347 +897,5 @@ public sealed partial class SessionWatcher(
     sealed class Disposables(IEnumerable<IDisposable> items) : IDisposable
     {
         public void Dispose() { foreach (var i in items) i.Dispose(); }
-    }
-
-    /// <summary>
-    /// Finds VPX processes that started and ones that exited. After a table ran, a VPX found now may have started
-    /// while PinBot slept: its real start time (from Windows) is what the overlap and relaunch rules judge.
-    /// </summary>
-    List<Session> Poll(bool startup)
-    {
-        var running = Native.VpxProcessIds().ToHashSet();
-        foreach (var pid in running.Where(pid => !_active.ContainsKey(pid)))
-        {
-            Process p;
-            try { p = Process.GetProcessById(pid); }
-            catch (ArgumentException) { continue; } // already gone
-            var s = Begin(p, startObserved: !startup);
-            foreach (var other in _active.Values)
-            {
-                other.Others.Add(s);
-                s.Others.Add(other);
-            }
-            _active[pid] = s;
-        }
-
-
-        var ended = _active.Values.Where(s => !running.Contains(s.Pid) || (s.Handle?.HasExited ?? false)).ToList();
-        foreach (var s in ended) _active.Remove(s.Pid);
-
-        return ended;
-    }
-
-    Session Begin(Process p, bool startObserved)
-    {
-        int pid = p.Id;
-        string exe = p.ProcessName + ".exe";
-        Process? handle = null;
-        DateTime started = DateTime.UtcNow;
-        try { started = p.StartTime.ToUniversalTime(); handle = p; }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            p.Dispose(); // e.g. VPX elevated while the agent is not: exit time falls back to detection time
-        }
-        var cmd = QueryCommandLine(pid);
-        var table = ResolveTable(TableFromCommandLine(cmd), inst.VpxDirs.Concat(inst.TableDirs), _tables.Select(t => t.TablePath));
-        var info = table is null ? null : _tables.FirstOrDefault(t => t.TablePath.Equals(table, StringComparison.OrdinalIgnoreCase))
-                                          ?? Inventory.Describe(table, inst, maps, state);
-        var expected = info is null ? [] : info.ScriptRoms.Concat(info.Rom is null ? [] : [info.Rom])
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var setup = ResolveSetup(p, cmd);
-        var dirs = setup is { TooOld: true } ? [] : WithRemembered(SessionDirs(setup, table, inst, _tables, _registeredDirs, _allDirs), table);
-
-        var s = new Session
-        {
-            Id = "s-" + Guid.NewGuid().ToString("N")[..8],
-            Pid = pid,
-            Exe = exe,
-            Handle = handle,
-            CommandLine = cmd,
-            Setup = setup,
-            TablePath = table,
-            StartedUtc = started,
-            ProcessStartUtc = handle is null ? null : started,
-            StartObserved = startObserved,
-            ExpectedRoms = expected,
-            RomConfirmed = info is { Rom: not null, NvState: NvState.Resolved, RomSource: RomSource.Observed or RomSource.Script },
-            Baseline = NvramSnapshot.Capture(dirs, expected, maps),
-        };
-        Log.Info($"[{s.Id}] VPX start  pid={s.Pid} exe={s.Exe} table={table ?? "(unknown)"} rom={(expected.Count > 0 ? string.Join("/", expected) : "(unknown)")}"
-                 + $" baseline_files={s.Baseline.Bytes.Count}{(startObserved ? "" : " ALREADY RUNNING AT AGENT START")}");
-        if (cmd is null) Log.Warn($"[{s.Id}] command line unavailable (access denied?) - table identity unknown");
-        else if (table is null)
-            Log.Info($"[{s.Id}] no .vpx on the command line ({(setup?.IniPath is { } ini ? $"table read from {ini} when its NVRAM changes" : "table unknown; scores still read from NVRAM")}): {cmd}");
-        if (setup is { TooOld: true }) Log.Warn($"[{s.Id}] VPX {setup.VersionText}: this game's scores are not read. {VpxSetups.NeedsNewerVpx}.");
-        else if (setup is null) Log.Warn($"[{s.Id}] VPX setup unknown: watching every known NVRAM folder ({dirs.Count})");
-        else if (!setup.Certain && table is not null && setup.NvramFor(table) is { } ownFolder)
-            Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } own ? $" settings {own}" : "")}; NVRAM {ownFolder} [the table's own pinmame folder]; every known NVRAM folder is watched too ({dirs.Count})");
-        else if (!setup.Certain) Log.Warn($"[{s.Id}] VPX {setup.VersionText} NVRAM folder unknown ({setup.Problem}): watching every known NVRAM folder ({dirs.Count})");
-        else Log.Info($"[{s.Id}] VPX {setup.VersionText}{(setup.IniPath is { } i ? $" settings {i}" : "")}; NVRAM {string.Join(", ", dirs)} [{setup.NvramSource}]");
-        return s;
-    }
-
-    /// <summary>
-    /// This VPX's setup from its exe and command line (-PrefPath / -Ini), remembered so `pinbot scan` lists it from then
-    /// on. Null when the process can't be read (then every known NVRAM folder is watched).
-    /// </summary>
-    VpxSetup? ResolveSetup(Process p, string? cmd)
-    {
-        string? exe = null;
-        try { exe = p.MainModule?.FileName; }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
-        if (VpxLaunch.FromCommandLine(cmd, exe) is not { } launch) return null;
-        var setup = VpxSetups.Resolve(launch, VpxSetups.ExeVersion(launch.Exe), inst.Registration ?? new PinMameRegistration(null),
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
-        if (!inst.Setups.Any(x => x.Launch.SameAs(launch)) && !_seenSetups.Any(x => x.Launch.SameAs(launch))) _seenSetups.Add(setup);
-        // the first VPX new enough, on a PC that had only older ones: it counts from now on, not after a restart
-        if (WithNewerVpx(inst, setup) is { } now)
-        {
-            inst = now;
-            foreach (var t in _tables) _tablesToRead[t.TablePath] = 0;
-            Log.Good($"VPX {setup.VersionText} found: PinBot reads scores again, and tables can take part in competitions.");
-        }
-        if (!state.VpxLaunches.Any(l => l.SameAs(launch)))
-        {
-            state.VpxLaunches.Add(launch);
-            try { LocalState.Update(st => { if (!st.VpxLaunches.Any(l => l.SameAs(launch))) st.VpxLaunches.Add(launch); }); }
-            catch (IOException ex) { Log.Warn($"could not remember the VPX setup {launch}: {ex.Message}"); }
-        }
-        return setup;
-    }
-
-    /// <summary>What is known about this PC once a VPX new enough was seen running where only older ones were found, or null.</summary>
-    internal static Installations? WithNewerVpx(Installations inst, VpxSetup seen) =>
-        inst.OnlyOldVpx && !seen.TooOld && seen.Version is not null ? inst with { SetupList = [.. inst.Setups, seen] } : null;
-
-    /// <summary>
-    /// Also the folder this table's game wrote to the last time it was watched, so that what PinBot remembers and
-    /// what it works out can never look past each other: whichever file the game changes is seen, and remembered.
-    /// </summary>
-    IReadOnlyList<string> WithRemembered(IReadOnlyList<string> dirs, string? table) => WithRemembered(dirs, table, state);
-
-    internal static IReadOnlyList<string> WithRemembered(IReadOnlyList<string> dirs, string? table, LocalState state) =>
-        table is not null && state.Observed.TryGetValue(table, out var seen) && Path.GetDirectoryName(seen.NvPath) is { } dir
-        && Directory.Exists(dir) && !dirs.Contains(dir, StringComparer.OrdinalIgnoreCase)
-            ? [.. dirs, dir]
-            : dirs;
-
-    /// <summary>
-    /// The NVRAM folders to baseline and diff for one VPX session. A VPX running its own PinMAME plugin writes only its
-    /// setup's folder (the table's own pinmame folder when it has one): exactly that, or, with the table not known yet
-    /// (started on the 10.9 wheel), that folder plus the table-own folders of its tables. A VPX using the registered
-    /// VPinMAME: the registered folders, as always. Unknown setup, or one whose shared folder is not certain: every
-    /// known folder, and the table's own.
-    /// </summary>
-    internal static IReadOnlyList<string> SessionDirs(VpxSetup? setup, string? table, Installations inst, IReadOnlyList<TableInfo> tables,
-        IReadOnlyList<string> registeredDirs, IReadOnlyList<string> allDirs)
-    {
-        static List<string> Distinct(IEnumerable<string> d) => d.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (setup is { TooOld: true }) return []; // nothing is read from a VPX before 10.9; the game still keeps files off limits
-        if (setup is not { Certain: true })
-            return Distinct(table is null ? allDirs : allDirs.Concat(Inventory.NvramDirsFor(table, inst)));
-        if (setup.UsesPlugin)
-            return table is not null ? [setup.NvramFor(table)!]
-                : Distinct(tables.Where(t => setup.Claims(t.TablePath)).Select(t => VpxSetups.TableLocalNvram(t.TablePath)).OfType<string>()
-                    .Where(Directory.Exists).Prepend(setup.NvramDir!));
-        return Distinct(table is null ? registeredDirs : registeredDirs.Concat(Inventory.NvramDirsFor(table, inst)));
-    }
-
-    /// <summary>
-    /// A VPX started on its own wheel names no table: the one it launched is [Frontend] LastTable in its settings file
-    /// (saved as the table loads). Taken only when every changed file is that table's ROM: LastTable also follows the
-    /// wheel, so after browsing it can name another table.
-    /// </summary>
-    internal static string? TableFromLastTable(string? lastTable, IReadOnlyCollection<string> tableRoms, IReadOnlyList<string> changed, out string? why)
-    {
-        why = null;
-        if (lastTable is null) { why = "no [Frontend] LastTable in the settings file"; return null; }
-        if (!File.Exists(lastTable)) { why = $"LastTable {lastTable} does not exist"; return null; }
-        var wrote = changed.Select(HighScoreReader.RomFromFileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (tableRoms.Count == 0 || wrote.Any(r => !tableRoms.Contains(r, StringComparer.OrdinalIgnoreCase)))
-        {
-            why = $"LastTable {Path.GetFileName(lastTable)} ({(tableRoms.Count == 0 ? "no ROM known" : string.Join("/", tableRoms))}) did not write {string.Join(", ", wrote)}";
-            return null;
-        }
-        return lastTable;
-    }
-
-    /// <summary>For a session that started without a table: the table from its settings file, once its NVRAM changed.</summary>
-    void AdoptLastTable(Session s, IReadOnlyList<string> changed)
-    {
-        if (s.TablePath != null || changed.Count == 0 || s.Setup?.IniPath is not { } ini) return;
-        var last = VpxSetups.LastTable(ini);
-        var info = last is null || !File.Exists(last) ? null
-            : _tables.FirstOrDefault(t => t.TablePath.Equals(last, StringComparison.OrdinalIgnoreCase)) ?? Inventory.Describe(last, inst, maps, state);
-        var roms = info is null ? [] : info.ScriptRoms.Concat(info.Rom is null ? [] : [info.Rom]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (TableFromLastTable(last, roms, changed, out var why) is { } table)
-        {
-            s.TablePath = table;
-            Log.Info($"[{s.Id}] table {table} (the one VPX launched from its wheel: LastTable in {ini})");
-        }
-        else Log.Info($"[{s.Id}] table left unknown: {why}");
-    }
-
-    /// <param name="gameEndedUtc">Set for a game that ended while its VPX stays open (VPX 10.9 wheel, PinBot's plugin); null when VPX exited.</param>
-    async Task ReportAsync(Session s, CancellationToken ct, DateTime? gameEndedUtc = null)
-    {
-        DateTime exited = DateTime.UtcNow;
-        if (gameEndedUtc is { } e) exited = e;
-        else
-        {
-            try { if (s.Handle is { HasExited: true }) exited = s.Handle.ExitTime.ToUniversalTime(); }
-            catch (InvalidOperationException) { }
-            s.Handle?.Dispose();
-        }
-
-        bool game = s.Bridge.Game;
-        Log.Info(gameEndedUtc is null
-            ? $"[{s.Id}] VPX exit   pid={s.Pid} exited_utc={exited:O} - waiting for NVRAM to settle"
-            : $"[{s.Id}] {(game ? "game end" : "wheel left")} pid={s.Pid} at_utc={exited:O} (VPX stays open) - waiting for NVRAM to settle");
-        var (stable, after) = await NvramSnapshot.WaitForStableAsync(s.Baseline.Dirs, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), ct);
-        var changed = ChangedByGame(s.Baseline.ChangedFiles(after), s.ReplacedByPinBot);
-        if (!game && changed.Count == 0)
-        {
-            // time on the wheel (or editor) with no game: nothing to report
-            s.ExitedUtc = exited;
-            return;
-        }
-        AdoptLastTable(s, changed);
-
-        var outcomes = new List<RomOutcome>();
-        foreach (var path in changed)
-        {
-            var o = s.Baseline.Analyze(path, maps);
-            for (int i = 0; i < 5 && o.After?.Status == ExtractStatus.FileLocked; i++)
-            {
-                await Task.Delay(1000, ct);
-                o = s.Baseline.Analyze(path, maps);
-            }
-            outcomes.Add(o);
-        }
-
-        var sessionProblems = new List<string>();
-        if (!s.StartObserved) sessionProblems.Add("session began before the agent started: baseline not trustworthy");
-        if (OverlapProblem(s, exited) is { } overlap) sessionProblems.Add(overlap);
-        if (!stable) sessionProblems.Add("NVRAM folders kept changing for 30 s after exit");
-
-        var verdicts = outcomes.ToDictionary(o => o.NvPath, o => CompetitionVerdict(s, exited, o.NvPath), StringComparer.OrdinalIgnoreCase);
-        foreach (var o in outcomes.Where(o => o.Diff?.SuspectedReset == true)) DetectRejection(s, o);
-        LearnAssociation(s, changed);
-        if (s.TablePath != null) _tablesToRead[s.TablePath] = 0; // a first play can make a table eligible
-        Print(s, exited, changed, outcomes, sessionProblems, verdicts, vpxStillOpen: gameEndedUtc is not null);
-        // a table's first game here, during its competition: said plainly, so nobody waits for a score that can't come
-        foreach (var o in outcomes.Where(o => !s.Baseline.Stamps.ContainsKey(o.NvPath)))
-            if (CompetitionAtStart(LocalState.Load().Competitions, o.NvPath, s.StartedUtc) is { } first)
-            {
-                Log.Warn($"[{s.Id}] {first.Table}: this was its first game on this VPin. It created the table's score file and does not count for " +
-                         "the competition. Your next game on it counts.");
-                _readinessChanged = true;
-            }
-        QueueResults(s, exited, outcomes, sessionProblems, verdicts);
-        AppendJournal(s, exited, outcomes, sessionProblems, verdicts);
-        s.ExitedUtc = exited;
-
-        // a table relaunched as this one closed: what this session just saved is not the newcomer's doing, so the
-        // newcomer starts counting from here (PinMAME writes NVRAM when it exits, so it has written nothing yet)
-        foreach (var o in s.Others.Where(o => IsHandoff(s, exited, o) && _active.ContainsKey(o.Pid)))
-        {
-            o.Baseline = NvramSnapshot.Capture(o.Baseline.Dirs, o.ExpectedRoms, maps);
-            o.RebasedAfter.Add(s);
-            Log.Info($"[{o.Id}] started while {s.Id} was closing: its starting point was re-read after {s.Id}'s scores were saved");
-        }
-    }
-
-    /// <summary>
-    /// A ROM that wiped its high-score table during a game on a competition file rejected that file (its checks found
-    /// something the competition image got wrong). The ROM is taken off this cabinet's competition list until a
-    /// release fixes it: the competition is dropped here (so the player's own file is restored once the table is
-    /// closed), the server is told at once, and the three files needed to find the fix are kept.
-    /// </summary>
-    void DetectRejection(Session s, RomOutcome o)
-    {
-        var owner = nvram?.Owner(o.NvPath);
-        if (owner is null || !PlayedOnCompetitionFile(owner, s.StartObserved, s.StartedUtc)) return;
-        if (RejectedRom.Applies(LocalState.Load(), o.Rom, Sync.AutoUpdate.Version)) return;
-
-        var now = DateTime.UtcNow;
-        var dir = Path.Combine(LocalState.Dir, "diagnostics", $"{o.Rom}-{now:yyyyMMddTHHmmss}");
-        try
-        {
-            Directory.CreateDirectory(dir);
-            if (s.Baseline.Bytes.TryGetValue(o.NvPath, out var before)) File.WriteAllBytes(Path.Combine(dir, "competition-file.nv"), before);
-            if (Scoring.HighScoreReader.ReadShared(o.NvPath).Bytes is { } after) File.WriteAllBytes(Path.Combine(dir, "after-game.nv"), after);
-            if (File.Exists(owner.BackupPath)) File.Copy(owner.BackupPath, Path.Combine(dir, "original.nv"), overwrite: true);
-        }
-        catch (IOException ex) { Log.Warn($"[{s.Id}] some diagnostic files could not be saved: {ex.Message}"); }
-
-        LocalState.Update(st =>
-        {
-            st.RejectedRoms[o.Rom] = new RejectedRom(now, Sync.AutoUpdate.Version, owner.CompetitionId, dir);
-            st.Competitions.RemoveAll(c => string.Equals(c.Rom, o.Rom, StringComparison.OrdinalIgnoreCase)); // restore even offline
-        });
-        _tickSoon = true;
-        Log.Error($"[{s.Id}] {o.Rom} reset its high scores on the competition file: it is no longer offered for competitions on this " +
-                  $"VPin, and your own high scores are put back once no table is running. The files needed to fix it are in {dir}. " +
-                  Setup.ReportHint);
-        _inventorySent = false;      // the server learns the ROM is not eligible here
-        _nextSync = DateTime.MinValue; // at once
-    }
-
-    /// <summary>Whether the ROM loaded the competition file: it was in place before the game started (seen starting).</summary>
-    internal static bool PlayedOnCompetitionFile(Nvram.JournalEntry owner, bool startObserved, DateTime startedUtc) =>
-        owner.State is Nvram.CompState.Ready or Nvram.CompState.PendingRestore
-        && startObserved && owner.ReadyAtUtc is { } ready && ready <= startedUtc;
-
-    /// <summary>A VPX started this close to another one's exit is a relaunch, not a second game running alongside.</summary>
-    public static readonly TimeSpan HandoffWindow = TimeSpan.FromSeconds(15);
-
-    internal static bool IsHandoff(Session earlier, DateTime earlierExit, Session later) =>
-        later.StartedUtc >= earlier.StartedUtc && earlierExit - later.StartedUtc <= HandoffWindow;
-
-    /// <summary>
-    /// Why changes cannot be attributed to this session because of other VPX processes, or null. Two games running side
-    /// by side are untrustworthy; a handoff (one starting in the last seconds of the other) is not, on either side: the
-    /// earlier one saved its scores at exit, and the later one's baseline was re-read after that.
-    /// </summary>
-    internal static string? OverlapProblem(Session s, DateTime exited)
-    {
-        foreach (var o in s.Others)
-        {
-            var fine = o.StartedUtc >= s.StartedUtc
-                ? exited - o.StartedUtc <= HandoffWindow   // o is a relaunch that began as we were closing
-                : s.RebasedAfter.Contains(o);              // we are that relaunch, and counted only from after o's exit
-            if (!fine) return "another VPX process ran at the same time: changes cannot be attributed";
-        }
-        return null;
-    }
-
-    /// <summary>The changed NVRAM files a game wrote: files PinBot itself replaced during the session are not the game's.</summary>
-    internal static List<string> ChangedByGame(IReadOnlyList<string> changed, IReadOnlySet<string> replacedByPinBot)
-    {
-        var mine = changed.Where(p => !replacedByPinBot.Contains(p)).ToList();
-        if (mine.Count < changed.Count)
-            Log.Info($"    ignored (competition file swapped or restored by PinBot meanwhile): {string.Join(", ", changed.Except(mine).Select(Path.GetFileName))}");
-        return mine;
-    }
-
-    /// <summary>A table launch that wrote exactly one .nv file confirms the table's actual ROM and NVRAM path.</summary>
-    void LearnAssociation(Session s, IReadOnlyList<string> changed)
-    {
-        if (s.TablePath is null || s.Others.Count > 0 || !s.StartObserved) return;
-        if (changed.Count != 1)
-        {
-            if (changed.Count > 1) Log.Warn($"[{s.Id}] {changed.Count} NVRAM files changed; association not learned");
-            return;
-        }
-        var rom = HighScoreReader.RomFromFileName(changed[0]);
-        var prev = state.Observed.GetValueOrDefault(s.TablePath);
-        if (prev is not null && prev.Rom == rom && prev.NvPath.Equals(changed[0], StringComparison.OrdinalIgnoreCase)) return;
-        var assoc = new ObservedAssociation(rom, changed[0], DateTime.UtcNow);
-        state.Observed[s.TablePath] = assoc;
-        LocalState.Update(st => st.Observed[s.TablePath!] = assoc);
-        var script = _tables.FirstOrDefault(t => t.TablePath.Equals(s.TablePath, StringComparison.OrdinalIgnoreCase))?.ScriptRoms ?? [];
-        var note = script.Count == 1 && !script[0].Equals(rom, StringComparison.OrdinalIgnoreCase) ? $" (script said {script[0]})" : "";
-        Log.Good($"[{s.Id}] learned: {Path.GetFileName(s.TablePath)} -> {rom} @ {changed[0]}{note}");
     }
 }

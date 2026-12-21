@@ -331,8 +331,12 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         var sb = new StringBuilder();
         var ready = cabinets.Where(r => r.State == PinBot.Contracts.CompetitionStates.Ready).ToList();
         var refused = cabinets.Where(r => r.State == PinBot.Contracts.CompetitionStates.Refused).ToList();
-        var waiting = cabinets.Except(ready).Except(refused).ToList();
+        // a VPin where the table has no score file yet: named with what to do, until its file is there
+        var fresh = cabinets.Where(r => r.State == PinBot.Contracts.CompetitionStates.Waiting && r.Detail == PinBot.Contracts.CompetitionStates.NeverPlayed).ToList();
+        var waiting = cabinets.Except(ready).Except(refused).Except(fresh).ToList();
         if (ready.Count > 0) sb.AppendLine($"🟢 Ready on: {string.Join(", ", ready.Select(Name))}");
+        if (fresh.Count > 0)
+            sb.AppendLine($"🆕 New on {string.Join(", ", fresh.Select(Name))}: start the table once, wait for its attract mode, then quit. Every game after that counts.");
         if (waiting.Count > 0)
             sb.AppendLine($"⏳ Getting ready: {string.Join(", ", waiting.Select(r => Name(r) + (!r.Online ? " (offline)" : r.Detail is { } d ? $" ({Interactions.Md(d)})" : "")))}");
         foreach (var r in refused) sb.AppendLine($"⚠️ Can't run on {Name(r)}: {Interactions.Md(r.Detail ?? "unknown reason")}");

@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace PinBot.Agent;
 
-/// <summary>A table -> ROM/NVRAM association confirmed by watching which .nv file a real session wrote.</summary>
+/// <summary>A table -> ROM/NVRAM association confirmed by a game: the score file that was saved when the table stopped.</summary>
 public sealed record ObservedAssociation(string Rom, string NvPath, DateTime ObservedAtUtc);
 
 /// <summary>
@@ -17,17 +17,15 @@ public sealed record LocalCompetition(string Id, string Rom, string NvPath, stri
 }
 
 /// <summary>
-/// The agent's own small state file (never NVRAM): one-time path overrides and observed associations.
+/// The agent's own small state file (never NVRAM): what games showed about tables, the VPX setups seen, the pairing.
 /// Written atomically (temp file + replace).
 /// </summary>
 public sealed class LocalState
 {
-    public List<string> TableDirs { get; set; } = [];
-    public List<string> VpxDirs { get; set; } = [];
     public Dictionary<string, ObservedAssociation> Observed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<LocalCompetition> Competitions { get; set; } = [];
 
-    /// <summary>How VPX was started here (exe and settings options), as seen in sessions: each is a VPX setup to resolve.</summary>
+    /// <summary>How VPX was started here (exe and settings options), as seen running: each is a VPX setup to resolve.</summary>
     public List<Discovery.VpxLaunch> VpxLaunches { get; set; } = [];
 
     /// <summary>Set by `pinbot pair`; when present, competitions come from the server and results are uploaded.</summary>
@@ -65,6 +63,23 @@ public sealed class LocalState
             File.Copy(FilePath, FilePath + ".bad", overwrite: true);
             return new();
         }
+    }
+
+    /// <summary>
+    /// Folders an earlier release saved from its <c>--tables</c> and <c>--vpx</c> options, still in state.json. They are
+    /// no longer read, and go at the next save: this is for saying so once.
+    /// </summary>
+    public static List<string> FormerFolders()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return [];
+            using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
+            return [.. new[] { "TableDirs", "VpxDirs" }
+                .SelectMany(name => doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(name, out var list) && list.ValueKind == JsonValueKind.Array
+                    ? list.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!) : [])];
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return []; }
     }
 
     /// <summary>

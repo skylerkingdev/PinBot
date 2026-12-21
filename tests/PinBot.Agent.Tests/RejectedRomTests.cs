@@ -34,11 +34,11 @@ public class RejectedRomTests
         var ready = new DateTime(2026, 10, 13, 18, 0, 0, DateTimeKind.Utc);
         var entry = new Nvram.JournalEntry { State = Nvram.CompState.Ready, ReadyAtUtc = ready };
 
-        Assert.True(SessionWatcher.PlayedOnCompetitionFile(entry, true, ready.AddMinutes(1)));
-        Assert.False(SessionWatcher.PlayedOnCompetitionFile(entry, true, ready.AddMinutes(-1)));  // started before the swap
-        Assert.False(SessionWatcher.PlayedOnCompetitionFile(entry, false, ready.AddMinutes(1)));  // start not seen
-        Assert.True(SessionWatcher.PlayedOnCompetitionFile(new() { State = Nvram.CompState.PendingRestore, ReadyAtUtc = ready }, true, ready.AddMinutes(1)));
-        Assert.False(SessionWatcher.PlayedOnCompetitionFile(new() { State = Nvram.CompState.BackedUp }, true, ready.AddMinutes(1)));
+        // the competition file was in place when the game saved: a file is only swapped while no game can be running on it
+        Assert.True(SessionWatcher.PlayedOnCompetitionFile(entry));
+        Assert.True(SessionWatcher.PlayedOnCompetitionFile(new() { State = Nvram.CompState.PendingRestore, ReadyAtUtc = ready }));
+        Assert.False(SessionWatcher.PlayedOnCompetitionFile(new() { State = Nvram.CompState.BackedUp }));
+        Assert.False(SessionWatcher.PlayedOnCompetitionFile(new() { State = Nvram.CompState.Restored, ReadyAtUtc = ready }));
     }
 
     [Fact]

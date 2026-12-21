@@ -5,7 +5,7 @@ using PinBot.Agent.Sessions;
 namespace PinBot.Agent.Tests;
 
 /// <summary>
-/// VPX with its own PinMAME plugin and settings file, next to a registered VPinMAME (the plugin turned off): each session's
+/// VPX with its own PinMAME plugin and settings file, next to a registered VPinMAME (the plugin turned off): each table's
 /// NVRAM folder and table come from the settings file that VPX runs with, never from one global folder.
 /// </summary>
 public class VpxSetupTests
@@ -257,9 +257,7 @@ public class VpxSetupTests
         var t = Inventory.Describe(table, onlyOld, TestData.Maps, new LocalState());
         Assert.False(t.Eligible);
         Assert.Contains("VPX 10.9 or newer", t.Problem);
-        Assert.Empty(SessionWatcher.SessionDirs(old, table, onlyOld, [t], [pc.RegisteredNvram], [pc.RegisteredNvram]));
-        Assert.Empty(SessionWatcher.SessionDirs(old, null, onlyOld, [t], [pc.RegisteredNvram], [pc.RegisteredNvram]));
-        // so no competition file is prepared there
+        // and no competition file is prepared there
         var comp = new LocalCompetition("c1", "afm_113b", Path.Combine(pc.RegisteredNvram, "afm_113b.nv"), "AFM", DateTime.UtcNow, DateTime.UtcNow.AddDays(1));
         Assert.NotNull(SessionWatcher.TargetProblem(comp, [t], onlyOld));
 
@@ -269,7 +267,6 @@ public class VpxSetupTests
         var again = Inventory.Describe(table, both, TestData.Maps, new LocalState());
         Assert.True(again.Eligible, again.Problem);
         Assert.Null(SessionWatcher.TargetProblem(comp, [again], both));
-        Assert.Empty(SessionWatcher.SessionDirs(old, table, both, [again], [pc.RegisteredNvram], [pc.RegisteredNvram]));
         // no VPX found at all (one a frontend starts, not seen yet) is not "too old"
         Assert.False((onlyOld with { SetupList = [] }).OnlyOldVpx);
 
@@ -304,34 +301,6 @@ public class VpxSetupTests
         Assert.Equal(@"C:\VPM\mynv", new PinMameRegistration(@"C:\VPM", "mynv").NvramDir);
         Assert.Equal(@"C:\PM\nvram", new PinMameRegistration(null, null, @"C:\PM\roms").NvramDir);
         Assert.Null(new PinMameRegistration(null).NvramDir);
-    }
-
-    // ---------------- table from LastTable ----------------
-
-    [Fact]
-    public void LastTable_is_read_from_the_settings_file()
-    {
-        var pc = new Pc();
-        var table = pc.Table(pc.Tables109);
-        var ini = Path.Combine(pc.Prefs, "VPinballX.ini");
-        Directory.CreateDirectory(pc.Prefs);
-        File.WriteAllText(ini, $"[Version]\r\nVPinball = 10907145\r\n[frontend]\r\n  LastTable  =  {table}  \r\n", new System.Text.UTF8Encoding(true));
-        Assert.Equal(table, VpxSetups.LastTable(ini));
-        Assert.Null(VpxSetups.LastTable(Path.Combine(pc.Root, "missing.ini")));
-    }
-
-    [Fact]
-    public void LastTable_is_taken_only_when_the_game_wrote_that_tables_rom()
-    {
-        var pc = new Pc();
-        var table = pc.Table(pc.Tables109);
-        var nv = Path.Combine(pc.PinMame109, "nvram");
-        Assert.Equal(table, SessionWatcher.TableFromLastTable(table, ["afm_113b"], [Path.Combine(nv, "afm_113b.nv")], out _));
-        // browsed the wheel to another table after playing: LastTable names a table that wrote nothing
-        Assert.Null(SessionWatcher.TableFromLastTable(table, ["afm_113b"], [Path.Combine(nv, "tz_92.nv")], out var why));
-        Assert.Contains("did not write tz_92", why);
-        Assert.Null(SessionWatcher.TableFromLastTable(table, [], [Path.Combine(nv, "afm_113b.nv")], out _));
-        Assert.Null(SessionWatcher.TableFromLastTable(Path.Combine(pc.Root, "gone.vpx"), ["afm_113b"], [Path.Combine(nv, "afm_113b.nv")], out _));
     }
 
     // ---------------- inventory, sessions and competitions ----------------
@@ -411,12 +380,9 @@ public class VpxSetupTests
         Assert.Equal(NvState.NoNvramFolder, c.NvState);
         Assert.False(c.Eligible);
 
-        // a game of such a table is read from its own folder (with every other known folder, as for any setup whose
-        // shared folder is not certain)
+        // a game of such a table is read from its own folder, also one that is not there before its first game
         var tables = new[] { a, b, c };
-        Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, played, inst, tables, [], [playedNv]));
-        Assert.Equal([playedNv, freshNv], SessionWatcher.SessionDirs(setup, fresh, inst, tables, [], [playedNv]));
-        Assert.Equal([playedNv], SessionWatcher.SessionDirs(setup, null, inst, tables, [], [playedNv])); // started on the wheel
+        Assert.Equal([playedNv, freshNv], SessionWatcher.ScoreFolders(inst, tables, new LocalState()));
         // and its ROM and colour files, for the library, are its own too
         Assert.Equal(Path.Combine(Path.GetDirectoryName(played)!, "pinmame", "roms"), PinBot.Agent.Library.PinMameFolders.For(played, inst)?.RomsDir);
         // a table without one can only ever run from one of its own: that is its place, not there yet (a follower makes it)
@@ -503,13 +469,9 @@ public class VpxSetupTests
                 Assert.True(state == t.NvState, $"{what}: {t.NvState} {t.Problem}");
                 Assert.Equal(nvDir is null ? null : Path.Combine(nvDir, "afm_113b.nv"), t.NvPath);
                 Assert.Equal(state == NvState.Resolved, t.Eligible); // competitions
-                // a game of it, started with the table named or on VPX's own wheel, watches that folder
+                // a game of it, however VPX was started, is read from that folder: it is watched
                 if (nvDir is null) return;
-                Assert.Contains(nvDir, SessionWatcher.SessionDirs(unseen ? null : setup, t.TablePath, inst, tables, registeredDirs, all), StringComparer.OrdinalIgnoreCase);
-                // (VPX's own wheel only starts tables from the table folders its settings name)
-                if (state == NvState.Resolved && (claimed || !plugin))
-                    Assert.Contains(nvDir, SessionWatcher.SessionDirs(unseen ? null : setup, null, inst, tables, registeredDirs,
-                        all.Concat(tables.SelectMany(x => Inventory.NvramDirsFor(x.TablePath, inst))).Distinct().ToList()), StringComparer.OrdinalIgnoreCase);
+                Assert.Contains(nvDir, SessionWatcher.ScoreFolders(inst, tables, new LocalState()), StringComparer.OrdinalIgnoreCase);
             }
 
             // a table with nothing of its own: the shared folder, or nothing when there is none
@@ -615,11 +577,11 @@ public class VpxSetupTests
             var again = Inventory.Describe(afm, inst, TestData.Maps, state);
             Assert.Equal((RomSource.Observed, Path.Combine(afmNv, "afm_113b.nv"), NvState.Resolved), (again.RomSource, again.NvPath, again.NvState));
 
-            // a game also watches the folder it wrote to the last time, next to what the setup says
-            state.Observed[loose] = state.Observed[loose] with { NvPath = Path.Combine(shared, "afm_113b.nv") };
-            Assert.Equal([afmNv, shared], SessionWatcher.WithRemembered([afmNv], loose, state));
-            Assert.Equal([shared], SessionWatcher.WithRemembered([shared], loose, state));
-            Assert.Equal([afmNv], SessionWatcher.WithRemembered([afmNv], null, state));
+            // the folder a game saved in the last time is watched too, next to what the setups say
+            var seen = Path.Combine(pc.Root, "seen only in a game", "nvram");
+            state.Observed[loose] = state.Observed[loose] with { NvPath = Path.Combine(seen, "afm_113b.nv") };
+            Assert.Contains(seen, SessionWatcher.ScoreFolders(inst, [], state));
+            Assert.DoesNotContain(seen, SessionWatcher.ScoreFolders(inst, [], new LocalState()));
         }
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
@@ -671,8 +633,7 @@ public class VpxSetupTests
         Assert.Equal(Path.Combine(sharedNv, "afm_113b.nv"), T(loose).NvPath);
         Assert.Equal(Path.Combine(sharedNv, "afm_113b.nv"), T(grouped).NvPath);
         Assert.Equal(Path.Combine(ownNv, "afm_113b.nv"), T(own).NvPath);
-        Assert.Equal([sharedNv], SessionWatcher.SessionDirs(setup, loose, inst, tables, [], inst.AllNvramDirs));
-        Assert.Equal([ownNv], SessionWatcher.SessionDirs(setup, own, inst, tables, [], inst.AllNvramDirs));
+        Assert.Equal([sharedNv, ownNv], SessionWatcher.ScoreFolders(inst, tables, state));
         var now = DateTime.UtcNow;
         Assert.Null(SessionWatcher.TargetProblem(new("7", "afm_113b", T(own).NvPath!, "Own", now, now.AddDays(1)), tables, inst));
 
@@ -709,7 +670,7 @@ public class VpxSetupTests
         foreach (var x in new[] { a, b })
         {
             Assert.Equal(Path.Combine(x.Nv, "afm_113b.nv"), tables.Single(t => t.TablePath == x.Table).NvPath);
-            Assert.Equal([x.Nv], SessionWatcher.SessionDirs(x.Setup, x.Table, inst, tables, [], inst.AllNvramDirs));
+            Assert.Contains(x.Nv, SessionWatcher.ScoreFolders(inst, tables, new LocalState()));
         }
         // one table to the server, and its competition prepares the file of each install
         Assert.Single(Sync.AgentSync.Inventory(tables));
@@ -720,25 +681,17 @@ public class VpxSetupTests
     }
 
     [Fact]
-    public void A_session_watches_its_own_setups_folder_and_falls_back_to_all_when_unknown()
+    public void Every_folder_a_game_may_save_in_is_watched_whichever_VPX_plays_it()
     {
         var (pc, inst, outside, inside) = Cabinet(p => $"PinMAMEPath = {p.PinMame109}");
-        var setup = inst.Setups[0];
         var own = pc.Table(pc.Tables109, "Own");
         Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "roms"));
         var ownNv = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own)!, "pinmame", "nvram")).FullName;
         var tables = new[] { outside, inside, own }.Select(t => Inventory.Describe(t, inst, TestData.Maps, new LocalState())).ToList();
-        IReadOnlyList<string> registered = [pc.RegisteredNvram], all = [pc.RegisteredNvram, Path.Combine(pc.PinMame109, "nvram")];
 
-        Assert.Equal([Path.Combine(pc.PinMame109, "nvram")], SessionWatcher.SessionDirs(setup, inside, inst, tables, registered, all));
-        Assert.Equal([ownNv], SessionWatcher.SessionDirs(setup, own, inst, tables, registered, all));
-        // started on the wheel: the setup's folder and its tables' own folders, never the registered one
-        Assert.Equal([Path.Combine(pc.PinMame109, "nvram"), ownNv], SessionWatcher.SessionDirs(setup, null, inst, tables, registered, all));
-        // a VPX with its plugin turned off: the registered folders
-        Assert.Equal(registered, SessionWatcher.SessionDirs(setup with { UsesPlugin = false, NvramDir = pc.RegisteredNvram }, null, inst, tables, registered, all));
-        // unknown: everything
-        Assert.Equal(all, SessionWatcher.SessionDirs(null, null, inst, tables, registered, all));
-        Assert.Equal(all, SessionWatcher.SessionDirs(setup with { Problem = "?" }, null, inst, tables, registered, all));
+        // the registered VPinMAME's folder, this VPX's own PinMAME folder, and a table's own: each once
+        Assert.Equal(new[] { pc.RegisteredNvram, Path.Combine(pc.PinMame109, "nvram"), ownNv }.Order(),
+            SessionWatcher.ScoreFolders(inst, tables, new LocalState()).Order());
     }
 
     [Fact]

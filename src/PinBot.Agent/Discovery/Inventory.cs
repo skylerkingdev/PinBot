@@ -31,7 +31,7 @@ public sealed record TableInfo(
 
     /// <summary>
     /// Could take part in a competition: a decoder for this exact revision, and a certain place for its score file:
-    /// observed in a session, or a single script ROM with exactly one existing .nv file, or with no file yet, exactly
+    /// observed in a game, or a single script ROM with exactly one existing .nv file, or with no file yet, exactly
     /// one folder it can be created in, and the ROM itself found in that PinMAME's roms folder (a table never played
     /// here: see <see cref="NeverPlayed"/>). Without the ROM a script's name alone proves nothing: it waits for a game.
     /// </summary>
@@ -39,13 +39,16 @@ public sealed record TableInfo(
                             && (NvState == NvState.Resolved || NeverPlayed) && NvPath is not null && Supported && NeedsVpx is null;
 
     /// <summary>
-    /// Never played on this VPin, with its ROM installed: there is no score file yet. Its first game creates one, and
-    /// cannot count (there is nothing to compare it with, and no competition file to play on). From the next game on
-    /// it is like any table.
+    /// Never played on this VPin, with its ROM installed: there is no score file yet. PinMAME writes one when the
+    /// table is closed, so nothing played the first time it is open can count (there is nothing to compare it with,
+    /// and no competition file to play on). After that it is like any table.
     /// </summary>
     public bool NeverPlayed => NvState == NvState.NotCreatedYet && RomFound;
 
-    public const string FirstGameNote = "never played on this VPin: its first game creates the score file and does not count";
+    /// <summary>What to do with such a table, in the same words wherever PinBot says it.</summary>
+    public const string StartOnce = "Start it once, wait until it shows its attract mode, then quit. Every game after that counts.";
+
+    public const string NeverPlayedNote = "not played on this VPin yet: start it once, wait for its attract mode, then quit";
 
     public string Problem =>
         NeedsVpx is not null ? NeedsVpx :
@@ -53,7 +56,7 @@ public sealed record TableInfo(
         : !Supported ? $"unsupported ROM: {SupportNote}"
         : NvState == NvState.Ambiguous ? $"ambiguous NVRAM: {string.Join(" | ", NvCandidates)}"
         : NvState == NvState.NoNvramFolder ? "no NVRAM folder found for this ROM"
-        : NvState == NvState.NotCreatedYet && !RomFound ? "never played here (no .nv yet) and its ROM was not found: play once to enable"
+        : NvState == NvState.NotCreatedYet && !RomFound ? "not played here yet (no score file) and its ROM was not found: start it once"
         : "";
 }
 
@@ -265,7 +268,7 @@ public static class Inventory
 
     /// <summary>
     /// Exactly one existing file -> Resolved. None -> NotCreatedYet (path PinMAME will create in the only folder),
-    /// or Ambiguous if several folders could receive it. Several existing files -> Ambiguous until a session is observed.
+    /// or Ambiguous if several folders could receive it. Several existing files -> Ambiguous until a game is observed.
     /// </summary>
     public static (string? Path, NvState State, IReadOnlyList<string> Candidates) ResolveNv(
         string rom, string vpxPath, Installations inst, string? nvFileName = null)

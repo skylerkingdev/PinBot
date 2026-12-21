@@ -120,13 +120,16 @@ public static class VpxSetups
     /// <summary>What PinBot says wherever an older VPX is all it finds: the same words everywhere.</summary>
     public const string NeedsNewerVpx = "PinBot needs VPX 10.9 or newer. Install VPX 10.9 and start a table with it once; PinBot finds it by itself";
 
+    /// <summary>In a setup's problem when it keeps scores with an installed VPinMAME and there is none.</summary>
+    public const string NotRegistered = "VPinMAME is not registered";
+
     /// <summary>Works out a launch's settings file and NVRAM folder. Reads only that settings file.</summary>
     public static VpxSetup Resolve(VpxLaunch launch, Version? version, PinMameRegistration reg, string appData)
     {
         // VPinMAME is not registered, and what its leftover settings point at is not there: no place at all
         var registeredNvram = reg.VpmDir is null && reg.NvramDir is { } left && !Directory.Exists(left) ? null : reg.NvramDir;
         VpxSetup Registered(Version? v, string? ini, IReadOnlyList<string> tables, string why) =>
-            new(launch, v, ini, false, registeredNvram, $"registered VPinMAME ({why})", tables, registeredNvram is null ? "VPinMAME is not registered for this user" : null,
+            new(launch, v, ini, false, registeredNvram, $"registered VPinMAME ({why})", tables, registeredNvram is null ? NotRegistered + " for this user" : null,
                 reg.BaseDir, reg.RomsDir);
 
         if (version is null) return new(launch, null, null, false, null, "", [], $"cannot read the version of {launch.Exe}");
@@ -145,7 +148,7 @@ public static class VpxSetups
         var path = ini.Get("Plugin.PinMAME", "PinMAMEPath");
         if (string.IsNullOrWhiteSpace(path))
             return new(launch, version, iniPath, true, registeredNvram, "PinMAME plugin; PinMAMEPath empty: registered VPinMAME", tables,
-                registeredNvram is null ? "PinMAMEPath is empty and VPinMAME is not registered" : null, reg.BaseDir, reg.RomsDir,
+                registeredNvram is null ? "PinMAMEPath is empty and " + NotRegistered : null, reg.BaseDir, reg.RomsDir,
                 NoPinMame: registeredNvram is null && reg.BaseDir is null);
         if (!Path.IsPathRooted(path))
             return new(launch, version, iniPath, true, null, "", tables, $"PinMAMEPath '{path}' is relative: its folder depends on how VPX was started");
@@ -189,13 +192,6 @@ public static class VpxSetups
         if (dir is null || !Directory.Exists(Path.Combine(dir, "pinmame", "roms"))) return null;
         return Path.Combine(dir, "pinmame", "nvram");
     }
-
-    /// <summary>
-    /// The table VPX 10.9 last launched from its built-in frontend ([Frontend] LastTable): saved to the settings file as
-    /// soon as a table is launched, and also while browsing the wheel, so check it against what the game wrote.
-    /// </summary>
-    public static string? LastTable(string iniPath) =>
-        IniFile.Read(iniPath)?.Get("Frontend", "LastTable") is { Length: > 0 } t && Path.IsPathRooted(t) ? Path.GetFullPath(t) : null;
 
     public static Version? ExeVersion(string exe)
     {

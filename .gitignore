@@ -485,7 +485,6 @@ $RECYCLE.BIN/
 
 # PinBot
 dist/
-plugin/build/
 
 .pgdev
 

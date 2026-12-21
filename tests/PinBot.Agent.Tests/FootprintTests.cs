@@ -6,27 +6,48 @@ namespace PinBot.Agent.Tests;
 
 public class FootprintTests
 {
-    static readonly IReadOnlyList<string> Afm = ["afm_113b"];
-
     /// <summary>
-    /// A friend started a competition table 9 s after closing another one that had run for 70 minutes, and played on
-    /// his own scores: competition files are now prepared while another table runs, sparing only that table's file.
+    /// The one rule for swapping a score file (docs/NVRAM-SAFETY.md, rule 4): while no VPX is open, or right after the
+    /// file's own save when the VPX that saved it is certainly the only one. Never otherwise.
     /// </summary>
     [Fact]
-    public void A_running_table_keeps_only_its_own_nvram_file_off_limits()
+    public void A_score_file_is_swapped_only_with_no_VPX_open_or_right_after_its_own_save()
     {
-        var playing = new[] { (Pid: 10, Roms: Afm, LearnedNv: (string?)@"C:\nv\afm_113b.nv") };
-        Assert.True(SessionWatcher.FileFree(@"C:\nv\swrds_l2.nv", [10], playing));
-        Assert.False(SessionWatcher.FileFree(@"C:\nv\afm_113b.nv", [10], playing));
-        Assert.False(SessionWatcher.FileFree(@"C:\nv\afm_113b v2.nv", [10], playing)); // NVRAM offset variant
+        var t = new DateTime(2026, 12, 21, 20, 0, 0, DateTimeKind.Utc);
+        DateTime S(double seconds) => t.AddSeconds(seconds);
+        var never = DateTime.MinValue;
+        var ms = TimeSpan.FromMilliseconds(1);
 
-        // a VPX not seen yet, or one whose table/ROM is unknown, keeps every file off limits
-        Assert.False(SessionWatcher.FileFree(@"C:\nv\swrds_l2.nv", [10, 11], playing));
-        Assert.False(SessionWatcher.FileFree(@"C:\nv\swrds_l2.nv", [12], [(12, [], null)]));
+        // no VPX open: yes, once the last one has been closed for the quiet period (a frontend starting the next table)
+        Assert.True(SessionWatcher.SwapAllowed(t, 0, null, never, null));
+        Assert.False(SessionWatcher.SwapAllowed(t, 0, null, S(-1), null));
+        Assert.True(SessionWatcher.SwapAllowed(t, 0, null, t - SessionWatcher.QuietPeriod, null));
 
-        // the NVRAM file learned for the running table counts even when its name differs from the ROM
-        Assert.False(SessionWatcher.FileFree(@"C:\nv\afm_custom.nv", [10], [(10, Afm, @"C:\nv\afm_custom.nv")]));
+        // one VPX open (its own wheel): only a file it saved a moment ago
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, S(-600), never, null));        // not saved: a game may be running on it
+        Assert.True(SessionWatcher.SwapAllowed(t, 1, S(-600), never, S(-1)));         // saved a second ago
+        Assert.True(SessionWatcher.SwapAllowed(t, 1, S(-600), never, t - SessionWatcher.AfterSave));
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, S(-600), never, t - SessionWatcher.AfterSave - ms)); // the next game may have loaded it
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, null, never, S(-1)));           // when this VPX started is not known
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, S(-0.5), never, S(-1)));        // it opened after the save: another VPX saved
+
+        // another VPX closed around the save: the one still open is not certainly the one that saved
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, S(-600), S(-1.5), S(-1)));     // closed half a second before the save
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, S(-600), S(-0.5), S(-1)));     // closed after the save
+        Assert.False(SessionWatcher.SwapAllowed(t, 1, S(-600), S(-1) - SessionWatcher.ExitMargin, S(-1)));
+        Assert.True(SessionWatcher.SwapAllowed(t, 1, S(-600), S(-1) - SessionWatcher.ExitMargin - ms, S(-1)));
+
+        // two VPX open: never
+        Assert.False(SessionWatcher.SwapAllowed(t, 2, S(-600), never, S(-1)));
+        Assert.False(SessionWatcher.SwapAllowed(t, 2, null, never, null));
     }
+
+    [Theory]
+    [InlineData("afm_113b", "afm_113b", true)]
+    [InlineData("afm_113b", "AFM_113B v2", true)]   // NVRAM offset variant
+    [InlineData("afm_113b", "afm_113", false)]
+    [InlineData("afm_113", "afm_113b", false)]
+    public void A_ROM_saves_under_its_own_name(string rom, string file, bool uses) => Assert.Equal(uses, SessionWatcher.UsesFile(rom, file));
 
     [Fact]
     public void Competition_files_need_attention_only_at_a_start_an_end_or_a_retry()

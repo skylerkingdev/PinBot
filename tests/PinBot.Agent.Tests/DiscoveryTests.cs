@@ -208,7 +208,7 @@ public class NvramLocationTests
         Assert.True(t.Supported);
         Assert.Equal(NvState.NotCreatedYet, t.NvState);
         Assert.False(t.Eligible);
-        Assert.Contains("play once", t.Problem);
+        Assert.Contains("start it once", t.Problem);
     }
 
     [Theory]

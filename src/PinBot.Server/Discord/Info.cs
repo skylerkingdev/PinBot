@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Dapper;
 using Npgsql;
+using PinBot.Contracts;
 
 namespace PinBot.Server.Discord;
 
@@ -120,7 +121,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
 
     public static JsonObject JoinNotice(string member, string cabinet, int games, IReadOnlyList<string> newTitles)
     {
-        var sb = new StringBuilder($"🎰 **{Interactions.Md(Players.StripTag(member))}** connected a VPin (**{Interactions.Md(cabinet)}**): **{games}** games ready for competitions");
+        var sb = new StringBuilder($"🎰 **{Interactions.Md(Players.StripTag(member))}** connected a VPin (**{Interactions.Md(cabinet)}**): **{games}** {Plural.Noun(games, "game")} ready for competitions");
         if (newTitles.Count > 0)
             sb.Append($", **{newTitles.Count}** of them new here: {string.Join(", ", newTitles.Take(5).Select(Interactions.Md))}{(newTitles.Count > 5 ? ", …" : "")}");
         sb.Append(". See them all with `/pinbot games`.");

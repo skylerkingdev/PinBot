@@ -25,10 +25,14 @@ Each competition gets its own journal folder in `%LOCALAPPDATA%\PinBot\nvram\<ti
 1. **Journal before change.** Every step is recorded (temp file, flushed to disk, then renamed) before the live file changes.
 2. **Verified backup first.** The player's `.nv` is copied, re-read, compared by SHA-256, and marked read-only. A backup is never overwritten or deleted by PinBot.
 3. **Whole-file swaps only.** A new live file is written to `<rom>.nv.pinbot-tmp` in the same folder, flushed, verified, then renamed over `<rom>.nv`. At every instant the live file is one complete file: the original or the competition file.
-4. **Never a file in use.** A competition file is prepared or restored only while no running table can be using it: each running VPX uses only its own ROM's `.nv`, so other files are handled during play (a competition started in Discord is ready within seconds even while another table runs). A VPX whose table or ROM is unknown, or one PinBot has not looked at yet, keeps every file off limits, and after a table closes its scores are left to settle for 3 s more. Windows is asked afresh immediately before each rename. PinMAME loads NVRAM seconds after VPX starts, while the check-to-rename gap is milliseconds, so a launch cannot interleave. If the table starts, the temp file is deleted and the step retried after it closes. PinBot never blocks or ends a game.
+4. **Never a file in use.** A score file is only swapped right after its own save or while no VPX runs; never otherwise. This one rule holds for putting a competition file in place and for putting the player's own file back.
+   - *While no VPX runs:* no VPX process is open, and none closed in the last 3 s.
+   - *Right after its own save:* PinMAME saves a table's score file once, when the table stops, and reads it only when a table starts. So for a moment after the save no game can be using that file. PinBot swaps it then only if it is certain who saved: exactly one VPX is open, it was open before the save, no VPX closed within 2 s before the save or since, and the save is at most 1.5 s old. This is what lets a VPX that stays open on its own wheel take part. Measured on a cabinet with VPX 10.9's own wheel: the wheel is back about 1.6 s after the save, and the same table cannot have its ROM running again before about 3 s. A swap that would come later than 1.5 s waits until no VPX is open.
+   - A save is always read before its file is swapped. Windows is asked afresh immediately before each rename, and once more right after it. If a VPX is open then, the file's next save is checked against what PinBot put there. A game that had loaded the old file and saved it over the new one is found this way: a competition file is prepared again from the file as that game left it, and a player's own file is put back again. Nothing is lost in either case, and that game does not count.
+   - PinBot never blocks or ends a game. It opens score files so that PinMAME can always write them.
 5. **Restore byte-for-byte.** At the end, the backup is re-verified against its journaled hash, written back the same way, and the live file's hash is checked against it. A backup that doesn't verify stops everything (NeedsRecovery) and nothing is overwritten.
 6. **One owner per file.** A second competition on the same `.nv` waits until the first is restored, so its backup is the player's own file, never another competition's.
-7. **Absent original: not prepared.** A ROM with no `.nv` yet has nothing to protect and no verified base for a competition file. A table never played on the VPin can still be in a competition when its ROM is installed and its score file has one certain place: its first game creates the file and does not count, and PinBot says so in its window and on the card. From then on it is prepared like any table, and the file that game created comes back at the end.
+7. **Absent original: not prepared.** A ROM with no `.nv` yet has nothing to protect and no verified base for a competition file. A table never played on the VPin can still be in a competition when its ROM is installed and its score file has one certain place: PinMAME creates the file when the table is closed, so nothing played the first time the table is open counts. PinBot says so in its window on that VPin, and the card names the VPin with what to do: start the table once, wait for its attract mode, then quit. From then on it is prepared like any table, and the file that first time created comes back at the end.
 8. **Single process.** `watch` and `uninstall` take a per-journal lock. A busy lock skips the pass, and the next tick retries.
 9. **A competition file is never a player's own.** Before any file is backed up as a player's own, PinBot reads the file itself, whatever its journal says. A competition file starts with a fixed ladder of scores. If two places next to each other still hold two neighbouring ladder scores, the file is not backed up, and that table is not prepared until its owner acts. One score that happens to equal a ladder value is not enough to refuse a file.
 
@@ -64,7 +68,7 @@ Every row is covered by tests, including a simulated crash at each of 8 steps an
 
 ## Manual recovery
 
-`pinbot status` shows any `NEEDS RECOVERY` entry with its folder. `original.nv` in that folder is the verified original; `entry.json` records its SHA-256 as `OriginalSha256`. With no table running, copy it over the live `.nv` to restore the player's file by hand.
+`pinbot status` shows any `NEEDS RECOVERY` entry with its folder. `original.nv` in that folder is the verified original; `entry.json` records its SHA-256 as `OriginalSha256`. With Visual Pinball closed, copy it over the live `.nv` to restore the player's file by hand.
 
 ## A table that moves or goes away
 
@@ -92,6 +96,11 @@ Every row is covered by tests, including a simulated crash at each of 8 steps an
   the log says why and what to do.
 ## Known limits
 
+- With VPX left open on its own wheel, a table nobody plays stays as it is until VPX is closed or the table is played (rule 4). So:
+  - A game played on a table after its competition ended runs on the competition file. It does not count. Its entry is replaced when the player's own file is put back right after that game. The player's own file comes back intact.
+  - A competition that starts while VPX is open is prepared on that VPin when VPX is closed, or right after the table's next game. That game ran on the player's own scores. It counts only if it is certain that it began after the competition did; when VPX was already open before the start and no other game ended in between, that is not certain, and it does not count. The game after it counts.
+- With a frontend that starts VPX once per table, a competition that starts while a table is played is prepared when that table is closed, not during the game.
+- A VPX that closes without saving (a crash, or closed from Windows) leaves no game: PinMAME saved nothing, so there is nothing to read.
 - Detection relies on the process name `VPinball*`. Another emulator writing the same `.nv` would not be seen.
 - Changes to settings or audits made during a competition are not merged back. The original is restored as it was.
 - VPin Studio competitions must be switched off on the same VPin; its resets would fight PinBot's.
@@ -126,13 +135,13 @@ the rule, gets no competition file.
 
 ## A ROM that rejects its competition file
 
-A game that started on a competition file and ended with every previous high score gone means the ROM rejected that
+A game that was saved over a competition file with every previous high score gone means the ROM rejected that
 file. The VPin then:
 
 - keeps the evidence in `%LOCALAPPDATA%\PinBot\diagnostics\<rom>-<time>\`: `competition-file.nv` (what the ROM
   loaded), `after-game.nv` (what it left) and `original.nv` (the player's own file);
-- records the ROM as rejected in `state.json` and drops its competitions, so the player's own file is restored once no
-  table is running (even with the server unreachable);
+- records the ROM as rejected in `state.json` and drops its competitions, so the player's own file is restored under
+  rule 4 (even with the server unreachable);
 - re-sends its inventory at once with that table not eligible ("this ROM reset its high scores on a competition file").
   The server stops sending that game's competitions there, the pick list no longer counts the VPin for it, and running
   and future cards for the game show **⚠️ Can't run on <VPin>** with that reason.

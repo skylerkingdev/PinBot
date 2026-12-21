@@ -12,15 +12,14 @@ const string Usage = """
       pinbot report                                logs and state in one zip on the desktop, to attach to a bug report
       pinbot uninstall                             put back your own high scores, unpair, stop starting with Windows
 
-      pinbot scan  [--tables DIR] [--vpx DIR]      find VPX and your tables, and show which can be used in competitions
-      pinbot watch [--tables DIR] [--vpx DIR]      run in this window and show each game's new high scores (Ctrl+C
+      pinbot scan                                  find VPX and your tables, and show which can be used in competitions
+      pinbot watch                                 run in this window and show each game's new high scores (Ctrl+C
                                                    stops; close the minimized PinBot first: only one runs at a time)
       pinbot pair  LINE | URL CODE [--name NAME]   pair with a PinBot server (competitions come from it)
       pinbot read  FILE.nv [--rom ROM]             decode one NVRAM file
       pinbot diff  BEFORE.nv AFTER.nv [--rom ROM]  compare two NVRAM files of the same ROM
       pinbot notice                                third-party licences
 
-    --tables / --vpx are remembered (only needed when discovery fails).
     --library DIR (with scan) chooses the table folder a community's library uses, when this VPin has several and
                   PinBot can't tell which. A running PinBot acts on it within a minute.
     --maps DIR overrides the built-in memory maps (Pinball Memory Maps, ODbL 1.0 / DbCL 1.0; see 'pinbot notice').
@@ -139,7 +138,7 @@ try
             Log.Info(PinBot.Agent.Sync.AutoUpdate.Enabled
                 ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}; installs newer signed releases from the server by itself"
                 : "development build: does not update itself");
-            // competition files are prepared even while a table runs, except the files that table may be using
+            // a score file is swapped while no VPX is open, or right after its own save (SessionWatcher.MayTouch)
             var coordinator = new PinBot.Agent.Nvram.NvramCoordinator(Path.Combine(LocalState.Dir, "nvram"), maps,
                 nv => running?.MayTouch(nv) ?? !SessionWatcher.VpxRunning(), () => DateTime.UtcNow);
             running = new SessionWatcher(maps, inst, tables, state, coordinator, sync, sync is null ? null : outbox, updater, PinBot.Agent.Discovery.TableScriptCache.Default, library);
