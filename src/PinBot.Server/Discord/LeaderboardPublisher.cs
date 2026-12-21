@@ -304,7 +304,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     {
         var labels = await Players.CabinetLabelsAsync(conn); // shown by their owners' tags, e.g. [SKY]
         return
-        (await conn.QueryAsync<(string Id, string Name, DateTime? Seen, string? State, string? Detail)>("""
+        (await conn.QueryAsync<(string Id, string Name, DateTime? Seen, string? State, string? Detail)>($"""
             WITH game AS (
                 SELECT i.cabinet_id, bool_or(i.eligible) AS eligible, bool_or(i.reason = @rejected) AS rejected
                 FROM installation i LEFT JOIN rom_alias a ON a.rom_id = i.rom_id
@@ -316,7 +316,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
             FROM cabinet cab
             JOIN game g ON g.cabinet_id = cab.id AND (g.eligible OR g.rejected)
             LEFT JOIN competition_cabinet cc ON cc.cabinet_id = cab.id AND cc.competition_id = @Id
-            WHERE cab.revoked_at_utc IS NULL
+            WHERE {Players.TakesPart("cab")}
             ORDER BY cab.name
             """, new { c.Id, c.CanonicalGameId, rejected = PinBot.Contracts.CompetitionStates.RomRejected, refused = PinBot.Contracts.CompetitionStates.Refused }))
         .Select(r => new CabinetReadiness(labels.GetValueOrDefault(r.Id, r.Name), null, r.State, r.Detail, r.Seen is { } s && now - DateTime.SpecifyKind(s, DateTimeKind.Utc) < OnlineWithin))

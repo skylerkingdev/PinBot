@@ -94,8 +94,9 @@ could not be put back; the window says why.
 
 The command `"%LOCALAPPDATA%\PinBot\pinbot.exe" uninstall` does the same without asking.
 
-To remove everything, delete the folder `%LOCALAPPDATA%\PinBot` afterwards. Your VPin stays listed on the PinBot server
-until an admin removes it.
+To remove everything, delete the folder `%LOCALAPPDATA%\PinBot` afterwards. PinBot tells its server when it is removed,
+and your VPin is then no longer listed there. If the server could not be reached, it leaves the VPin out by itself
+after 30 days without contact.
 
 ## Tables
 

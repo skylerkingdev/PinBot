@@ -100,7 +100,7 @@ removing a VPin and grouping ROMs.
 | | |
 |---|---|
 | `POST /api/v1/admin/pairing-codes` | new pairing code |
-| `POST /api/v1/admin/cabinets/{id}/revoke` | remove a VPin (its credential stops working) |
+| `POST /api/v1/admin/cabinets/{id}/revoke` | remove a VPin (its credential stops working). Rarely needed: an uninstalled PinBot removes its VPin itself, and a VPin not seen for 30 days is left out of games and cards until it is seen again |
 | `GET /api/v1/admin/games` | games with an eligible table on at least one VPin |
 | `PUT /api/v1/admin/rom-aliases` | `{romToGame: {"afm_113": "attack-from-mars", …}}` (curated grouping) |
 | `PUT /api/v1/admin/members` | `{members: [{discordUserId, displayName, isBot}]}`; initials like `Name \| [ABC,XYZ]` |

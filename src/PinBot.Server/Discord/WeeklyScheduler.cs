@@ -46,9 +46,22 @@ public sealed class WeeklyScheduler(Db db, DiscordOptions discord, IDiscordApi a
     {
         var local = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, w.Zone);
         var date = local.Date.AddDays(-(((int)local.DayOfWeek - (int)w.Day + 7) % 7));
-        var slot = date + w.Time;
-        if (slot > local) slot = slot.AddDays(-7);
-        return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(slot, DateTimeKind.Unspecified), w.Zone);
+        var slot = SlotUtc(date + w.Time, w.Zone);
+        return slot > nowUtc ? SlotUtc(date.AddDays(-7) + w.Time, w.Zone) : slot;
+    }
+
+    /// <summary>
+    /// A slot's wall-clock time as one moment. On the day the clocks go forward its hour may not exist: the slot is
+    /// then when the clocks get there (an hour later on the wall). On the day they go back its hour comes twice: the
+    /// slot is the first time, and the second starts nothing.
+    /// </summary>
+    static DateTime SlotUtc(DateTime wall, TimeZoneInfo zone)
+    {
+        wall = DateTime.SpecifyKind(wall, DateTimeKind.Unspecified);
+        for (int i = 0; i < 3 && zone.IsInvalidTime(wall); i++) wall = wall.AddHours(1);
+        return zone.IsAmbiguousTime(wall)
+            ? DateTime.SpecifyKind(wall - zone.GetAmbiguousTimeOffsets(wall).Max(), DateTimeKind.Utc)
+            : TimeZoneInfo.ConvertTimeToUtc(wall, zone);
     }
 
     /// <summary>The first slot at or after <paramref name="notBeforeUtc"/> (DST-safe: computed in local time).</summary>

@@ -64,10 +64,10 @@ public static class Competitions
     /// <param name="viewer">the Discord member the list is for: in a large community the count says whether one of the cabinets is theirs</param>
     public static async Task<List<GameInfo>> EligibleGamesAsync(NpgsqlConnection conn, string? viewer = null)
     {
-        var rows = (await conn.QueryAsync<(string Game, string Rom, string Table, string Cabinet, string? OwnerId)>("""
+        var rows = (await conn.QueryAsync<(string Game, string Rom, string Table, string Cabinet, string? OwnerId)>($"""
             SELECT COALESCE(a.canonical_game_id, i.rom_id), i.rom_id, i.table_name, i.cabinet_id, c.paired_by
             FROM installation i
-            JOIN cabinet c ON c.id = i.cabinet_id AND c.revoked_at_utc IS NULL
+            JOIN cabinet c ON c.id = i.cabinet_id AND {Players.TakesPart("c")}
             LEFT JOIN rom_alias a ON a.rom_id = i.rom_id
             WHERE i.eligible
             """)).ToList();

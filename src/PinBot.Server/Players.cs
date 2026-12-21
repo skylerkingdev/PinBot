@@ -44,6 +44,17 @@ public static partial class Players
         """;
 
     /// <summary>
+    /// SQL for "this cabinet takes part": not revoked, and seen within 30 days of the cabinet seen most recently. A
+    /// VPin that was given away, reinstalled or switched off for good drops out of the games, of "all" and of the
+    /// cards by itself, and is back the moment it is seen again. Nothing is deleted and nothing runs on a schedule;
+    /// it is worked out when asked, from the cabinets' own times (so it needs no clock of its own).
+    /// </summary>
+    internal static string TakesPart(string cabinet) => $"""
+        ({cabinet}.revoked_at_utc IS NULL AND COALESCE({cabinet}.last_seen_at_utc, {cabinet}.paired_at_utc) >
+            (SELECT max(COALESCE(x.last_seen_at_utc, x.paired_at_utc)) FROM cabinet x WHERE x.revoked_at_utc IS NULL) - interval '30 days')
+        """;
+
+    /// <summary>
     /// How each cabinet is shown in Discord: its owner's tag, e.g. "[SKY]" (members know each other's tags, not their
     /// PCs' names), with the PC name added when one member has several cabinets; the PC name when no tag is known. The
     /// tag is the owner's current one (from member sync, else from pairing time).

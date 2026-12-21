@@ -382,7 +382,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             Log.Error("Some original NVRAM could not be restored (above), so PinBot stays installed. Nothing was deleted.");
             return 1;
         }
-        LocalState.Update(s => { s.Server = null; s.Competitions = []; });
+        bool? told = LocalState.Load().Server is { } link ? Setup.Unpair(link) : null;
+        LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; });
         Setup.RemoveShortcuts();
         var (inst, _, _) = Discover();
         foreach (var folder in VpxPlugin.Targets(inst.Setups).Where(VpxPlugin.IsOurs))
@@ -394,6 +395,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             if (VpxPlugin.RemoveSetting(ini) is { } why)
                 Log.Warn($"[{VpxPlugin.Section}] could not be removed from {ini} ({why}): it is harmless without the plugin, or delete that section yourself with VPX closed");
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
+        if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");
+        else if (told == false) Log.Out("The server could not be told. It leaves this VPin out by itself after 30 days without contact.");
         Log.Out($"Its files (program, logs, NVRAM backups) are in {LocalState.Dir}; delete that folder to remove everything.");
         return 0;
     }

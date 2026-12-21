@@ -142,6 +142,72 @@ public class AgentServerTests
     }
 }
 
+/// <summary>VPins that stop coming, are removed, or are paired again.</summary>
+public class LeavingTests
+{
+    static async Task<List<GameInfo>> Games(TestServer s) => (await s.Admin.GetFromJsonAsync<List<GameInfo>>($"{ApiV1.Prefix}/admin/games"))!;
+    static async Task<HttpStatusCode> Seen(HttpClient cab) => (await cab.GetAsync($"{ApiV1.Prefix}/agent/competitions")).StatusCode;
+
+    [Fact]
+    public async Task A_VPin_not_seen_for_30_days_is_left_out_and_comes_back_by_itself()
+    {
+        await using var s = await TestServer.StartAsync();
+        var (_, gone, _) = await s.PairCabinetAsync("Gone", TestServer.Table("afm_113b", "Attack from Mars"), TestServer.Table("mm_109c", "Medieval Madness"));
+        var (_, here, _) = await s.PairCabinetAsync("Here", TestServer.Table("afm_113b", "Attack from Mars"));
+        Assert.Equal(2, (await Games(s)).Count);
+
+        s.Clock.Advance(TimeSpan.FromDays(29));
+        Assert.Equal(HttpStatusCode.OK, await Seen(here));
+        Assert.Equal(2, (await Games(s)).Count);
+
+        // past 30 days: the game only the absent VPin has is no longer offered, and "all" means the VPins that come
+        s.Clock.Advance(TimeSpan.FromDays(2));
+        Assert.Equal(HttpStatusCode.OK, await Seen(here));
+        var game = Assert.Single(await Games(s));
+        Assert.Equal(("afm_113b", 1, (string?)null), (game.CanonicalGameId, game.Cabinets, game.Where));
+
+        // seen again: back, with nothing to do
+        Assert.Equal(HttpStatusCode.OK, await Seen(gone));
+        Assert.Equal(2, (await Games(s)).Count);
+
+        // a community where nobody came for a long time loses nothing: it is measured against the VPin seen last
+        s.Clock.Advance(TimeSpan.FromDays(90));
+        Assert.Equal(2, (await Games(s)).Count);
+    }
+
+    [Fact]
+    public async Task A_PinBot_that_is_removed_says_so_and_one_paired_again_stays_the_same_VPin()
+    {
+        await using var s = await TestServer.StartAsync();
+        var (id, cab, credential) = await s.PairCabinetAsync("VPin", TestServer.Table("afm_113b"));
+        async Task<PairRedeemResponse> Pair(string? replaces)
+        {
+            var code = await (await s.Admin.PostAsync($"{ApiV1.Prefix}/admin/pairing-codes", null)).Content.ReadFromJsonAsync<CreatePairingCodeResponse>();
+            var r = await s.Client().PostAsJsonAsync($"{ApiV1.Prefix}/pair/redeem", new PairRedeemRequest(code!.Code, "VPin again", replaces));
+            r.EnsureSuccessStatusCode();
+            return (await r.Content.ReadFromJsonAsync<PairRedeemResponse>())!;
+        }
+
+        // paired again by the PinBot that holds its credential: the same VPin, its tables still there, the old credential void
+        var again = await Pair(credential);
+        Assert.Equal(id, again.CabinetId);
+        Assert.NotEqual(credential, again.Credential);
+        Assert.Equal(HttpStatusCode.Unauthorized, await Seen(cab));
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM cabinet"));
+        Assert.Single(await Games(s));
+
+        // a credential this server never gave (another server's, or made up) replaces nothing: a new VPin
+        Assert.NotEqual(id, (await Pair("not-a-credential")).CabinetId);
+
+        // PinBot removed from its PC: no longer listed, and its credential opens nothing
+        var mine = s.Client(again.Credential);
+        Assert.Equal(HttpStatusCode.NoContent, (await mine.DeleteAsync($"{ApiV1.Prefix}/agent/cabinet")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, await Seen(mine));
+        Assert.Empty(await Games(s));
+        Assert.NotEqual(id, (await Pair(again.Credential)).CabinetId); // and it brings nothing back
+    }
+}
+
 public class RevisionTests
 {
     [Fact]

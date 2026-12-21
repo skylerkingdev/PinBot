@@ -34,8 +34,25 @@ public static class Endpoints
                 "UPDATE pairing_code SET used_at_utc = @now WHERE code_hash = @codeHash AND used_at_utc IS NULL AND expires_at_utc > @now",
                 new { now, codeHash }, tx);
             if (claimed == 0) return Results.Problem("pairing code is invalid, expired or already used", statusCode: 403);
-            var id = "cab-" + Guid.NewGuid().ToString("N")[..10];
             var credential = Security.NewCredential();
+            // A PinBot that is paired again shows the credential it has: that is this very VPin, for certain, so it
+            // stays the VPin it was (its scores, its place in the library) with a new credential, and no second one
+            // appears. Only for the member who paired it before (or a VPin from before pairing went through Discord).
+            string? id = req.Replaces is not { Length: > 0 and <= 200 } old ? null : await conn.ExecuteScalarAsync<string?>("""
+                UPDATE cabinet c SET credential_hash = @hash, name = @name, paired_at_utc = @now, last_seen_at_utc = @now,
+                                     paired_by = p.created_by, paired_by_name = p.created_by_name
+                FROM pairing_code p
+                WHERE p.code_hash = @codeHash AND c.credential_hash = @oldHash AND c.revoked_at_utc IS NULL
+                  AND (c.paired_by IS NULL OR c.paired_by IS NOT DISTINCT FROM p.created_by)
+                RETURNING c.id
+                """, new { name = req.CabinetName.Trim(), hash = Security.Sha256(credential), oldHash = Security.Sha256(old), now, codeHash }, tx);
+            if (id is not null)
+            {
+                await conn.ExecuteAsync("UPDATE pairing_code SET cabinet_id = @id WHERE code_hash = @codeHash", new { id, codeHash }, tx);
+                await tx.CommitAsync();
+                return Results.Ok(new PairRedeemResponse(id, credential));
+            }
+            id = "cab-" + Guid.NewGuid().ToString("N")[..10];
             await conn.ExecuteAsync("""
                 INSERT INTO cabinet (id, name, credential_hash, paired_at_utc, paired_by, paired_by_name)
                 SELECT @id, @name, @hash, @now, created_by, created_by_name FROM pairing_code WHERE code_hash = @codeHash
@@ -46,6 +63,15 @@ public static class Endpoints
         }).RequireRateLimiting("pairing");
 
         var agent = app.MapGroup($"{ApiV1.Prefix}/agent").AddEndpointFilter(Security.RequireCabinet);
+
+        // PinBot being removed from its PC says goodbye: the VPin is no longer listed, and its credential is void
+        agent.MapDelete("/cabinet", async (HttpContext ctx, Db db, Discord.LeaderboardPublisher publisher) =>
+        {
+            await using var conn = await db.OpenAsync();
+            await conn.ExecuteAsync("UPDATE cabinet SET revoked_at_utc = @now WHERE id = @id AND revoked_at_utc IS NULL", new { id = ctx.CabinetId(), now = ctx.Now() });
+            publisher.Wake();
+            return Results.NoContent();
+        });
 
         agent.MapPut("/inventory", async (InventoryRequest req, HttpContext ctx, Db db, Discord.LeaderboardPublisher publisher) =>
         {
