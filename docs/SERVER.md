@@ -82,6 +82,7 @@ they share one memory map. The list is generated from the pinned maps (`tools/Pi
 | `PUT /api/v1/agent/library/upload/{sha256}?offset=N` | curator's VPin only: one part (at most 16 MB) of a file that list names, at the place where the server's copy stops; 409 with that place otherwise. A whole file is kept only if its content matches its hash |
 | `PUT /api/v1/agent/library/list` | curator's VPin only: publishes the signed list once the server has every file it names. Files the list no longer names are removed |
 | `GET /api/v1/agent/library/file/{sha256}` | a file of the current list, with `Range` to continue a download |
+| `GET /api/v1/agent/library/installs`, `PUT …/installs/{id}` | followers only: what the member said yes to in Discord (the curator's version of tables they changed, a list's changes in manual mode, an undo), and the VPin's answer when it is done |
 | `PUT /api/v1/agent/library/report` | what a follower's VPin found and did, or why the curator's VPin held a list back |
 
 On the VPin, the agent keeps the waiting request open, so a new competition arrives within seconds; if that connection

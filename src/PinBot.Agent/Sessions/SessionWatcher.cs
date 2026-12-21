@@ -320,7 +320,38 @@ public sealed partial class SessionWatcher(
         var comps = LocalState.Load().Competitions;
         nvram.Tick(comps);
         _readinessChanged = true;
-        _nextTick = NextTick(comps, nvram.LoadEntries().Where(e => MayTouch(e.NvPath)), DateTime.UtcNow);
+        var entries = nvram.LoadEntries();
+        _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), DateTime.UtcNow);
+        // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
+        // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
+        library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)
+            .Concat(comps.Where(c => DateTime.UtcNow < c.EffectiveEndUtc).Select(c => c.Rom)));
+    }
+
+    /// <summary>
+    /// A table file the library replaced, removed or moved: the ROM and NVRAM file PinBot saw the old file use are
+    /// forgotten, or go with the file when it only moved, and the table is read again. Done here, in the loop that
+    /// owns this state; the library's task only says what it changed.
+    /// </summary>
+    void ApplyLibraryChanges()
+    {
+        if (library is not { HasTableChanges: true }) return;
+        try
+        {
+            foreach (var (from, to) in library.TakeTableChanges())
+            {
+                if (state.Observed.Remove(from, out var seen) && to is not null) state.Observed[to] = seen;
+                LocalState.Update(st =>
+                {
+                    if (!st.Observed.Remove(from, out var kept)) return false; // nothing was remembered: no disk write
+                    if (to is not null) st.Observed[to] = kept;
+                    return true;
+                });
+                _tablesToRead[from] = 0;
+                if (to is not null) _tablesToRead[to] = 0;
+            }
+        }
+        catch (IOException ex) { Log.Warn($"[library] what PinBot remembered about a changed table was not updated: {ex.Message}"); }
     }
 
     /// <summary>The next moment the coordinator has something to do on its own: a competition starts or ends, or it retries.</summary>
@@ -641,6 +672,7 @@ public sealed partial class SessionWatcher(
                 if (ended.Count + games > 0) await MaybeSyncAsync(now: true, ct); // upload the game's results at once
                 // idle (no VPX, or each one on its wheel): each step checks in-memory flags first and touches disk or
                 // network only when due
+                ApplyLibraryChanges();
                 RefreshTables();
                 await MaybeSyncAsync(now: false, ct);
                 MaybeInstallPlugin();

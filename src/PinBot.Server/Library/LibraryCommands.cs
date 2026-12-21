@@ -53,6 +53,8 @@ public static class LibraryCommands
     {
         if (id == LibraryService.KeepButton) return "The library stays as it is. Put the tables back and the curator's VPin carries on by itself.";
         if (id.Split(':') is ["lib", "publish", var sha]) return await library.ConfirmAsync(conn, sha, userId);
+        if (id.Split(':') is ["lib", "go" or "no" or "undo", var n] parts && long.TryParse(n, out var install))
+            return await library.AnswerAsync(conn, parts[1], install, userId, now);
         return "This can't be answered any more.";
     }
 
@@ -111,7 +113,7 @@ public static class LibraryCommands
                 var n = await library.FollowAsync(conn, userId, choice, now);
                 saved = n == 0 ? "Your VPin is the curator's: it is the library, so it has nothing to follow.\n"
                     : choice == "manual"
-                        ? "✅ Following. PinBot asks you here in Discord before your VPin gets or changes tables.\n"
+                        ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables.\n"
                         : "✅ Following. Your VPin gets the library's tables by itself when no table is running. A table you changed yourself is never replaced without asking.\n";
             }
             else if (choice == "stop")

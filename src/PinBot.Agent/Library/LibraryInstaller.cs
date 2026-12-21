@@ -9,6 +9,9 @@ namespace PinBot.Agent.Library;
 /// <param name="Table">the place of the table (.vpx) it belongs to</param>
 public sealed record PlacedFile(string Sha256, long Size, long Modified, string Role, string Table, bool Adopted, DateTime AtUtc);
 
+/// <summary>A file an install replaced (its backup), removed (its backup) or added (no backup): enough to take the install back.</summary>
+public sealed record UndoFile(string Dest, string? Backup);
+
 /// <summary>
 /// Every file the library placed or adopted on this VPin (library-files.json). The library only ever changes or removes
 /// these, and only while they still are what it placed: anything else is the member's own.
@@ -20,6 +23,8 @@ public sealed class LibraryRecords
     public List<string> BackupDirs { get; set; } = [];
     /// <summary>Downloads under way (<c>*.pinbot-tmp</c>): removed when their table is no longer wanted.</summary>
     public List<string> Tmp { get; set; } = [];
+    /// <summary>For the last installs the member said yes to in Discord (by the server's id): what Undo puts back.</summary>
+    public Dictionary<long, List<UndoFile>> Undo { get; set; } = [];
 
     public static string FilePath => Path.Combine(LocalState.Dir, "library-files.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
@@ -110,6 +115,32 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     readonly string _root = Path.GetFullPath(root).TrimEnd('\\');
     string? _stamp;
 
+    /// <summary>After a pass: for each table installed over the member's own (its place), what that changed.</summary>
+    public Dictionary<string, List<UndoFile>> Replaced { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>After a pass: the tables (their places) that could not be installed this time.</summary>
+    public HashSet<string> Failed { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Takes an install back: the curator's files go to the backups and the member's own come back from them. The
+    /// table is the member's own again. Nothing is touched when a backup is gone (they are kept for a limited time).
+    /// </summary>
+    public void Undo(IReadOnlyList<UndoFile> files)
+    {
+        if (files.FirstOrDefault(f => f.Backup is not null && !File.Exists(f.Backup)) is { } gone)
+            throw new IOException($"the backup of {Path.GetFileName(gone.Dest)} is no longer there");
+        try
+        {
+            foreach (var f in files)
+            {
+                if (File.Exists(f.Dest)) Backup(f.Dest);
+                records.Files.Remove(f.Dest);
+                if (f.Backup is not null) File.Move(f.Backup, f.Dest);
+                if (Path.GetExtension(f.Dest).Equals(".vpx", StringComparison.OrdinalIgnoreCase)) TableChanged?.Invoke(f.Dest, null);
+            }
+        }
+        finally { records.Save(); }
+    }
+
     enum Found { Missing, Same, Ours, Theirs }
     enum Kind { Same, Get, Update, Own }
 
@@ -129,6 +160,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         public Kind Kind;
         public List<Item> Place = [];
         public List<string> Retire = [];
+        public List<(string Path, string Backup)> Retired = [];
         public string Place0 => Table.Files.First(f => f.Role == LibraryRoles.Table).Place;
     }
 
@@ -242,6 +274,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 try
                 {
                     bool moved = await PlaceAsync(plan, wanted, used, ct);
+                    // the member said yes to this one: what it changed is kept, so they can take it back
+                    if (force)
+                        Replaced[plan.Place0] = plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
+                            .Concat(plan.Retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList();
                     if (plan.Kind == Kind.Get && !moved) added++;
                     else if (plan.Kind == Kind.Update) updated++;
                     same++;
@@ -249,6 +285,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
                 {
                     // this table waits (a full disk, a file in use, a download that did not match); the others go on
+                    Failed.Add(plan.Place0);
                     problem ??= $"{t.Name}: {ex.Message}";
                     _later = true;
                     if (plan.Kind == Kind.Get) toGet++; else if (plan.Kind == Kind.Update) differ++; else same++;
@@ -373,6 +410,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             else if (item.Replace) TableChanged?.Invoke(item.Dest, null);
         }
         foreach (var (path, _) in retired) records.Files.Remove(path);
+        plan.Retired = retired;
         records.Save();
         return movedOnly;
     }

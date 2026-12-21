@@ -43,8 +43,10 @@ public enum PublishResult { Stored, Off, NotCurator, Invalid, BadSignature, NotN
 /// leaves Library off without touching anything else.
 /// </summary>
 public sealed class LibraryService(Db db, CompetitionChanges changes, LibraryStorage storage, IDiscordApi api, DiscordOptions discord,
-    ILogger<LibraryService> log) : BackgroundService
+    TimeProvider clock, ILogger<LibraryService> log) : BackgroundService
 {
+    /// <summary>A question nobody answered is closed after this long.</summary>
+    public static readonly TimeSpan AskFor = TimeSpan.FromDays(14);
     /// <summary>The largest list accepted (its JSON text). A few thousand tables are well under 2 MB.</summary>
     public const int MaxListChars = 8 * 1024 * 1024;
     public const int MaxTables = 5000;
@@ -168,6 +170,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
         await using var tx = await conn.BeginTransactionAsync();
         var dropped = await conn.ExecuteAsync("DELETE FROM library_list WHERE cabinet_id <> @cabinet", new { cabinet = cabinet ?? "" }, tx);
         if (cabinet is not null) await conn.ExecuteAsync("DELETE FROM library_follow WHERE cabinet_id = @cabinet", new { cabinet }, tx);
+        // what members were asked belongs to the list that is gone
+        if (dropped > 0 || cabinet is null) await conn.ExecuteAsync("DELETE FROM library_install", transaction: tx);
         await conn.ExecuteAsync("""
             INSERT INTO setting (key, value) VALUES (@curatorKey, @curator), (@holdKey, ''), (@holdShaKey, ''), (@askedKey, ''), (@confirmedKey, '')
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
@@ -197,6 +201,9 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
 
     public async Task<int> UnfollowAsync(NpgsqlConnection conn, string userId)
     {
+        await conn.ExecuteAsync($"""
+            DELETE FROM library_install i USING cabinet c WHERE c.id = i.cabinet_id AND {Players.OwnerOf("c")} = @userId
+            """, new { userId });
         var n = await conn.ExecuteAsync($"""
             DELETE FROM library_follow f USING cabinet c WHERE c.id = f.cabinet_id AND {Players.OwnerOf("c")} = @userId
             """, new { userId });
@@ -348,6 +355,161 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             added = Math.Clamp(r.Added, 0, MaxTables), updated = Math.Clamp(r.Updated, 0, MaxTables), removed = Math.Clamp(r.Removed, 0, MaxTables),
         });
         if (r.Added > 0 || r.Updated > 0 || r.Removed > 0) Wake();
+        if (problem is null) await OfferAsync(conn, cabinet, r, now);
+    }
+
+    // ---------------- what a member is asked first ----------------
+
+    sealed record OwnTable(string Place, string Name, string Sha);
+
+    static readonly System.Text.Json.JsonSerializerOptions Web = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    static List<OwnTable> Tables(string json) => System.Text.Json.JsonSerializer.Deserialize<List<OwnTable>>(json, Web) ?? [];
+
+    /// <summary>
+    /// From a follower's report: tables the member changed themselves, of which the library has another version, are
+    /// offered once per version; in manual mode the changes of a new list are offered once per list.
+    /// </summary>
+    async Task OfferAsync(NpgsqlConnection conn, string cabinet, LibraryReport r, DateTime now)
+    {
+        var own = (r.Own ?? []).Where(o => o is { Place.Length: > 0 and <= 400, Name.Length: <= 200 } && LibraryStorage.IsHash(o.Sha256))
+            .Take(MaxTables).ToList();
+        if (own.Count > 0)
+        {
+            var asked = (await conn.QueryAsync<string>("SELECT tables::text FROM library_install WHERE cabinet_id = @cabinet AND kind = 'own'", new { cabinet }))
+                .SelectMany(Tables).Select(t => (t.Place.ToLowerInvariant(), t.Sha)).ToHashSet();
+            var fresh = own.Where(o => !asked.Contains((o.Place.ToLowerInvariant(), o.Sha256))).Select(o => new OwnTable(o.Place, o.Name, o.Sha256)).ToList();
+            if (fresh.Count > 0)
+            {
+                await conn.ExecuteAsync("""
+                    INSERT INTO library_install (cabinet_id, kind, tables, state, created_at_utc) VALUES (@cabinet, 'own', @tables::jsonb, 'new', @now)
+                    """, new { cabinet, tables = System.Text.Json.JsonSerializer.Serialize(fresh, Web), now });
+                Wake();
+            }
+        }
+        if (r.Waiting > 0 && _state.Followers.GetValueOrDefault(cabinet) == "manual")
+        {
+            // a newer list replaces a question about an older one
+            await conn.ExecuteAsync("""
+                UPDATE library_install SET state = 'expired', decided_at_utc = @now
+                WHERE cabinet_id = @cabinet AND kind = 'changes' AND number < @Number AND state IN ('new', 'asked', 'pending')
+                """, new { cabinet, r.Number, now });
+            var added = await conn.ExecuteAsync("""
+                INSERT INTO library_install (cabinet_id, kind, number, waiting, state, created_at_utc)
+                SELECT @cabinet, 'changes', @Number, @waiting, 'new', @now
+                WHERE NOT EXISTS (SELECT 1 FROM library_install WHERE cabinet_id = @cabinet AND kind = 'changes' AND number = @Number)
+                """, new { cabinet, r.Number, waiting = Math.Clamp(r.Waiting, 0, MaxTables), now });
+            if (added > 0) Wake();
+        }
+    }
+
+    /// <summary>What a follower's VPin is to do now: what its member said yes to and it has not answered yet.</summary>
+    public async Task<LibraryInstallsResponse> InstallsAsync(NpgsqlConnection conn, string cabinet)
+    {
+        var rows = await conn.QueryAsync<(long Id, string Kind, string Tables, long Number, string State)>("""
+            SELECT id, kind, tables::text, number, state FROM library_install WHERE cabinet_id = @cabinet AND state IN ('pending', 'undo') ORDER BY id
+            """, new { cabinet });
+        return new(rows.Select(r => new LibraryInstall(r.Id,
+            r.State == "undo" ? LibraryInstallModes.Undo : r.Kind == "own" ? LibraryInstallModes.Own : LibraryInstallModes.Changes,
+            Tables(r.Tables).Select(t => t.Place).ToList(), r.Number)).ToList());
+    }
+
+    /// <summary>The VPin's answer: done, or why not. Its member is told once.</summary>
+    public async Task<bool> InstalledAsync(NpgsqlConnection conn, string cabinet, long id, LibraryInstallResult result, DateTime now)
+    {
+        var detail = Short(result.Message);
+        var n = await conn.ExecuteAsync("""
+            UPDATE library_install SET detail = @detail, told = false, decided_at_utc = @now,
+                state = CASE WHEN state = 'undo' THEN (CASE WHEN @Ok THEN 'undone' ELSE 'failed' END)
+                             WHEN @Ok THEN 'installed' WHEN @stale THEN 'expired' ELSE 'failed' END
+            WHERE id = @id AND cabinet_id = @cabinet AND state IN ('pending', 'undo')
+            """, new { id, cabinet, detail, now, result.Ok, stale = detail == "stale" });
+        if (n > 0) Wake();
+        return n > 0;
+    }
+
+    public const string GoButton = "lib:go", NoButton = "lib:no", UndoButton = "lib:undo";
+
+    /// <summary>Install, Not now or Undo on one of the library's questions. Returns what the message becomes.</summary>
+    public async Task<string> AnswerAsync(NpgsqlConnection conn, string action, long id, string userId, DateTime now)
+    {
+        var row = await conn.QueryFirstOrDefaultAsync<(string Cabinet, string? Owner)?>(
+            $"SELECT i.cabinet_id, {Players.OwnerOf("c")} FROM library_install i JOIN cabinet c ON c.id = i.cabinet_id WHERE i.id = @id", new { id });
+        if (row is not { } r || r.Owner != userId) return "This can't be answered any more.";
+        if (!_state.Followers.ContainsKey(r.Cabinet)) return "Your VPin doesn't follow the library any more.";
+        var (from, to, kinds) = action switch
+        {
+            "go" => ("asked", "pending", new[] { "own", "changes" }),
+            "no" => ("asked", "declined", new[] { "own", "changes" }),
+            _ => ("installed", "undo", new[] { "own" }),
+        };
+        var n = await conn.ExecuteAsync("""
+            UPDATE library_install SET state = @to, decided_at_utc = @now, told = false WHERE id = @id AND state = @from AND kind = ANY(@kinds)
+            """, new { id, from, to, kinds, now });
+        if (n == 0) return "This was already answered.";
+        if (action == "no") return "Left as it is. `/pinbot library` shows how your VPin compares with the library.";
+        await AnsweredAsync(conn); // the VPin's waiting request carries a new note: it looks within seconds
+        return action == "go"
+            ? "✅ Your VPin installs it the next time no table is running."
+            : "↩️ Your VPin puts your own version back the next time no table is running.";
+    }
+
+    static JsonArray Buttons(params (string Label, int Style, string Id)[] buttons) => new(new JsonObject
+    {
+        ["type"] = 1,
+        ["components"] = new JsonArray(buttons.Select(b => (JsonNode)new JsonObject { ["type"] = 2, ["style"] = b.Style, ["label"] = b.Label, ["custom_id"] = b.Id }).ToArray()),
+    });
+
+    /// <summary>"**Attack from Mars**" or "3 tables: **A**, **B**, **C**" (at most ten named).</summary>
+    static string Named(List<OwnTable> tables) => tables.Count == 1
+        ? $"**{Interactions.Md(tables[0].Name)}**"
+        : $"{tables.Count} tables: " + string.Join(", ", tables.Take(10).Select(t => $"**{Interactions.Md(t.Name)}**")) + (tables.Count > 10 ? $" and {tables.Count - 10} more" : "");
+
+    /// <summary>Asks what is new, tells what was done, and closes questions nobody answered.</summary>
+    async Task<bool> InstallNoticesAsync(NpgsqlConnection conn, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        await conn.ExecuteAsync("UPDATE library_install SET state = 'expired', decided_at_utc = @now WHERE state = 'asked' AND created_at_utc < @old",
+            new { now, old = now - AskFor });
+        var rows = (await conn.QueryAsync<(long Id, string Name, string? Owner, string Kind, string Tables, int Waiting, string State, string? Detail)>($"""
+            SELECT i.id, c.name, {Players.OwnerOf("c")}, i.kind, i.tables::text, i.waiting, i.state, i.detail
+            FROM library_install i JOIN cabinet c ON c.id = i.cabinet_id
+            WHERE i.state = 'new' OR (NOT i.told AND i.state IN ('installed', 'failed', 'undone'))
+            ORDER BY i.id
+            """)).ToList();
+        foreach (var r in rows)
+        {
+            var cab = $"**{Interactions.Md(r.Name)}**";
+            var tables = Tables(r.Tables);
+            JsonObject? message = (r.State, r.Kind) switch
+            {
+                ("new", "own") => new JsonObject
+                {
+                    ["content"] = $"📚 {cab}: the library has another version of {Named(tables)}. You changed {(tables.Count == 1 ? "this table" : "these tables")} yourself, " +
+                                  $"so PinBot left {(tables.Count == 1 ? "it" : "them")} alone. Install the curator's version? Yours goes to the backups on your VPin, and you can undo it.",
+                    ["components"] = Buttons(("Install", 1, $"{GoButton}:{r.Id}"), ("Not now", 2, $"{NoButton}:{r.Id}")),
+                },
+                ("new", _) => new JsonObject
+                {
+                    ["content"] = $"📚 {cab}: the library changed. {r.Waiting} table{(r.Waiting == 1 ? "" : "s")} would be added, updated or removed on your VPin " +
+                                  "(removed tables go to its backups). Install now?",
+                    ["components"] = Buttons(("Install", 1, $"{GoButton}:{r.Id}"), ("Not now", 2, $"{NoButton}:{r.Id}")),
+                },
+                ("installed", "own") => new JsonObject
+                {
+                    ["content"] = $"📚 {cab}: installed the curator's version of {Named(tables)}.",
+                    ["components"] = Buttons(("Undo", 2, $"{UndoButton}:{r.Id}")),
+                },
+                ("failed", _) => new JsonObject { ["content"] = $"📚 {cab}: that could not be done: {Interactions.Md(r.Detail ?? "no reason given")}. Nothing was changed." },
+                ("undone", _) => new JsonObject { ["content"] = $"📚 {cab}: your own version of {Named(tables)} is back." },
+                _ => null, // manual changes that were installed: the "added 2 tables, updated 1" message says it
+            };
+            if (message is not null && r.Owner is not null && await DmAsync(r.Owner, message, ct) is false) return false;
+            await conn.ExecuteAsync("""
+                UPDATE library_install SET told = true, state = CASE WHEN state = 'new' THEN 'asked' ELSE state END WHERE id = @Id
+                """, new { r.Id });
+        }
+        return true;
     }
 
     // ---------------- the library's own direct messages ----------------
@@ -385,6 +547,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
                 }, ct) is not false)
                 await Settings.SetAsync(conn, Settings.LibraryHoldAsked, holdSha);
         }
+
+        if (!await InstallNoticesAsync(conn, ct)) return;
 
         // what each follower's VPin did, and a changed curator key
         var rows = (await conn.QueryAsync<(string Cabinet, string Name, string? Owner, int Added, int Updated, int Removed, string? KeyNotice)>($"""
@@ -516,6 +680,23 @@ public static class LibraryEndpoints
             if (state.RoleOf(ctx.CabinetId()) is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!state.Files.TryGetValue(sha, out var size) || service.Storage.PathOf(sha, size) is not { } path) return Results.NotFound();
             return Results.File(path, "application/octet-stream", enableRangeProcessing: true);
+        });
+
+        // what this follower's member said yes to in Discord, and the VPin's answer when it is done
+        library.MapGet("/installs", async (HttpContext ctx, Db db, LibraryService service) =>
+        {
+            if (!service.Current.On) return Results.NotFound();
+            if (service.Current.RoleOf(ctx.CabinetId()) != LibraryVPin.Follower) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            await using var conn = await db.OpenAsync();
+            return Results.Ok(await service.InstallsAsync(conn, ctx.CabinetId()));
+        });
+
+        library.MapPut("/installs/{id:long}", async (long id, LibraryInstallResult req, HttpContext ctx, Db db, LibraryService service, TimeProvider clock) =>
+        {
+            if (!service.Current.On) return Results.NotFound();
+            if (service.Current.RoleOf(ctx.CabinetId()) != LibraryVPin.Follower) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            await using var conn = await db.OpenAsync();
+            return await service.InstalledAsync(conn, ctx.CabinetId(), id, req, clock.GetUtcNow().UtcDateTime) ? Results.NoContent() : Results.NotFound();
         });
 
         library.MapPut("/report", async (LibraryReport req, HttpContext ctx, Db db, LibraryService service, TimeProvider clock) =>

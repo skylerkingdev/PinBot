@@ -102,12 +102,23 @@ public sealed record LibraryNeed(string Sha256, long Size, long Have);
 /// <summary>How much of a file the server has after a part arrived, or when a part did not fit where it was sent.</summary>
 public sealed record LibraryPartResult(long Have);
 
-/// <summary>
-/// Something the member said yes to in Discord. Mode "table": install the library's version of the member's own table
-/// <paramref name="Table"/> (its place), exactly the .vpx <paramref name="Content"/> (SHA-256). Mode "batch": install
-/// what list number <paramref name="Content"/> changed (a follower in manual mode). An undo names the install it takes back.
-/// </summary>
-public sealed record LibraryInstall(long Id, string Mode, string Table, string Content, long? UndoOf = null);
+/// <summary>What a member said yes to in Discord, for their VPin to do when no table runs (docs/LIBRARY.md).</summary>
+public static class LibraryInstallModes
+{
+    /// <summary>Install the curator's version of these tables (their places), over the member's own.</summary>
+    public const string Own = "own";
+    /// <summary>A follower in manual mode: install what list <see cref="LibraryInstall.Number"/> changed.</summary>
+    public const string Changes = "changes";
+    /// <summary>Put the member's own version of the tables of install <see cref="LibraryInstall.Id"/> back.</summary>
+    public const string Undo = "undo";
+}
+
+public sealed record LibraryInstall(long Id, string Mode, IReadOnlyList<string> Places, long Number);
+
+public sealed record LibraryInstallsResponse(IReadOnlyList<LibraryInstall> Installs);
+
+/// <summary>What became of it on the VPin. Not sent while it is still trying (a table running, a download that stopped).</summary>
+public sealed record LibraryInstallResult(bool Ok, string? Message = null);
 
 public static partial class UpdateSigning
 {

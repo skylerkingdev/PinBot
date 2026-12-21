@@ -91,10 +91,32 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     /// <summary>Files go up and come down in pieces this size: each is one short request, and a table can start between any two.</summary>
     public const int PartBytes = 4 * 1024 * 1024;
 
-    /// <summary>Set by the watcher: a ROM whose NVRAM is prepared for a competition here is not replaced meanwhile.</summary>
+    /// <summary>
+    /// Whether a ROM's <c>.zip</c> must not be replaced now. By default: while a competition on this VPin uses that ROM,
+    /// as the session loop last said (<see cref="SetHeldRoms"/>), and every ROM until it has said so once.
+    /// </summary>
     public Func<string, bool>? RomHeld { get; set; }
-    /// <summary>Set by the watcher: a table file was replaced, removed or moved; what PinBot remembered about it goes with it.</summary>
+    /// <summary>
+    /// A table file was replaced or removed (no new place), or moved. By default the change is kept for the session
+    /// loop (<see cref="TakeTableChanges"/>), which alone changes what PinBot remembers about a table.
+    /// </summary>
     public Action<string, string?>? TableChanged { get; set; }
+
+    volatile IReadOnlySet<string>? _heldRoms;
+    readonly System.Collections.Concurrent.ConcurrentQueue<(string From, string? To)> _tableChanges = new();
+
+    /// <summary>From the session loop: the ROMs a competition on this VPin uses now (its high-score file is prepared, or about to be).</summary>
+    public void SetHeldRoms(IEnumerable<string> roms) => _heldRoms = roms.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    public bool HasTableChanges => !_tableChanges.IsEmpty;
+
+    /// <summary>For the session loop: the table files the library replaced, removed or moved since it last asked.</summary>
+    public List<(string From, string? To)> TakeTableChanges()
+    {
+        var taken = new List<(string, string?)>();
+        while (_tableChanges.TryDequeue(out var change)) taken.Add(change);
+        return taken;
+    }
 
     volatile string? _role;
     volatile string? _note;
@@ -437,13 +459,59 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             store.Save();
         }
 
+        // what the member said yes to in Discord: the curator's version of tables they changed, a list's changes
+        // (manual mode), or taking an install back
+        var offers = await InstallsAsync(ct);
         var cache = new HashCache(CachePath);
+        var records = LibraryRecords.Load();
         InstallOutcome did;
+        bool again = false;
         try
         {
-            var installer = new LibraryInstaller(dir, LibraryRecords.Load(), cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
-                (file, tmp, c) => FetchAsync(file, tmp, c)) { RomHeld = RomHeld, TableChanged = TableChanged };
-            did = await installer.RunAsync(list!, install: !Manual, null, ct);
+            var installer = new LibraryInstaller(dir, records, cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
+                (file, tmp, c) => FetchAsync(file, tmp, c))
+            {
+                RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
+                TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
+            };
+            foreach (var undo in offers.Where(o => o.Mode == LibraryInstallModes.Undo))
+            {
+                string? failed = null;
+                try
+                {
+                    if (!records.Undo.TryGetValue(undo.Id, out var files)) failed = "nothing is kept to undo this";
+                    else
+                    {
+                        installer.Undo(files);
+                        records.Undo.Remove(undo.Id);
+                        records.Save();
+                        Log.Good($"[library] undone: the member's own version is back ({files.Count} files)");
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = ex.Message; }
+                await AnswerAsync(undo.Id, failed is null, failed, ct);
+            }
+
+            var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
+            var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
+            bool install = !Manual || changes.Any(o => o.Number == signed.Number);
+            did = await installer.RunAsync(list!, install, own.SelectMany(o => o.Places).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
+
+            foreach (var o in own)
+            {
+                // still the member's own, or it could not be placed: it stays asked for, and is tried again
+                if (o.Places.Any(p => installer.Failed.Contains(p) || did.Own.Any(t => t.Place.Equals(p, StringComparison.OrdinalIgnoreCase)))) { again = true; continue; }
+                records.Undo[o.Id] = o.Places.SelectMany(p => installer.Replaced.GetValueOrDefault(p) ?? []).ToList();
+                foreach (var old in records.Undo.Keys.Order().SkipLast(20).ToList()) records.Undo.Remove(old); // the last twenty can be undone
+                records.Save();
+                await AnswerAsync(o.Id, true, null, ct);
+            }
+            foreach (var o in changes)
+            {
+                if (o.Number != signed.Number) await AnswerAsync(o.Id, false, "stale", ct); // a newer list: its own question follows
+                else if (did.Problem is null) await AnswerAsync(o.Id, true, null, ct);
+                else again = true;
+            }
         }
         finally { cache.Save(); }
 
@@ -452,11 +520,26 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             Log.Good($"[library] list {signed.Number}: added {did.Added} tables, updated {did.Updated}, removed {did.Removed} (to the backups)");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
         var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
-            Removed: did.Removed, Waiting: did.Waiting);
+            Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting);
         if (JsonSerializer.Serialize(report) != _reported)
             Log.Info($"[library] list {signed.Number}: {counts.ToGet} tables to get, {counts.Differ} differ, {counts.Same} the same");
         await ReportOnceAsync(report, ct);
-        return did.Later;
+        return did.Later || again;
+    }
+
+    async Task<IReadOnlyList<LibraryInstall>> InstallsAsync(CancellationToken ct)
+    {
+        using var r = await http.GetAsync("api/v1/agent/library/installs", ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return []; // off, not following, or a server from before this
+        r.EnsureSuccessStatusCode();
+        return (await r.Content.ReadFromJsonAsync<LibraryInstallsResponse>(cancellationToken: ct))?.Installs ?? [];
+    }
+
+    async Task AnswerAsync(long id, bool ok, string? message, CancellationToken ct)
+    {
+        using var r = await http.PutAsJsonAsync($"api/v1/agent/library/installs/{id}", new LibraryInstallResult(ok, message), ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return; // answered already, or no part in it any more
+        r.EnsureSuccessStatusCode();
     }
 
     /// <summary>

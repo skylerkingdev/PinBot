@@ -374,3 +374,22 @@ ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS added int NOT NULL DEFAULT 0
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS updated int NOT NULL DEFAULT 0;
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS removed int NOT NULL DEFAULT 0;
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS key_notice text;
+
+-- v27: Library, step 3 (docs/LIBRARY.md): what a member is asked before their VPin installs it. 'own': the curator's
+-- version of tables the member changed (tables: [{"place","name","sha"}], sha being the library's .vpx, so each version
+-- is offered once). 'changes': what list `number` changed, for a follower in manual mode. A table of its own, apart
+-- from setup_install, so nothing here is ever seen by a VPin's session loop or by a server from before the library.
+CREATE TABLE IF NOT EXISTS library_install (
+    id             bigserial PRIMARY KEY,
+    cabinet_id     text NOT NULL REFERENCES cabinet (id),
+    kind           text NOT NULL CHECK (kind IN ('own', 'changes')),
+    tables         jsonb NOT NULL DEFAULT '[]',
+    number         bigint NOT NULL DEFAULT 0,
+    waiting        int NOT NULL DEFAULT 0,
+    state          text NOT NULL CHECK (state IN ('new', 'asked', 'pending', 'installed', 'failed', 'declined', 'expired', 'undo', 'undone')),
+    detail         text,
+    told           boolean NOT NULL DEFAULT false,
+    created_at_utc timestamptz NOT NULL,
+    decided_at_utc timestamptz
+);
+CREATE INDEX IF NOT EXISTS library_install_cabinet ON library_install (cabinet_id);

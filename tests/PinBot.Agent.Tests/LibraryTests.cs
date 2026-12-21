@@ -306,6 +306,8 @@ public class LibraryWorkerTests
         public Dictionary<string, byte[]> Parts = [];
         public string? NoRoom;
         public int Requests, Uploads, Downloads;
+        public List<LibraryInstall> Installs = []; // what the member said yes to in Discord
+        public List<(long Id, LibraryInstallResult Result)> Answers = [];
         public Action<string>? OnDownload; // called with the Range of each download
         public Action? OnUpload;
 
@@ -339,6 +341,8 @@ public class LibraryWorkerTests
                 }
                 case ("GET", api + "list"):
                     return new(HttpStatusCode.OK) { Content = JsonContent.Create(Serve ?? new LibraryListResponse(Published?.PublicKey, Published?.List)) };
+                case ("GET", api + "installs"):
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryInstallsResponse(Installs.ToList())) };
                 case ("PUT", api + "report"):
                     Reports.Add((await request.Content!.ReadFromJsonAsync<LibraryReport>(ct))!);
                     return new(HttpStatusCode.NoContent);
@@ -356,6 +360,13 @@ public class LibraryWorkerTests
                 if (Sha(all) == sha) { Files[sha] = all; Parts.Remove(sha); }
                 OnUpload?.Invoke();
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(new LibraryPartResult(all.Length)) };
+            }
+            if (request.Method == HttpMethod.Put && path.StartsWith(api + "installs/"))
+            {
+                var id = long.Parse(path[(api + "installs/").Length..]);
+                Answers.Add((id, (await request.Content!.ReadFromJsonAsync<LibraryInstallResult>(ct))!));
+                Installs.RemoveAll(i => i.Id == id);
+                return new(HttpStatusCode.NoContent);
             }
             if (request.Method == HttpMethod.Get && path.StartsWith(api + "file/"))
             {
@@ -424,7 +435,7 @@ public class LibraryWorkerTests
         }
 
         public string[] Backups() => Directory.Exists(Path.Combine(Tables, LibraryInstaller.BackupFolder))
-            ? Directory.GetFiles(Path.Combine(Tables, LibraryInstaller.BackupFolder), "*", SearchOption.AllDirectories).Select(Path.GetFileName).Order().ToArray()!
+            ? Directory.GetFiles(Path.Combine(Tables, LibraryInstaller.BackupFolder), "*", SearchOption.AllDirectories).Select(f => Path.GetFileName(f)!).Order().ToArray()
             : [];
     }
 
@@ -457,7 +468,10 @@ public class LibraryWorkerTests
         // the follower takes the curator's key from the server, checks the list, keeps its own B and gets the rest
         var seen = await follower.PassAsync(LibraryVPin.Follower, 1);
         Assert.Equal((published.PublicKey, 1), (seen.CuratorKey, seen.SeenNumber));
-        Assert.Equal(new LibraryReport(1, ToGet: 0, Differ: 1, Same: 4, Added: 3), server.Reports[^1]);
+        Assert.Equal(new LibraryReport(1, ToGet: 0, Differ: 1, Same: 4, Added: 3), server.Reports[^1] with { Own = null });
+        // the member's own table is named, with the library's version of it, so the server can offer that
+        var theirs = Assert.Single(server.Reports[^1].Own!);
+        Assert.Equal(("B.vpx", "B", UpdateSigning.Sha256Hex("table B")), (theirs.Place, theirs.Name, theirs.Sha256));
         Assert.Equal(3, server.Downloads); // A was already here: adopted, not fetched
         Assert.Equal("the member's own B", follower.Read("B.vpx"));
         Assert.Equal("table D", follower.Read("D.vpx"));
@@ -479,7 +493,7 @@ public class LibraryWorkerTests
         Assert.Equal((2, published.PublicKey), (server.Published!.List.Number, server.Published.PublicKey));
         Assert.Equal(uploads + 1, server.Uploads);
         seen = await follower.PassAsync(LibraryVPin.Follower, 2);
-        Assert.Equal(new LibraryReport(2, ToGet: 0, Differ: 1, Same: 5, Added: 1), server.Reports[^1]);
+        Assert.Equal(new LibraryReport(2, ToGet: 0, Differ: 1, Same: 5, Added: 1), server.Reports[^1] with { Own = null });
 
         // the server replays list 1: refused, and list 2 stays the newest this VPin has seen
         server.Serve = new LibraryListResponse(published.PublicKey, published.List);
@@ -628,14 +642,15 @@ public class LibraryWorkerTests
         File.WriteAllText(Path.Combine(curator.Roms, "mm_109c.zip"), "rom mm_109c, fixed");
         File.Delete(curator.At("TZ.vpx"));
         // a ROM whose NVRAM a competition holds here waits until the competition ended
-        var held = true;
-        follower.Worker.RomHeld = rom => held && rom == "afm_113b";
+        // (until the session loop has said which ROMs competitions use, none is replaced at all)
         await curator.PassAsync(LibraryVPin.Curator, 1);
         await follower.PassAsync(LibraryVPin.Follower, 2);
         Assert.Equal("rom afm_113b", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
-        held = false;
-        follower.Worker.Notify(2, LibraryVPin.Follower, "again");
+        follower.Worker.SetHeldRoms(["AFM_113B"]);
         await follower.PassAsync(LibraryVPin.Follower, 2, "again");
+        Assert.Equal("rom afm_113b", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
+        follower.Worker.SetHeldRoms([]);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "once more");
         Assert.Equal("rom afm_113b, fixed", File.ReadAllText(Path.Combine(follower.Roms, "afm_113b.zip")));
         Assert.Equal("the member's own rom", File.ReadAllText(Path.Combine(follower.Roms, "mm_109c.zip")));
         Assert.Null(follower.Read("TZ.vpx"));
@@ -704,6 +719,84 @@ public class LibraryWorkerTests
         // switched to automatic: it gets the table
         await follower.PassAsync(LibraryVPin.Follower, 1, "auto:0");
         Assert.Equal("table B", follower.Read("B.vpx"));
+    }
+
+    [Fact]
+    public async Task A_members_own_table_is_replaced_only_after_their_yes_and_can_be_put_back()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        curator.Put("B.vpx", "the curator's B");
+        curator.Put("B.directb2s", "the curator's backglass");
+        follower.Put("B.vpx", "the member's own B");
+        follower.Put("B.vbs", "the member's own script");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal((1, 1, 1), (server.Reports[^1].Differ, server.Reports[^1].Same, server.Reports[^1].Added));
+        Assert.Equal("the member's own B", follower.Read("B.vpx"));
+        Assert.Null(follower.Read("B.directb2s")); // nothing of a member's own table is touched, not even added to
+        Assert.Empty(follower.Worker.TakeTableChanges());
+
+        // the member pressed Install in Discord: the table follows the curator again, whole
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Own, ["B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Equal((7, new LibraryInstallResult(true)), Assert.Single(server.Answers));
+        Assert.Equal("the curator's B", follower.Read("B.vpx"));
+        Assert.Equal("the curator's backglass", follower.Read("B.directb2s"));
+        Assert.Null(follower.Read("B.vbs")); // a kept script would run instead of the new table's
+        Assert.Equal(["B.vbs.pinbot-bak", "B.vpx.pinbot-bak"], follower.Backups());
+        Assert.Equal((0, 2, 1), (server.Reports[^1].Differ, server.Reports[^1].Same, server.Reports[^1].Updated));
+        Assert.Null(server.Reports[^1].Own);
+        // the session loop is told, so what PinBot saw the old file use is forgotten
+        Assert.Equal([(follower.At("B.vpx"), (string?)null)], follower.Worker.TakeTableChanges());
+
+        // Undo: their own files come back, and the curator's go to the backups
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:2");
+        Assert.Equal((7, new LibraryInstallResult(true)), server.Answers[^1]);
+        Assert.Equal("the member's own B", follower.Read("B.vpx"));
+        Assert.Equal("the member's own script", follower.Read("B.vbs"));
+        Assert.Null(follower.Read("B.directb2s"));
+        Assert.Equal(["B.directb2s.pinbot-bak", "B.vpx.pinbot-bak"], follower.Backups());
+        Assert.Equal("B.vpx", Assert.Single(server.Reports[^1].Own!).Place); // theirs again
+        // a second Undo has nothing to put back, and says so
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:3");
+        Assert.Equal((false, "nothing is kept to undo this"), (server.Answers[^1].Result.Ok, server.Answers[^1].Result.Message));
+        Assert.Equal("the member's own B", follower.Read("B.vpx"));
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_list_is_installed_once_the_member_said_yes_to_that_list()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:0");
+        Assert.Equal(1, server.Reports[^1].Waiting);
+
+        // a yes for an older list is not a yes for this one
+        server.Installs.Add(new LibraryInstall(3, LibraryInstallModes.Changes, [], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:1");
+        Assert.Equal((3, new LibraryInstallResult(false, "stale")), Assert.Single(server.Answers));
+        Assert.Null(follower.Read("A.vpx"));
+
+        server.Installs.Add(new LibraryInstall(4, LibraryInstallModes.Changes, [], 1));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:2");
+        Assert.Equal((4, new LibraryInstallResult(true)), server.Answers[^1]);
+        Assert.Equal("table A", follower.Read("A.vpx"));
+        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1), server.Reports[^1]);
+
+        // the next list waits for its own yes
+        curator.Put("B.vpx", "table B");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "manual:2");
+        Assert.Null(follower.Read("B.vpx"));
+        Assert.Equal((1, 1), (server.Reports[^1].ToGet, server.Reports[^1].Waiting));
     }
 
     [Fact]

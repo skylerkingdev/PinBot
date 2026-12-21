@@ -1,7 +1,7 @@
 # Library: design
 
-Status (2026-12-20): build steps 1 ("the list only") and 2 ("files") are built on the branch `library` and not
-released. Step 3 is next; step 4 waits for Multiball. What each step does differently from this design is listed
+Status (2026-12-21): build steps 1 ("the list only"), 2 ("files") and 3 ("members' own tables") are built on the
+branch `library` and not released. Step 4 waits for Multiball. What each step does differently from this design is listed
 under "Build order". The tests pass, on fakes and on GitHub's PostgreSQL. **Nothing has run between two real VPins
 yet**, and no real table, ROM or VPX has been part of a test. The design was reviewed against the code once; the
 review's findings are worked in, and its open decisions are settled. It comes after the Multiball Launcher
@@ -231,12 +231,35 @@ Built as designed, except:
   20 GB; the oldest go first.
 - **The record** of placed and adopted files is `library-files.json` in PinBot's own folder. A file counts as
   unchanged by its size and time, and is read again only when the time differs.
-- **A member's own table** is left alone and counted as "differs". The offer to install the curator's version is
-  step 3. Until then manual mode only compares: nothing is installed.
+- **A member's own table** is left alone and counted as "differs" (the offer came with step 3).
 - **A changed curator key** sends each follower's member a direct message. A follower's "added 2 tables,
   updated 1" message is sent after each pass that changed something.
 - **Not built:** reading the collection "at low priority". Hashing stops when a table starts; it does not lower
   its priority.
+
+### Step 3 as built
+
+Built as designed, except:
+
+- **Offers have a table of their own**, `library_install`, and do not go through `setup_install`. Reason: a VPin's
+  session loop reads `setup_install` and refuses kinds it does not know, and the server recreates that table's
+  list of kinds at every start, so a new kind there could reach VPins and servers from before the library. The
+  library's offers are only ever seen by the library's own task.
+- **One question for several tables.** When the VPin finds several tables the member changed (usual on a first
+  sync), the member gets one message naming them, with one **Install** and one **Not now**. Each version of a
+  table is offered once. A question nobody answers closes after 14 days.
+- **Undo** is a button on the "installed" message. It puts the member's files back from `library-backups` and
+  moves the curator's there. It works for the last 20 installs and as long as the backup is still kept.
+- **Manual mode** asks once per list: "3 tables would be added, updated or removed. Install now?". A newer list
+  replaces the question. There is no Undo for it; removed and replaced files are in the backups.
+- **The ROM guard** covers more than `nvram.Owner`: a ROM `.zip` is not replaced while any competition this VPin
+  knows uses that ROM (scheduled or running), or while its high-score file is still prepared or being put back.
+  The session loop tells the library's task which ROMs those are; until it has, no ROM is replaced. The held ROM
+  is looked at again every 10 minutes.
+- **What PinBot remembered** about a replaced, removed or moved `.vpx` is changed by the session loop, when no
+  table runs, not by the library's task. A replaced table whose ROM PinBot only knew from watching it must be
+  played once before it can be in a competition again.
+- **Not built:** a line on `/pinbot library` for questions that are still open.
 
 ## Left out
 

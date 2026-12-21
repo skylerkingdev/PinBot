@@ -40,7 +40,7 @@ public class LibraryTests
     }
 
     static string[] Kept(TestServer s) =>
-        Directory.GetFiles(s.LibraryDir!, "*", SearchOption.AllDirectories).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToArray();
+        Directory.GetFiles(s.LibraryDir!, "*", SearchOption.AllDirectories).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal).ToArray();
 
     static System.Text.Json.Nodes.JsonObject Press(string customId, string userId) => new()
     {
@@ -370,6 +370,129 @@ public class LibraryTests
         Assert.Equal(2, s.Discord.DirectMessages("u2").Count);
         Assert.Contains($"curator key changed to `{UpdateSigning.ShortKey(pub2)}`", s.Discord.DirectMessages("u2")[^1]);
         Assert.Single(s.Discord.DirectMessages("u1")); // the curator was only ever asked the one question
+    }
+
+    [Fact]
+    public async Task A_member_is_asked_before_their_own_table_is_replaced_and_in_manual_mode_before_anything_is()
+    {
+        const string InstallsUrl = $"{ApiV1.Prefix}/agent/library/installs";
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var library = s.Service<PinBot.Server.Library.LibraryService>();
+        var (curatorId, curator, _) = await s.PairCabinetAsync("Curator PC");
+        var (followerId, follower, _) = await s.PairCabinetAsync("Garage");
+        await OwnAsync(s, curatorId, "u1");
+        await OwnAsync(s, followerId, "u2");
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("curator", curatorId));
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "manual"));
+        var (priv, pub) = UpdateSigning.NewKey();
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 1, List("A", "B")), "A", "B"));
+
+        async Task<List<LibraryInstall>> InstallsAsync() => (await follower.GetFromJsonAsync<LibraryInstallsResponse>(InstallsUrl))!.Installs.ToList();
+        (string Content, List<string> Buttons) Last()
+        {
+            var m = s.Discord!.Messages.Where(m => m.Value.Channel == "dm-u2").OrderBy(m => int.Parse(m.Key)).Last().Value.Message;
+            return (m["content"]!.GetValue<string>(),
+                m["components"] is { } rows ? rows[0]!["components"]!.AsArray().Select(c => c!["custom_id"]!.GetValue<string>()).ToList() : []);
+        }
+
+        // manual mode: the VPin says what waits, and the member is asked once for that list
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, ToGet: 2, Waiting: 2));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, ToGet: 2, Waiting: 2));
+        await library.NotifyOnceAsync(default);
+        await library.NotifyOnceAsync(default);
+        Assert.Single(s.Discord!.DirectMessages("u2"));
+        var (asked, buttons) = Last();
+        Assert.Contains("**Garage**: the library changed. 2 tables would be added, updated or removed", asked);
+        Assert.Equal(2, buttons.Count);
+        Assert.StartsWith("lib:go:", buttons[0]);
+        Assert.StartsWith("lib:no:", buttons[1]);
+        Assert.Empty(await InstallsAsync()); // nothing for the VPin to do before the yes
+        Assert.Equal(HttpStatusCode.Forbidden, (await curator.GetAsync(InstallsUrl)).StatusCode);
+
+        // only the VPin's own member answers; the yes reaches the VPin through its waiting request
+        Assert.Contains("can't be answered", await PressAsync(s, buttons[0], "u1"));
+        Assert.Equal("manual:0", (await Poll(follower))!.LibraryNote);
+        Assert.Contains("installs it the next time no table is running", await PressAsync(s, buttons[0], "u2"));
+        Assert.Contains("already answered", await PressAsync(s, buttons[1], "u2"));
+        Assert.Equal("manual:1", (await Poll(follower))!.LibraryNote);
+        var todo = Assert.Single(await InstallsAsync());
+        Assert.Equal((LibraryInstallModes.Changes, 1L), (todo.Mode, todo.Number));
+        Assert.Equal(HttpStatusCode.Forbidden, (await curator.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await follower.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await follower.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true))).StatusCode);
+        Assert.Empty(await InstallsAsync());
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Same: 2, Added: 2));
+        await library.NotifyOnceAsync(default);
+        Assert.Equal("📚 **Garage**: added 2 tables from the library.", Last().Content); // and nothing else about that install
+        Assert.Equal(2, s.Discord.DirectMessages("u2").Count);
+
+        // a table the member changed: the curator's version is offered, once for each version of it
+        var own = new LibraryOwn("Williams/B.vpx", "B", ShaOf("B"));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 1, Own: [own]));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 1, Own: [own]));
+        await library.NotifyOnceAsync(default);
+        await library.NotifyOnceAsync(default);
+        Assert.Equal(3, s.Discord.DirectMessages("u2").Count);
+        (asked, buttons) = Last();
+        Assert.Contains("the library has another version of **B**", asked);
+        Assert.Contains("installs it", await PressAsync(s, buttons[0], "u2"));
+        todo = Assert.Single(await InstallsAsync());
+        Assert.Equal((LibraryInstallModes.Own, "Williams/B.vpx"), (todo.Mode, Assert.Single(todo.Places)));
+        await follower.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true));
+        await library.NotifyOnceAsync(default);
+        await library.NotifyOnceAsync(default);
+        (asked, buttons) = Last();
+        Assert.Contains("installed the curator's version of **B**", asked);
+        Assert.Equal($"lib:undo:{todo.Id}", Assert.Single(buttons));
+
+        // Undo goes to the VPin the same way, and the same version is not offered again afterwards
+        Assert.Contains("puts your own version back", await PressAsync(s, buttons[0], "u2"));
+        var undo = Assert.Single(await InstallsAsync());
+        Assert.Equal((todo.Id, LibraryInstallModes.Undo, "Williams/B.vpx"), (undo.Id, undo.Mode, Assert.Single(undo.Places)));
+        await follower.PutAsJsonAsync($"{InstallsUrl}/{undo.Id}", new LibraryInstallResult(true));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 1, Own: [own]));
+        await library.NotifyOnceAsync(default);
+        await library.NotifyOnceAsync(default);
+        Assert.Contains("your own version of **B** is back", Last().Content);
+        Assert.Equal(5, s.Discord.DirectMessages("u2").Count);
+
+        // another version of it is a new question; "Not now" leaves it; a VPin that could not do it says why
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 2, Own: [own with { Sha256 = ShaOf("B2") }, new LibraryOwn("A.vpx", "A", ShaOf("A"))]));
+        await library.NotifyOnceAsync(default);
+        (asked, buttons) = Last();
+        Assert.Contains("another version of 2 tables: **B**, **A**", asked);
+        Assert.Contains("Left as it is", await PressAsync(s, buttons[1], "u2"));
+        Assert.Contains("already answered", await PressAsync(s, buttons[0], "u2"));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Own: [own with { Sha256 = ShaOf("B3") }]));
+        await library.NotifyOnceAsync(default);
+        await PressAsync(s, Last().Buttons[0], "u2");
+        todo = Assert.Single(await InstallsAsync());
+        await follower.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(false, "B: not enough free space on D:\\"));
+        await library.NotifyOnceAsync(default);
+        Assert.Contains("that could not be done: B: not enough free space", Last().Content);
+
+        // a question nobody answers is closed after two weeks; a newer list replaces a question about an older one
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Own: [own with { Sha256 = ShaOf("B4") }]));
+        await library.NotifyOnceAsync(default);
+        var old = Last().Buttons[0];
+        s.Clock.Advance(TimeSpan.FromDays(15));
+        await library.NotifyOnceAsync(default);
+        Assert.Contains("already answered", await PressAsync(s, old, "u2"));
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, List("A", "B", "C")), "A", "B", "C"));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(2, ToGet: 1, Same: 2, Waiting: 1));
+        await library.NotifyOnceAsync(default);
+        var two = Last().Buttons[0];
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 3, List("A", "B", "C", "D")), "A", "B", "C", "D"));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(3, ToGet: 2, Same: 2, Waiting: 2));
+        Assert.Contains("already answered", await PressAsync(s, two, "u2"));
+
+        // in automatic mode nothing waits for a yes, and unfollowing drops every question
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "auto"));
+        await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(4, ToGet: 1, Waiting: 1));
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_install WHERE kind = 'changes' AND number = 4"));
+        Assert.NotEqual(0, await s.CountAsync("SELECT count(*) FROM library_install"));
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "stop"));
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_install"));
     }
 
     [Fact]

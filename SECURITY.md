@@ -27,7 +27,8 @@ Only the latest release is supported. VPins update themselves to it once their s
   only to VPins that follow, and it does not touch PinBot's own updates, which still need the release key. The VPin
   only writes inside its library folder and its PinMAME ROM and colour folders, only changes or removes files the
   library placed there and that are unchanged since, never overwrites a ROM it did not place, and keeps what it
-  replaces in a `library-backups` folder. Anything that makes a follower install a file the curator's key did not
+  replaces in a `library-backups` folder. A table its owner changed is replaced only after they press **Install**
+  in a direct message. Anything that makes a follower install a file the curator's key did not
   sign, or write outside those folders, is critical.
 - **Shared POVs and script fixes** ([SHARING.md](docs/SHARING.md)). A VPX script is a program that runs with the
   player's rights, so a script fix is the one place a member's VPin runs code another member wrote. It is never
