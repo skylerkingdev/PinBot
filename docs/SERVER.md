@@ -121,7 +121,10 @@ The workflow
   the updater image for amd64 and arm64, and pushes them to ghcr.io under the release number;
 - publishes a GitHub Release with `pinbot.exe`, `pinbot.json`, `pinbot-deploy.zip` (a new server's setup files) and
   `server-release.json` (both images by digest, signed with the same key), and only then moves the images' `latest`
-  tags, which a brand-new server starts from.
+  tags, which a brand-new server starts from;
+- removes old releases from GitHub. It keeps the newest 10, every release younger than 14 days, and the 3 newest
+  that have been out 48 hours. No server or VPin asks for an older one: updaters install the newest release their
+  ring allows, going back uses the image already on the server, and VPins download from their server. Tags stay.
 
 Each server's `updater` container (`src/PinBot.Updater`) checks the releases every hour. `early` servers (the
 maintainer's) install a release at once; `stable` servers (the default) once it has been out 48 hours, so **deleting a
@@ -129,8 +132,10 @@ release on GitHub within 48 hours stops it** from reaching them (a server set up
 newest release). The updater verifies the signature against the key built into it, pulls the images by digest, swaps
 the server and waits (up to 30 minutes) for `/healthz` to report the new release. If the server stops instead, it goes
 back to the previous image and never tries that release again; if the updater itself is interrupted half way, it puts
-the previous server back when it next starts. It never installs an older release, keeps only the current and previous
-images, and finally replaces itself with the release's updater. The server posts in the info channel when it was
+the previous server back when it next starts. It swaps the server by removing its container and creating a new one,
+never by recreating it in place: that renames the old container for a moment, and Synology's Container Manager then
+shows that name and can no longer stop or build the project. It never installs an older release, keeps only the
+current and previous images, and finally replaces itself with the release's updater. The server posts in the info channel when it was
 updated (the lines starting `Players:` in the maintainer's commit messages), went back, or skipped a release.
 
 A VPin running a release checks the manifest when it starts and whenever the server offers a newer release. When it

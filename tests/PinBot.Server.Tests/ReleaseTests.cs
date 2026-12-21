@@ -101,6 +101,18 @@ public class ReleaseTests
         Assert.Empty(UpdaterState.Load(dir).Failures);
     }
 
+    /// <summary>The updater removes the server's container before it creates the new one: a restart in between must know.</summary>
+    [Fact]
+    public void That_the_server_was_removed_is_remembered_until_it_is_there_again()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pinbot-updater-state", Guid.NewGuid().ToString("N")[..8])).FullName;
+        Assert.False(UpdaterState.Load(dir).ServerRemoved); // also for a state file from before this
+        UpdaterState.Load(dir).SetServerRemoved(true);
+        Assert.True(UpdaterState.Load(dir).ServerRemoved);
+        UpdaterState.Load(dir).SetServerRemoved(false);
+        Assert.False(UpdaterState.Load(dir).ServerRemoved);
+    }
+
     [Fact]
     public async Task The_info_channel_hears_about_updates_rollbacks_and_skipped_releases_once()
     {

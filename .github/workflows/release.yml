@@ -283,3 +283,23 @@ jobs:
         run: |
           docker buildx imagetools create --tag "$SERVER_IMAGE:latest" "$SERVER_IMAGE@$SERVER_REF"
           docker buildx imagetools create --tag "$UPDATER_IMAGE:latest" "$UPDATER_IMAGE@$UPDATER_REF"
+
+      # Old releases only take room: no server or VPin ever asks for one. A server's updater lists the releases and
+      # installs the newest (early ring), or the newest that has been out 48 hours (stable ring), and after refusing
+      # one, the next below it. Going back uses the image the server already has, and VPins download from their server.
+      # Kept: the newest 10, every release younger than 14 days, and the 3 newest that have been out 48 hours (what
+      # stable servers install now, whatever was published since): .github/old-releases.jq, which CI tries out on
+      # made-up releases. The rest are deleted, oldest first. Their tags stay, so links to them in Discord still open.
+      # A failure here never fails a release that is already out.
+      - name: Remove old releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName,publishedAt > "$RUNNER_TEMP/releases.json"
+          jq -r --argjson now "$(date +%s)" -f .github/old-releases.jq "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/old.txt"
+          echo "### Old releases removed: $(wc -l < "$RUNNER_TEMP/old.txt")" >> "$GITHUB_STEP_SUMMARY"
+          while read -r tag; do
+            gh release delete "$tag" --yes && echo "- $tag" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/old.txt"

@@ -27,8 +27,14 @@ if (args.Contains("--recreate-self"))
 {
     if (!docker.Ready) { Log("cannot find this project's folder on the host: the updater is not replaced"); return 1; }
     await Task.Delay(TimeSpan.FromSeconds(3)); // let the old updater finish writing its log line
-    await docker.RecreateAsync("updater", CancellationToken.None);
-    return 0;
+    // the old updater is removed before the new one is created, and nothing else would create it: tried a few times
+    for (int attempt = 1; ; attempt++)
+    {
+        if (await docker.TryRecreateAsync("updater", CancellationToken.None) is not { } error) return 0;
+        Log($"replacing the updater failed: {error}");
+        if (attempt == 5) { Log("giving up: start the project again in Container Manager (Action → Build) to get the updater back"); return 1; }
+        await Task.Delay(TimeSpan.FromSeconds(20));
+    }
 }
 
 static string? Meta(string key) => typeof(Ring).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -77,10 +83,11 @@ async Task RecoverAsync(CancellationToken ct)
         if (p.PreviousImage is { } previous && await docker.ImageIdAsync(previous, ct) is not null)
         {
             await docker.CheckedAsync(ct, "tag", previous, Docker.ServerCurrent);
-            if (await docker.TryRecreateAsync("server", ct) is { } error) Log($"going back failed: {error}");
+            if (await ReplaceServerAsync(ct) is { } error) Log($"going back failed: {error}");
         }
         state.ClearPending(); // not refused: nothing says the release itself was at fault; it is tried again
     }
+    await RestoreAsync(ct);
     if (state.Installed == 0 && await RunningReleaseAsync(ct) is { } running)
     {
         state.Adopt(running);
@@ -88,9 +95,32 @@ async Task RecoverAsync(CancellationToken ct)
     }
 }
 
+// The server's container is removed before the new one is created. That it was removed is written down first, so a
+// server left without a container (Docker failed in between, or the NAS went down) is created again by RestoreAsync.
+async Task<string?> ReplaceServerAsync(CancellationToken ct)
+{
+    state.SetServerRemoved(true);
+    var error = await docker.TryRecreateAsync("server", ct);
+    if (error is null) state.SetServerRemoved(false);
+    return error;
+}
+
+// Only ever after this updater removed the container itself: a project that is just being built is left to its builder.
+async Task RestoreAsync(CancellationToken ct)
+{
+    if (!state.ServerRemoved || !docker.Ready) return;
+    if (await docker.MissingAsync("server", ct))
+    {
+        Log("the server has no container (replacing it was interrupted): creating it");
+        if (await docker.TryRecreateAsync("server", ct) is { } error) { Log($"creating the server failed: {error}; tried again at the next check"); return; }
+    }
+    state.SetServerRemoved(false);
+}
+
 async Task PassAsync()
 {
     var ct = stop.Token;
+    await RestoreAsync(ct);
     var current = state.Installed;
     var all = await releases.ListAsync(ct);
     if (Ring.Choose(all, early, delay, DateTime.UtcNow, current, state.Refused) is not { } next) return;
@@ -141,7 +171,7 @@ async Task PassAsync()
     {
         Log($"going back to {(current > 0 ? $"release {current}" : "the previous image")}");
         await docker.CheckedAsync(ct, "tag", oldId, Docker.ServerCurrent);
-        if (await docker.TryRecreateAsync("server", ct) is { } stillBroken)
+        if (await ReplaceServerAsync(ct) is { } stillBroken)
             Log($"going back failed too: {stillBroken}. Start the project again in Container Manager (Action → Build).");
     }
     else Log("there is no previous server image to go back to");
@@ -155,7 +185,7 @@ async Task PassAsync()
 // migration) is given up to 30 minutes; a server that stops or restarts has failed, whatever the time.
 async Task<(string? Failure, bool ReleaseAtFault)> SwapAsync(long version, CancellationToken ct)
 {
-    if (await docker.TryRecreateAsync("server", ct) is { } error) return (error, false);
+    if (await ReplaceServerAsync(ct) is { } error) return (error, false);
     var until = DateTime.UtcNow + TimeSpan.FromMinutes(30);
     while (DateTime.UtcNow < until)
     {
