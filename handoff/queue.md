@@ -49,3 +49,12 @@ Verify each finding on the code before acting.
 
 - Item 1 (option D): built on branch `no-plugin`, draft PR https://github.com/skylerkingdev/PinBot/pull/18. Not merged. Waits for the two cabinet checks in `pinbot-d-cabinet-checks.md` (same folder).
 - Order after that: item 2 (small follow-up, own PR), then item 3 once D is merged.
+
+## 4. Library pass progress (user-approved 2026-12-22; after D, with item 2's follow-up or its own small PR)
+From the laptop follower test: a 38 GB first sync printed nothing for hours. Between the folder pick and the end-of-pass totals (LibraryWorker.cs, the lines that log "added N tables" and "N tables to get") the agent logs nothing.
+- One line per table as it is placed, in the window and the log, e.g. "[library] 12 of 154: Attack from Mars (Bally 1995), 214 MB". The same for moved and removed tables.
+- `/pinbot library` shows "getting 12 of 154" during a pass. Report progress at most once a minute, not per file. Reuse the existing report; no new message to anyone.
+- Keep it to that.
+
+## Status 2026-12-22
+- Item 1 (option D) is ready for review on `no-plugin` (PR 18), CI green, with the wording fixes. Waits for the two cabinet checks and the user's test competition.
