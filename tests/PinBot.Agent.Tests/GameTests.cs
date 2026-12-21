@@ -28,6 +28,8 @@ public sealed class GameTests : IDisposable
         public readonly Dictionary<int, string?> CommandLines = [];
         readonly Dictionary<int, DateTime> _started = [];
         public TimeSpan Skew = TimeSpan.Zero;
+        /// <summary>The server, for a test that needs one (then <see cref="Restart"/>).</summary>
+        public AgentSync? Sync;
         public NvramCoordinator Nvram = null!;
         public Outbox Outbox = null!;
         public SessionWatcher Watcher = null!;
@@ -66,7 +68,7 @@ public sealed class GameTests : IDisposable
         {
             Nvram = new NvramCoordinator(Path.Combine(Root, "journal"), TestData.Maps, nv => Watcher.MayTouch(nv), () => Now);
             Outbox = new Outbox(Path.Combine(Root, "outbox"));
-            Watcher = new SessionWatcher(TestData.Maps, Inst, Tables, LocalState.Load(), Nvram, null, Outbox)
+            Watcher = new SessionWatcher(TestData.Maps, Inst, Tables, LocalState.Load(), Nvram, Sync, Outbox)
             {
                 RunningVpx = () => [.. Running],
                 OpenVpx = pid => new SessionWatcher.Vpx { Pid = pid, StartedUtc = _started[pid], CommandLine = CommandLines.GetValueOrDefault(pid), Exe = Path.Combine(Root, "vpx", "VPinballX64.exe") },
@@ -134,6 +136,65 @@ public sealed class GameTests : IDisposable
         Assert.False(r.Watcher.MayTouch(r.NvPath)); // noted now: the quiet period begins here
         r.Skew += SessionWatcher.QuietPeriod;
         Assert.True(r.Watcher.MayTouch(r.NvPath));
+    }
+
+    // ---------------- the table list ----------------
+
+    /// <summary>A server that only counts how often the table list arrives.</summary>
+    sealed class CountingServer : HttpMessageHandler
+    {
+        public int Inventories;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/inventory")) Inventories++;
+            var body = path.EndsWith("/competitions") ? $$"""{"serverTimeUtc":"{{DateTime.UtcNow:O}}","competitions":[]}""" : "[]";
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") });
+        }
+    }
+
+    /// <summary>
+    /// The library places table after table: the list goes to the server at most once a minute meanwhile, not once
+    /// per table. A change after a quiet stretch goes at once.
+    /// </summary>
+    [Fact]
+    public async Task While_tables_keep_changing_the_table_list_goes_to_the_server_at_most_once_a_minute()
+    {
+        var r = new Rig();
+        var server = new CountingServer();
+        r.Sync = new AgentSync(new HttpClient(server) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
+        r.Restart();
+        var folder = Path.GetDirectoryName(r.Table)!;
+        int n = 0;
+        void Place()
+        {
+            var vpx = Path.Combine(folder, $"Placed {++n}.vpx");
+            File.WriteAllText(vpx, "");
+            File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Const cGameName = \"afm_113b\"");
+            r.Watcher.TableFolderChanged(folder);
+        }
+
+        await r.Step();
+        Assert.Equal(1, server.Inventories); // at start
+
+        for (int i = 0; i < 5; i++)
+        {
+            Place();
+            r.Skew += TimeSpan.FromSeconds(5);
+            await r.Step();
+        }
+        Assert.Equal(1, server.Inventories); // five tables in 25 s: not yet
+        r.Skew += SessionWatcher.InventoryPause;
+        await r.Step();
+        Assert.Equal(2, server.Inventories); // all five at once
+        await r.Step();
+        Assert.Equal(2, server.Inventories);
+
+        r.Skew += TimeSpan.FromMinutes(10);
+        Place();
+        await r.Step();
+        Assert.Equal(3, server.Inventories); // after a quiet stretch: at once
     }
 
     // ---------------- however VPX is started ----------------

@@ -475,6 +475,7 @@ public sealed partial class SessionWatcher
                   $"VPin, and your own high scores are put back. The files needed to fix it are in {dir}. " +
                   Setup.ReportHint);
         _inventorySent = false;      // the server learns the ROM is not eligible here
+        _inventoryNotBefore = DateTime.MinValue;
         _nextSync = DateTime.MinValue; // at once
     }
 

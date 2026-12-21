@@ -48,12 +48,14 @@ public sealed partial class SessionWatcher(
             // results first: a game finished just before a deadline is uploaded as early as possible, and the server
             // accepts a result only for a ROM this cabinet lists, so results go up before a new list can drop that ROM
             var left = await sync.FlushOutboxAsync(ct);
-            if (!_inventorySent)
+            // right after a game the list goes in any case: its results count only for a ROM the server knows here
+            if (!_inventorySent && (now || Now() >= _inventoryNotBefore))
             {
                 var tables = _tables;
                 await sync.PushInventoryAsync(tables, ct);
                 _inventorySent = true;
-                Log.Info($"[sync] inventory sent: {tables.Count(t => t.Eligible)} eligible tables");
+                _inventoryNotBefore = Now() + InventoryPause;
+                Log.Info($"[sync] inventory sent: {Plural.Of(tables.Count(t => t.Eligible), "eligible table")}");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
             NoteClock(sync.ServerOffset);
@@ -553,7 +555,7 @@ public sealed partial class SessionWatcher(
         });
     }
 
-    void TableFolderChanged(string path)
+    internal void TableFolderChanged(string path)
     {
         _foldersChanged[path] = 0;
         Wake();
@@ -636,7 +638,27 @@ public sealed partial class SessionWatcher(
         }
         scriptCache?.Save();
         _tables = list;
-        if (changed) { _inventorySent = false; _nextSync = DateTime.MinValue; }
+        if (changed) _inventorySent = _inventoryAsked = false; // goes to the server at the next step that may send it (InventoryDue)
+    }
+
+    /// <summary>
+    /// While tables keep changing (the library places one after another), the table list goes to the server at most
+    /// this often. A change after a quiet stretch still goes at once, and so does the list after a game.
+    /// </summary>
+    public static readonly TimeSpan InventoryPause = TimeSpan.FromSeconds(60);
+    DateTime _inventoryNotBefore = DateTime.MinValue;
+
+    bool _inventoryAsked = true;
+
+    /// <summary>
+    /// A changed table list that may go now: the next sync is due. Asked for once per change, so a server that can't be
+    /// reached is tried again at the usual pace.
+    /// </summary>
+    void InventoryDue()
+    {
+        if (_inventorySent || _inventoryAsked || Now() < _inventoryNotBefore) return;
+        _inventoryAsked = true;
+        _nextSync = DateTime.MinValue;
     }
 
     /// <summary>
@@ -763,6 +785,7 @@ public sealed partial class SessionWatcher(
         CheckRoots();
         Rediscover();
         RefreshTables();
+        InventoryDue();
         await MaybeSyncAsync(now: false, ct);
         RemovePluginLeftovers();
         await MaybeUpdateAsync(ct);

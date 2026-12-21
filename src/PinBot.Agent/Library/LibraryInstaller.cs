@@ -304,6 +304,54 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     /// <summary>After a pass: tables for which a ROM or colour file of the member's own, with other content, was left as it is.</summary>
     public int RomKept { get; private set; }
 
+    /// <summary>After a pass, or during one: bytes downloaded in it. Files this VPin already had (adopted, moved, copied) are not counted.</summary>
+    public long Downloaded { get; private set; }
+    /// <summary>The time this pass spent downloading.</summary>
+    public TimeSpan Fetching => _fetching.Elapsed;
+    readonly System.Diagnostics.Stopwatch _fetching = new();
+    int _placed, _toPlace;
+    long _toFetch;
+    /// <summary>What the pass expected to place and download, as its progress lines say it.</summary>
+    internal (int Tables, long Bytes) Expected => (_toPlace, _toFetch);
+
+    /// <summary>
+    /// About how many tables this pass places and how much it downloads, for the progress lines. From names and sizes
+    /// alone, with nothing hashed or changed: a table file or sidecar that is not at its place with the list's size
+    /// counts, unless this VPin has that content elsewhere (it is then moved or copied). A part downloaded earlier is
+    /// taken off. ROM and colour files are small and not counted.
+    /// </summary>
+    void Expect(LibraryList list, IReadOnlySet<string>? forced)
+    {
+        var have = records.Files.Values.Select(r => r.Sha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in list.Tables)
+        {
+            // a table of the member's own (its file is there, and not as the library placed it) is not replaced by
+            // itself, so it is not counted: only when the member said yes to it
+            var table = t.Files.First(f => f.Role == LibraryRoles.Table);
+            try
+            {
+                var vpx = new FileInfo(LibraryFolder.FileAt(_root, table.Place));
+                if (vpx.Exists && vpx.Length != table.Size && !Unchanged(vpx.FullName) && forced?.Contains(table.Place) != true) continue;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            bool any = false;
+            foreach (var f in t.Files.Where(f => f.Role is LibraryRoles.Table or LibraryRoles.Sidecar))
+            {
+                try
+                {
+                    var dest = new FileInfo(LibraryFolder.FileAt(_root, f.Place));
+                    if (dest.Exists && dest.Length == f.Size) continue;
+                    any = true;
+                    if (have.Contains(f.Sha256)) continue;
+                    var tmp = new FileInfo(dest.FullName + TmpSuffix);
+                    _toFetch += f.Size - (tmp.Exists && tmp.Length <= f.Size ? tmp.Length : 0);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { any = true; }
+            }
+            if (any) _toPlace++;
+        }
+    }
+
     /// <summary>
     /// One pass. With <paramref name="install"/> false (manual mode) nothing is written except what the member said yes
     /// to: <paramref name="forced"/> names tables (their places) to install whole, also over the member's own files.
@@ -316,6 +364,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         string? problem = null;
         string? held = install && AskBeforeMuch ? LosesMuch(list) : null;
         if (held is not null) install = false;
+        (Downloaded, _placed, _toPlace, _toFetch) = (0, 0, 0, 0);
+        _fetching.Reset();
+        if (install) Expect(list, forced);
         int added = 0, updated = 0, removed = 0, waiting = 0;
         var own = new List<LibraryOwn>();
         var wanted = list.AllFiles().Where(f => InFolder(f.Role)).Select(f => LibraryFolder.FileAt(_root, f.Place))
@@ -346,7 +397,11 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 }
                 try
                 {
+                    long before = Downloaded;
                     bool moved = await PlaceAsync(plan, wanted, used, ct);
+                    // a table's own files were placed (not only a ROM or a first .ini that was missing): one line for it
+                    if (plan.Kind != Kind.Same)
+                        Log.Info("[library] " + LibraryProgress.Line(++_placed, _toPlace, t.Name, moved, Downloaded - before, Downloaded, _toFetch, _fetching.Elapsed));
                     // the member said yes to this one: what it changed is kept, so they can take it back
                     if (force)
                         Replaced[plan.Place0] = plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
@@ -404,7 +459,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     {
                         Backup(path);
                         records.Files.Remove(path);
-                        if (rec.Role == LibraryRoles.Table) { removed++; TableChanged?.Invoke(path, null); }
+                        if (rec.Role == LibraryRoles.Table)
+                        {
+                            removed++;
+                            TableChanged?.Invoke(path, null);
+                            Log.Info($"[library] removed: {Path.GetFileNameWithoutExtension(path)} (to the backups)");
+                        }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { problem ??= $"{Path.GetFileName(path)}: {ex.Message}"; _later = true; }
                 }
@@ -461,7 +521,19 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase) && Unchanged(r.Key))
                     .Select(r => r.Key).FirstOrDefault();
                 if (local is not null) File.Copy(local, item.Tmp, overwrite: true);
-                else await fetch(item.File, item.Tmp, ct);
+                else
+                {
+                    // what a download adds to its part is counted, also when it is stopped half way
+                    long had = tmp.Exists && tmp.Length <= item.File.Size ? tmp.Length : 0;
+                    _fetching.Start();
+                    try { await fetch(item.File, item.Tmp, ct); }
+                    finally
+                    {
+                        _fetching.Stop();
+                        tmp.Refresh();
+                        if (tmp.Exists && tmp.Length > had) Downloaded += tmp.Length - had;
+                    }
+                }
             }
             if (!Hash(item.Tmp).Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase))
             {
