@@ -610,6 +610,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             }
             throw;
         }
+        // the swap is done and can't be taken back from here. A fix whose table just changed is no longer PinBot's to
+        // undo or to move aside, also when the list names that very script as the table's own. Before the watcher
+        // hears of the new table, so it never looks at the fix's record again.
+        if (plan.Fix is { } gone) Discovery.FixFiles.Forget(gone);
         var tablePlace = plan.Place0;
         bool movedOnly = false;
         foreach (var item in plan.Place)
