@@ -1,6 +1,6 @@
 # PinBot
 
-Automated virtual pinball competitions for your Discord community.
+A Discord bot that runs virtual pinball high-score competitions, with scores read straight from Visual Pinball X (VPX).
 
 Turn on your VPin and play. If a competition is running on that game, your score appears on the Discord leaderboard:
 PinBot reads the high scores from the game itself and matches your initials to your server nickname.
@@ -18,6 +18,9 @@ PinBot reads the high scores from the game itself and matches your initials to y
 
 Your own high scores are backed up before a competition and put back exactly as they were after it
 ([how](docs/NVRAM-SAFETY.md)). PinBot uses about 20 MB of memory and sleeps while a table runs.
+
+Looking for a frontend for your cabinet? See [Multiball Launcher](https://github.com/skylerkingdev/multiball-launcher),
+a separate project. Neither one needs the other.
 
 <img src="docs/images/leaderboard.png" alt="A finished challenge's leaderboard card in Discord: Batman Dark Knight, with Alex first, Sam second and Jo third" width="600">
 
