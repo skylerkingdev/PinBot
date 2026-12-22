@@ -82,7 +82,7 @@ public sealed class UpkeepNotices(DiscordOptions discord, IConfiguration config,
             await api.PostMessageAsync(channel, new JsonObject
             {
                 ["content"] = wrong ? wrongText : fineText,
-                ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+                ["allowed_mentions"] = DiscordMessages.NoPings(),
             }, ct);
         }
         catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)

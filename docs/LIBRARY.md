@@ -1,11 +1,8 @@
 # Library: design
 
 Status (2026-12-21): all four build steps ("the list only", "files", "members' own tables", "playlist files") are
-built on the branch `library` and not released. What each step does differently from this design is listed
-under "Build order". The tests pass, on fakes and on GitHub's PostgreSQL. **Nothing has run between two real VPins
-yet**, and no real table, ROM or VPX has been part of a test. The design was reviewed against the code once; the
-review's findings are worked in, and its open decisions are settled. It comes after the Multiball Launcher
-refinements in that repository's `docs/TABLES-AND-PLAYLISTS.md`; only playlists depend on them.
+built and released. What each step does differently from this design is listed under "Build order". The library is
+off on every server until a manager picks the curator's VPin.
 
 A community's curator keeps their VPin's table collection, and the VPins of members who follow it get the same
 tables, with the same backglasses, ROMs, script fixes and playlists, and keep them up to date by themselves. Made for
@@ -214,7 +211,7 @@ Built as designed, except:
 - **A changed curator key** is taken from the server and written to the VPin's log. Members are not told in a
   direct message yet.
 - **The list number** goes up each time a listed file changes. VPX may rewrite a table's `.ini` after a play, which
-  then makes a new list. Check this with the first point under "To check before step 2".
+  then makes a new list. See the first point under "Still to check".
 - **Turning Library off** removes the list from the server and keeps who follows.
 
 ### Step 2 as built
@@ -389,9 +386,9 @@ When PinBot can't tell:
 **Considered instead: Syncthing** (curator send-only, followers receive-only). It already has keys kept on each
 device, resuming and moves, and needs no server storage. It lacks ROM placement for different layouts, the
 member's-own rule, the competition guards and Discord, and is one more program to keep running on every cabinet. It
-remains the fallback if step 2 proves too much to maintain.
+remains the fallback if the library proves too much to maintain.
 
-## To check before step 2
+## Still to check
 
 Looked at on 2026-12-20, from PinBot's code and from what is documented. Nothing was started or measured: no VPX,
 no game, no transfer.

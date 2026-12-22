@@ -132,3 +132,34 @@ public sealed class DiscordRestApi : IDiscordApi
         await SendAsync(() => new HttpRequestMessage(HttpMethod.Put, $"applications/{applicationId}/guilds/{guildId}/commands")
             { Content = JsonContent.Create(commands) }, ct);
 }
+
+/// <summary>What PinBot's messages have in common.</summary>
+public static class DiscordMessages
+{
+    /// <summary>For <c>allowed_mentions</c>: names are shown, nobody is pinged.</summary>
+    public static JsonObject NoPings() => new() { ["parse"] = new JsonArray() };
+
+    /// <summary>
+    /// A direct message to a member. Sent true: with its channel and message. Null: this member can't be sent messages
+    /// (not tried again). False: Discord can't be reached now (tried again later).
+    /// </summary>
+    public static async Task<(bool? Sent, string? Channel, string? Message)> DmAsync(this IDiscordApi api, ILogger log, string what, string userId,
+        JsonObject message, CancellationToken ct)
+    {
+        try
+        {
+            var dm = await api.OpenDmAsync(userId, ct);
+            return (true, dm, await api.PostMessageAsync(dm, message, ct));
+        }
+        catch (DiscordRestException ex) when (ex.Status is HttpStatusCode.Forbidden or HttpStatusCode.BadRequest)
+        {
+            log.LogInformation("could not DM a member ({What}): {Message}", what, ex.Message); // DMs closed
+            return (null, null, null);
+        }
+        catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
+        {
+            log.LogWarning("{What} not sent: {Message}", what, ex.Message);
+            return (false, null, null);
+        }
+    }
+}

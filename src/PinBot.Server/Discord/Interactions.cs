@@ -129,14 +129,10 @@ public static class Interactions
             if (clicker is null || messageId is null) return Results.BadRequest();
             await using var c = await db.OpenAsync();
             // installing a shared POV: "Use this POV" on a post (private answer), "Install on …", "Undo" in the DM
-            if (tu.Split(':') is ["tu", "usepov", var useId] && long.TryParse(useId, out var useUpdate))
-                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, useUpdate, clicker) });
-            if (tu.Split(':') is ["tu", "povgo", var goId, var goCabinet] && long.TryParse(goId, out var goUpdate))
-                return Update(await SetupInstalls.GoAsync(c, changes, goUpdate, goCabinet, clicker, now));
-            if (tu.Split(':') is ["tu", "usefix", var fixId] && long.TryParse(fixId, out var fixUpdate))
-                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, fixUpdate, clicker, "fix") });
-            if (tu.Split(':') is ["tu", "fixgo", var fixGoId, var fixGoCabinet] && long.TryParse(fixGoId, out var fixGoUpdate))
-                return Update(await SetupInstalls.GoAsync(c, changes, fixGoUpdate, fixGoCabinet, clicker, now, "fix"));
+            if (tu.Split(':') is ["tu", "usepov" or "usefix", var useId] use && long.TryParse(useId, out var useUpdate))
+                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, useUpdate, clicker, use[1] == "usefix" ? "fix" : "pov") });
+            if (tu.Split(':') is ["tu", "povgo" or "fixgo", var goId, var goCabinet] go && long.TryParse(goId, out var goUpdate))
+                return Update(await SetupInstalls.GoAsync(c, changes, goUpdate, goCabinet, clicker, now, go[1] == "fixgo" ? "fix" : "pov"));
             if (tu.Split(':') is ["tu", "povundo", var undoId] && long.TryParse(undoId, out var undoInstall))
                 return Update(await SetupInstalls.UndoAsync(c, changes, undoInstall, clicker, now));
             var value = interaction["data"]?["values"]?[0]?.GetValue<string>();
@@ -298,7 +294,7 @@ public static class Interactions
                 {
                     ["flags"] = Ephemeral,
                     ["content"] = $"Only **{Md(only)}** has **{Md(info.Title)}**, so nobody else can play it. Start anyway?",
-                    ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+                    ["allowed_mentions"] = DiscordMessages.NoPings(),
                     ["components"] = new JsonArray(new JsonObject
                     {
                         ["type"] = 1,
@@ -377,7 +373,7 @@ public static class Interactions
         {
             ["content"] = content,
             ["components"] = new JsonArray(),
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
         },
     });
 
@@ -412,7 +408,7 @@ public static class Interactions
         var data = new JsonObject
         {
             ["flags"] = Ephemeral,
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["embeds"] = new JsonArray(new JsonObject
             {
                 ["title"] = $"{Plural.Of(games.Count, "game")}{(pages.Count > 1 ? $" · page {page + 1} of {pages.Count}" : "")}",
@@ -729,7 +725,7 @@ public static class Interactions
         {
             ["content"] = content,
             ["flags"] = ephemeral ? Ephemeral : 0,
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() }, // never ping anyone
+            ["allowed_mentions"] = DiscordMessages.NoPings(), // never ping anyone
         };
         if (components is not null) data["components"] = components;
         return Json(new JsonObject { ["type"] = 4, ["data"] = data });

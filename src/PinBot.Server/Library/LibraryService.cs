@@ -734,23 +734,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     /// <summary>True: sent. Null: this member can't be sent messages (not tried again). False: Discord can't be reached now (tried again later).</summary>
     internal async Task<bool?> DmAsync(string userId, JsonObject message, CancellationToken ct)
     {
-        message["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() };
-        try
-        {
-            var dm = await api.OpenDmAsync(userId, ct);
-            await api.PostMessageAsync(dm, message, ct);
-            return true;
-        }
-        catch (DiscordRestException ex) when (ex.Status is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest)
-        {
-            log.LogInformation("Library: could not DM a member: {Message}", ex.Message);
-            return null;
-        }
-        catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
-        {
-            log.LogWarning("Library notice not sent: {Message}", ex.Message);
-            return false;
-        }
+        message["allowed_mentions"] = DiscordMessages.NoPings();
+        return (await api.DmAsync(log, "Library notice", userId, message, ct)).Sent;
     }
 
     /// <summary>"Publish the new list" on the curator's question: their VPin publishes exactly the list it held back.</summary>
