@@ -31,7 +31,7 @@ public static class SetupInstalls
         string? Pov, string? ScriptHash, string? ScriptBase, string? ScriptDiff, string? OwnerUserId);
 
     sealed record Candidate(string CabinetId, string CabinetName, string TableName, string? Name, string? RomId, string? Version, string? PovMode,
-        string? Pov, string? ScriptHash, bool FromLibrary, string? LibraryProblem);
+        string? Pov, string? ScriptHash);
 
     static Task<Shared?> SharedAsync(NpgsqlConnection conn, long updateId, string kind) =>
         conn.QuerySingleOrDefaultAsync<Shared?>("""
@@ -44,9 +44,7 @@ public static class SetupInstalls
     /// <summary>The clicker's VPins' files of the same game (same table name inside the file, or the same ROM).</summary>
     static async Task<List<Candidate>> CandidatesAsync(NpgsqlConnection conn, Shared s, string userId) =>
         (await conn.QueryAsync<Candidate>($"""
-            SELECT c.id AS cabinet_id, c.name AS cabinet_name, f.table_name, f.name, f.rom_id, f.version, f.pov_mode, f.pov, f.script_hash,
-                   EXISTS (SELECT 1 FROM library_placed p WHERE p.cabinet_id = c.id AND p.table_name = f.table_name) AS from_library,
-                   (SELECT l.problem FROM library_follow l WHERE l.cabinet_id = c.id) AS library_problem
+            SELECT c.id AS cabinet_id, c.name AS cabinet_name, f.table_name, f.name, f.rom_id, f.version, f.pov_mode, f.pov, f.script_hash
             FROM cabinet c JOIN table_file f ON f.cabinet_id = c.id
             WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId
               AND ((f.name IS NOT NULL AND lower(f.name) = lower(@Name)) OR (f.rom_id IS NOT NULL AND f.rom_id = @RomId))
@@ -61,49 +59,24 @@ public static class SetupInstalls
     static bool AlreadyHas(Shared s, Candidate c) => SameVersion(c.Version, s.Version) &&
         (s.Kind == "fix" ? c.ScriptHash == s.ScriptHash : c.PovMode == s.PovMode && c.Pov == s.Pov);
 
-    /// <summary>
-    /// The tables of the library's current list, by file name, when a fix shared from this VPin reaches followers with
-    /// the library (docs/LIBRARY.md): the library is on and this is the curator's VPin. Null otherwise.
-    /// </summary>
-    static async Task<HashSet<string>?> ListedAsync(NpgsqlConnection conn, Shared s, Library.LibraryState library)
-    {
-        if (s.Kind != "fix" || !library.On || s.CabinetId != library.Curator) return null;
-        var list = await conn.ExecuteScalarAsync<string?>("SELECT list FROM library_list WHERE id = 1 AND cabinet_id = @Curator", new { library.Curator });
-        return list is null ? null : LibraryList.Parse(list)?.Tables.SelectMany(t => t.Files).Where(f => f.Role == LibraryRoles.Table)
-            .Select(f => Path.GetFileNameWithoutExtension(f.Place)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Whether the library brings this fix to the VPin by itself: the VPin follows in auto mode, its file is the one
-    /// the library placed (a table the member keeps as their own is never updated), and the library's list has the
-    /// table. Anything the server can't tell is a no: then Install is offered as for anyone else.
-    /// </summary>
-    static bool Arrives(Shared s, Candidate c, Library.LibraryState library, HashSet<string>? listed) =>
-        listed is not null && listed.Contains(s.TableName) && string.Equals(c.TableName, s.TableName, StringComparison.OrdinalIgnoreCase)
-        && library.Followers.TryGetValue(c.CabinetId, out var mode) && mode == "auto"
-        && c.FromLibrary && string.IsNullOrEmpty(c.LibraryProblem);
-
     static string Title(Shared s) => Interactions.Md(s.Name ?? s.TableName);
 
     static string What(Shared s) => s.Kind == "fix" ? "script fix" : $"{Mode(s.PovMode)} POV";
 
     /// <summary>"Use this POV/fix": which of the clicker's VPins it fits, privately, with an install button for each.</summary>
-    public static async Task<JsonObject> UseAsync(NpgsqlConnection conn, long updateId, string userId, Library.LibraryState library, string kind = "pov")
+    public static async Task<JsonObject> UseAsync(NpgsqlConnection conn, long updateId, string userId, string kind = "pov")
     {
         if (await SharedAsync(conn, updateId, kind) is not { } s) return Private($"This {(kind == "fix" ? "fix" : "POV")} is no longer available.");
         var cabinets = await conn.ExecuteScalarAsync<int>(
             $"SELECT count(*) FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId", new { userId });
         if (cabinets == 0) return Private($"No VPin is linked to you yet: pair yours with `/pinbot pair`, then PinBot can install {(kind == "fix" ? "fixes" : "POVs")} on it.");
         var candidates = await CandidatesAsync(conn, s, userId);
-        var listed = await ListedAsync(conn, s, library);
         var lines = new List<string>();
         var buttons = new JsonArray();
         foreach (var c in candidates)
         {
             var cab = Interactions.Md(c.CabinetName);
             if (AlreadyHas(s, c)) lines.Add($"Nothing to install: **{cab}** already has this {(s.Kind == "fix" ? "fix" : "view")}.");
-            else if (Arrives(s, c, library, listed))
-                lines.Add($"Nothing to install: **{cab}** follows the library, and this fix arrives by itself with the next library update.");
             else if (!SameVersion(c.Version, s.Version))
                 lines.Add($"**{cab}** has v{Interactions.Md(c.Version ?? "?")}: this {What(s)} was made for v{Interactions.Md(s.Version ?? "?")}, and it only fits the same version.");
             else if (!Fits(s, c))
