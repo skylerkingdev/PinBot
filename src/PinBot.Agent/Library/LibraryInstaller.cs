@@ -292,7 +292,11 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             }
         }
         if (theirs && !forced) { plan.Kind = Kind.Own; plan.Retire.Clear(); return plan; }
-        if (fix is not null && !fixStays) plan.Fix = fix;
+        // the plan ends the fix only when it moves it to the backups, replaces it, or changes the table next to a
+        // script the list names as it is. A plan that places only an extra (a first .ini, a ROM) leaves it PinBot's fix.
+        if (fix is not null && (plan.Retire.Contains(fix)
+                                || parts.Any(p => p.Dest.Equals(fix, StringComparison.OrdinalIgnoreCase)) && parts.Any(p => p.Found != Found.Same)))
+            plan.Fix = fix;
         plan.Kind = parts.All(p => p.Found == Found.Same) && plan.Retire.Count == 0 ? Kind.Same : File.Exists(plan.Vpx) ? Kind.Update : Kind.Get;
         foreach (var p in parts)
         {
@@ -610,6 +614,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             }
             throw;
         }
+        // the swap is done and can't be taken back from here. A fix whose table just changed is no longer PinBot's to
+        // undo or to move aside, also when the list names that very script as the table's own. Before the watcher
+        // hears of the new table, so it never looks at the fix's record again.
+        if (plan.Fix is { } gone) Discovery.FixFiles.Forget(gone);
         var tablePlace = plan.Place0;
         bool movedOnly = false;
         foreach (var item in plan.Place)

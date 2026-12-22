@@ -1224,6 +1224,76 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task A_fix_the_curator_then_lists_as_the_tables_own_script_is_the_librarys_from_then_on()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "T", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        InstallFix(follower, "T", 1, Base, Fixed);
+
+        // the curator lists exactly that script next to the table, with a new table file whose own script is another
+        File.Copy(follower.At("T.vbs"), curator.At("T.vbs"));
+        Table(curator, "T", Base + "' version 2\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(File.ReadAllBytes(curator.At("T.vpx")), File.ReadAllBytes(follower.At("T.vpx")));
+
+        // the watch loop reads the replaced table: the script is the library's now, not a fix for the old table
+        Assert.Null(follower.In(() => FixFiles.MoveAsideIfStale(follower.At("T.vpx"))));
+        Assert.Equal(File.ReadAllBytes(curator.At("T.vbs")), File.ReadAllBytes(follower.At("T.vbs")));
+        Assert.False(File.Exists(follower.At("T.vbs.pinbot-old")));
+        Assert.Null(follower.In(() => FixFiles.Find(follower.At("T.vbs"))));
+        Assert.Equal(["T.vpx.pinbot-bak"], follower.Backups());
+    }
+
+    [Fact]
+    public async Task A_pass_that_only_places_a_missing_view_or_ROM_leaves_an_installed_fix_and_its_record()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "T", Base);
+        curator.Put("T.ini", "the curator's view");
+        Table(curator, "U", Base);
+        curator.Uses("U.vpx", "afm_113b");
+        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom afm_113b");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(File.Exists(Path.Combine(follower.Roms, "afm_113b.zip")));
+        InstallFix(follower, "T", 1, Base, Fixed);
+        InstallFix(follower, "U", 2, Base, Fixed);
+
+        // only an extra is missing: the view of one table, the ROM of the other
+        File.Delete(follower.At("T.ini"));
+        File.Delete(Path.Combine(follower.Roms, "afm_113b.zip"));
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("the curator's view", follower.Read("T.ini"));
+        Assert.True(File.Exists(Path.Combine(follower.Roms, "afm_113b.zip")));
+        foreach (var table in new[] { "T", "U" })
+        {
+            Assert.Equal(TableMetadata.HashScript(Fixed), TableMetadata.HashScript(follower.Read(table + ".vbs")));
+            Assert.NotNull(follower.In(() => FixFiles.Find(follower.At(table + ".vbs")))); // still PinBot's fix
+        }
+        // and at the pass after that the tables still follow the library
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Empty(server.Reports[^1].Own ?? []);
+        Assert.Equal((0, 0, 2), (server.Reports[^1].ToGet, server.Reports[^1].Differ, server.Reports[^1].Same));
+
+        // Undo still works on one; the curator's next version of the other still arrives and takes the fix to the backups
+        Assert.Equal(TableMetadata.HashScript(Base), follower.In(() => FixFiles.Undo(follower.At("U.vpx"), 2)));
+        Assert.Null(follower.Read("U.vbs"));
+        Table(curator, "T", Base + "' version 2\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(File.ReadAllBytes(curator.At("T.vpx")), File.ReadAllBytes(follower.At("T.vpx")));
+        Assert.Null(follower.Read("T.vbs"));
+        Assert.Equal(["T.vbs.pinbot-bak", "T.vpx.pinbot-bak"], follower.Backups());
+    }
+
+    [Fact]
     public void Fix_records_that_can_not_be_read_are_never_written_over()
     {
         var v = new VPin(new FakeServer());
