@@ -105,11 +105,6 @@ none, a table can only run from a `pinmame` folder of its own, so a follower mak
 - It uploads the files the server doesn't have, in parts under the 30 MB request limit, continuing where it stopped,
   then publishes the signed list.
 - The curator's own table updates, POVs and script fixes keep going through sharing as today.
-- A follower who presses **Use this fix** on a fix shared from the curator's VPin gets no install button where the
-  library brings it anyway: "follows the library, and this fix arrives by itself with the next library update". That
-  is said only for a VPin in automatic mode whose file is the one the library placed, for a table in the library's
-  list. In manual mode, for a table the member keeps as their own, or when the server can't tell, Install is offered
-  as for anyone else. A POV always keeps its install button: the library never changes a view after placing it.
 
 ## Server
 
@@ -159,9 +154,13 @@ A table follows the curator until the member changes it. Then it is theirs:
   **Install** and **Not now**, and Undo afterwards, as POVs and script fixes are offered today. Installing it makes
   the table follow the curator again, whole: a kept `.vbs` would otherwise override the new table's script.
 - A script fix the member installed from a share (**Use this fix**) does not make the table theirs. The fix stays
-  while the library's table is the one it was made for. When the curator's next version of that table arrives, the
-  fix goes to the backups with the old table. This holds only while the `.vbs` is exactly what PinBot wrote: a script
-  the member wrote or edited is theirs, and so is its table.
+  while the library's table is the one it was made for. When the curator's next version of that table arrives, or the
+  member says yes to the library's version, the fix goes to the backups.
+  - This holds only while the `.vbs` is exactly what PinBot wrote, and only when the fix was installed over no
+    script, or over a script the library placed. A script the member wrote or edited is theirs, and so is its table;
+    the same goes for a fix installed over a script of the member's own.
+  - A table the curator moves or renames leaves the fix behind: the `.vbs` stays at the old place, and the table at
+    its new place runs its own script.
 
 ### Competitions
 

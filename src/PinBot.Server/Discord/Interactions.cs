@@ -130,7 +130,7 @@ public static class Interactions
             await using var c = await db.OpenAsync();
             // installing a shared POV: "Use this POV" on a post (private answer), "Install on …", "Undo" in the DM
             if (tu.Split(':') is ["tu", "usepov" or "usefix", var useId] use && long.TryParse(useId, out var useUpdate))
-                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, useUpdate, clicker, library.Current, use[1] == "usefix" ? "fix" : "pov") });
+                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, useUpdate, clicker, use[1] == "usefix" ? "fix" : "pov") });
             if (tu.Split(':') is ["tu", "povgo" or "fixgo", var goId, var goCabinet] go && long.TryParse(goId, out var goUpdate))
                 return Update(await SetupInstalls.GoAsync(c, changes, goUpdate, goCabinet, clicker, now, go[1] == "fixgo" ? "fix" : "pov"));
             if (tu.Split(':') is ["tu", "povundo", var undoId] && long.TryParse(undoId, out var undoInstall))
