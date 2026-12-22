@@ -64,21 +64,9 @@ public sealed class MemberSync(Db db, IDiscordApi api, DiscordOptions discord, S
             {
                 if (_clashSent.Contains((clash.Key, members, user))) continue; // told on an earlier, interrupted pass
                 var others = clash.Where(c => c.User != user).Select(c => Players.StripTag(c.Display)).Distinct().ToList();
-                try
-                {
-                    var dm = await api.OpenDmAsync(user, ct);
-                    await api.PostMessageAsync(dm, ClashNotice(clash.Key, others), ct);
-                    _clashSent.Add((clash.Key, members, user));
-                }
-                catch (DiscordRestException ex) when (ex.Status is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest)
-                {
-                    log.LogInformation("could not message a member about shared initials: {Message}", ex.Message); // DMs closed
-                }
-                catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
-                {
-                    log.LogWarning("shared-initials message not sent: {Message}", ex.Message);
-                    return; // tried again at the next sync
-                }
+                var sent = (await api.DmAsync(log, "shared-initials message", user, ClashNotice(clash.Key, others), ct)).Sent;
+                if (sent is false) return; // tried again at the next sync
+                if (sent is true) _clashSent.Add((clash.Key, members, user));
             }
             await conn.ExecuteAsync("INSERT INTO initials_clash (initials, members, notified_at_utc) VALUES (@Key, @members, @now) ON CONFLICT DO NOTHING",
                 new { clash.Key, members, now });
@@ -89,7 +77,7 @@ public sealed class MemberSync(Db db, IDiscordApi api, DiscordOptions discord, S
     {
         ["content"] = $"⚠️ Your tag **[{initials}]** is also used by **{Interactions.Md(string.Join(", ", others))}**. A score entered as " +
                       $"{initials} can't say which of you played, so it counts for neither: one of you changing their nickname tag fixes it.",
-        ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+        ["allowed_mentions"] = DiscordMessages.NoPings(),
     };
 
     /// <param name="initials">only results entered with these initials (a new guest), so a Discord command stays quick</param>

@@ -221,7 +221,7 @@ public sealed class WeeklyScheduler(Db db, DiscordOptions discord, IDiscordApi a
                 await api.PostMessageAsync(channel, new JsonObject
                 {
                     ["content"] = "📅 No weekly competition this week: no eligible game is free on a connected VPin.",
-                    ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+                    ["allowed_mentions"] = DiscordMessages.NoPings(),
                 }, ct);
             }
             catch (Exception ex) when (ex is DiscordRestException or HttpRequestException) { log.LogWarning("skip notice not posted: {Message}", ex.Message); }

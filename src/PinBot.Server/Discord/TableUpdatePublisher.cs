@@ -150,28 +150,15 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
             WHERE u.id = ANY(@ids) AND c.cabinet_id = u.cabinet_id AND c.table_name = u.table_name AND c.version = COALESCE(u.version, '')
             """, new { ids });
         batch = (await conn.QueryAsync<TableUpdateRow>($"SELECT {Columns} FROM table_update u WHERE u.id = ANY(@ids) ORDER BY u.id", new { ids })).ToList();
-        try
-        {
-            var dm = await api.OpenDmAsync(owner, ct);
-            var message = await api.PostMessageAsync(dm, Question(cabinet, channel, batch, vps?.Current), ct);
-            await conn.ExecuteAsync("""
-                UPDATE table_update SET state = 'asked', dm_channel_id = @dm, dm_message_id = @message
-                WHERE id = ANY(@ids) AND state = 'pending'
-                """, new { dm, message, ids });
-            log.LogInformation("asked member {Owner} about {Count} table update(s)", owner, ids.Length);
-            return true;
-        }
-        catch (DiscordRestException ex) when (ex.Status is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest)
-        {
-            log.LogInformation("could not ask a member about their table updates (DMs closed?): {Message}", ex.Message);
-            await SetStateAsync(conn, ids, "undeliverable", now);
-            return true;
-        }
-        catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
-        {
-            log.LogWarning("table-update question not sent: {Message}", ex.Message);
-            return false;
-        }
+        var (sent, dm, message) = await api.DmAsync(log, "table-update question", owner, Question(cabinet, channel, batch, vps?.Current), ct);
+        if (sent is false) return false;
+        if (sent is null) { await SetStateAsync(conn, ids, "undeliverable", now); return true; }
+        await conn.ExecuteAsync("""
+            UPDATE table_update SET state = 'asked', dm_channel_id = @dm, dm_message_id = @message
+            WHERE id = ANY(@ids) AND state = 'pending'
+            """, new { dm, message, ids });
+        log.LogInformation("asked member {Owner} about {Count} table update(s)", owner, ids.Length);
+        return true;
     }
 
     async Task PostAsync(NpgsqlConnection conn, string channel, TableUpdateRow u, CancellationToken ct)
@@ -275,7 +262,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         return new JsonObject
         {
             ["content"] = sb.ToString(),
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["components"] = new JsonArray(),
         };
     }
@@ -543,7 +530,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         return new JsonObject
         {
             ["content"] = sb.ToString(),
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["components"] = rows,
         };
     }
@@ -646,7 +633,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         return new JsonObject
         {
             ["content"] = sb.ToString(),
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["components"] = rows,
         };
     }
@@ -747,7 +734,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         }
         var post = new JsonObject
         {
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["embeds"] = new JsonArray(embed),
         };
         if (whole) post["components"] = new JsonArray(SetupInstalls.UseButtonRow(u.Id, "fix"));
@@ -784,7 +771,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         }
         return new JsonObject
         {
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() }, // shows the member's name, never pings
+            ["allowed_mentions"] = DiscordMessages.NoPings(), // shows the member's name, never pings
             ["embeds"] = new JsonArray(embed),
             ["components"] = new JsonArray(SetupInstalls.UseButtonRow(u.Id)), // installs it on another member's VPin
         };
@@ -847,7 +834,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         }
         return new JsonObject
         {
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() }, // shows the member's name, never pings
+            ["allowed_mentions"] = DiscordMessages.NoPings(), // shows the member's name, never pings
             ["embeds"] = new JsonArray(embed),
         };
     }
@@ -880,5 +867,5 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
     /// <summary>Text inside `code`: a backtick would end it.</summary>
     static string Code(string s) => s.Replace('`', '\'');
 
-    static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+    internal static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 }

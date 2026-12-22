@@ -96,7 +96,7 @@ public static class ReleaseNotices
     static JsonObject Plain(string text) => new()
     {
         ["content"] = text,
-        ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+        ["allowed_mentions"] = DiscordMessages.NoPings(),
     };
 
     /// <summary>The updater's refused releases (its state file, mounted read-only), or none.</summary>

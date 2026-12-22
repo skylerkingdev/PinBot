@@ -114,7 +114,7 @@ public static class SetupInstalls
                 buttons.Add(new JsonObject
                 {
                     ["type"] = 2, ["style"] = 3,
-                    ["label"] = cabinets == 1 ? "Install on your VPin" : Trim($"Install on {c.CabinetName}", 80),
+                    ["label"] = cabinets == 1 ? "Install on your VPin" : TableUpdatePublisher.Trim($"Install on {c.CabinetName}", 80),
                     ["custom_id"] = $"{(s.Kind == "fix" ? GoFix : Go)}:{s.Id}:{c.CabinetId}",
                 });
         }
@@ -239,7 +239,7 @@ public static class SetupInstalls
             var title = Interactions.Md(d.Title ?? "the table");
             var whose = d.Sharer is { } sh && sh.All(char.IsAsciiDigit) ? $"<@{sh}>'s" : "the shared";
             var what = d.Kind == "fix" ? "script fix" : $"{Mode(d.Mode)} POV";
-            var message = new JsonObject { ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() } };
+            var message = new JsonObject { ["allowed_mentions"] = DiscordMessages.NoPings() };
             message["content"] = (d.Action, d.State) switch
             {
                 ("install", "installed") => $"✅ Installed {whose} {what} for **{title}**{(d.Version is { } v ? $" v{Interactions.Md(v)}" : "")} on **{cab}**. " +
@@ -254,20 +254,7 @@ public static class SetupInstalls
                     ["type"] = 1,
                     ["components"] = new JsonArray(new JsonObject { ["type"] = 2, ["style"] = 2, ["label"] = "Undo", ["custom_id"] = $"{Undo}:{d.Id}" }),
                 });
-            try
-            {
-                var dm = await api.OpenDmAsync(d.RequestedBy, ct);
-                await api.PostMessageAsync(dm, message, ct);
-            }
-            catch (DiscordRestException ex) when (ex.Status is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.BadRequest)
-            {
-                log.LogInformation("could not DM a member about their setup install {Id}: {Message}", d.Id, ex.Message);
-            }
-            catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
-            {
-                log.LogWarning("setup install notice not sent: {Message}", ex.Message);
-                return; // next pass
-            }
+            if ((await api.DmAsync(log, "setup install notice", d.RequestedBy, message, ct)).Sent is false) return; // next pass
             await conn.ExecuteAsync("UPDATE setup_install SET notified_at_utc = @now WHERE id = @Id", new { now, d.Id });
         }
     }
@@ -278,8 +265,6 @@ public static class SetupInstalls
     {
         ["content"] = content,
         ["flags"] = 64, // only the clicker sees it
-        ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+        ["allowed_mentions"] = DiscordMessages.NoPings(),
     };
-
-    static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 }

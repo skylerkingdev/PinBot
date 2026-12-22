@@ -110,7 +110,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         {
             ["content"] = $"⏰ **{Interactions.Md(c.Title)}** ends {Interactions.Ts(c.EffectiveEndUtc, "R")}: time for one more game. " +
                           $"A game counts if you've exited the table by {Interactions.Ts(c.EffectiveEndUtc, "t")}. {leader}{link}",
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
         };
     }
 
@@ -381,7 +381,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
                     ? $"📣 New weekly competition: **{Interactions.Md(c.Title)}**"
                     : $"📣 New challenge from **{Interactions.Md(Players.StripTag(c.CreatedByName ?? c.CreatedBy))}**: **{Interactions.Md(c.Title)}**")
                 : "",
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["embeds"] = new JsonArray(new JsonObject
             {
                 ["title"] = $"🏆 {c.Title}",

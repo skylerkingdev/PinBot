@@ -128,7 +128,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
         return new JsonObject
         {
             ["content"] = sb.ToString(),
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
         };
     }
 
@@ -169,7 +169,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
         return new JsonObject
         {
             ["content"] = "",
-            ["allowed_mentions"] = new JsonObject { ["parse"] = new JsonArray() },
+            ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["embeds"] = new JsonArray(new JsonObject
             {
                 ["title"] = "🎯 How PinBot works",
