@@ -145,10 +145,14 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     readonly string _root = Path.GetFullPath(root).TrimEnd('\\');
     string? _stamp;
 
-    /// <summary>After a pass: for each table installed over the member's own (its place), what that changed.</summary>
-    public Dictionary<string, List<UndoFile>> Replaced { get; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>After a pass: how many of the updated tables the member said yes to one by one; each has its own message in Discord.</summary>
-    public int UpdatedOnYes { get; private set; }
+    /// <summary>
+    /// A table the member said yes to (its place) was just installed over their own: what that changed. Told at once and
+    /// not after the pass, which can stop between two tables: what Undo puts back must be kept by then.
+    /// </summary>
+    public Action<string, List<UndoFile>>? Replaced { get; init; }
+    /// <summary>After a pass: the tables (their places) counted as added, and as updated.</summary>
+    public HashSet<string> Added { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Updated { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>After a pass: the tables (their places) that could not be installed this time.</summary>
     public HashSet<string> Failed { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -448,10 +452,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                         Log.Info("[library] " + LibraryProgress.Line(++_placed, _toPlace, t.Name, moved, Downloaded - before, Downloaded, _toFetch, _fetching.Elapsed));
                     // the member said yes to this one: what it changed is kept, so they can take it back
                     if (force)
-                        Replaced[plan.Place0] = plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
-                            .Concat(plan.Retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList();
-                    if (plan.Kind == Kind.Get && !moved) added++;
-                    else if (plan.Kind == Kind.Update) { updated++; if (force) UpdatedOnYes++; }
+                        Replaced?.Invoke(plan.Place0, plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
+                            .Concat(plan.Retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList());
+                    if (plan.Kind == Kind.Get && !moved) { added++; Added.Add(plan.Place0); }
+                    else if (plan.Kind == Kind.Update) { updated++; Updated.Add(plan.Place0); }
                     same++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
