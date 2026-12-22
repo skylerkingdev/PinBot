@@ -717,8 +717,10 @@ public sealed partial class SessionWatcher(
 
     public async Task RunAsync(CancellationToken ct)
     {
-        Log.Info($"watching for VPinball*.exe; NVRAM folders watched: {_allDirs.Count}");
-        foreach (var d in _allDirs) Log.Info($"  nvram: {d}");
+        // one that is not there (gone since, or a table not played yet) stays known and watched for, but is not listed
+        var here = _allDirs.Where(Directory.Exists).ToList();
+        Log.Info($"watching for VPinball*.exe; NVRAM folders found: {here.Count}");
+        foreach (var d in here) Log.Info($"  nvram: {d}");
         if (inst.OnlyOldVpx) Log.Warn($"Only VPX {inst.Setups[0].VersionText} was found on this PC, so no scores are read and no competition is prepared. {VpxSetups.NeedsNewerVpx}.");
         else if (_allDirs.Count == 0) Log.Warn("no NVRAM folder known: no scores can be read until one is found (start a table in VPX once)");
 
