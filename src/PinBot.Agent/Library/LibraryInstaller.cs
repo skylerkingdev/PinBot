@@ -145,8 +145,15 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     readonly string _root = Path.GetFullPath(root).TrimEnd('\\');
     string? _stamp;
 
-    /// <summary>After a pass: for each table installed over the member's own (its place), what that changed.</summary>
-    public Dictionary<string, List<UndoFile>> Replaced { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// A table the member said yes to (its place) was just installed over their own: what that changed, and which of
+    /// those files were the member's own until now. Told at once and not after the pass, which can stop between two
+    /// tables: what Undo puts back must be kept by then. The records are saved right after this.
+    /// </summary>
+    public Action<string, List<UndoFile>, IReadOnlySet<string>>? Replaced { get; init; }
+    /// <summary>After a pass: the tables (their places) counted as added, and as updated.</summary>
+    public HashSet<string> Added { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Updated { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>After a pass: the tables (their places) that could not be installed this time.</summary>
     public HashSet<string> Failed { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -194,7 +201,6 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         public List<string> Retire = [];
         /// <summary>A fix PinBot installed next to the table, which this plan moves to the backups.</summary>
         public string? Fix;
-        public List<(string Path, string Backup)> Retired = [];
         public string Place0 => (Table.Files.FirstOrDefault(f => f.Role == LibraryRoles.Table) ?? Table.Files[0]).Place;
     }
 
@@ -440,16 +446,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 try
                 {
                     long before = Downloaded;
-                    bool moved = await PlaceAsync(plan, wanted, used, ct);
+                    bool moved = await PlaceAsync(plan, wanted, used, ct, asked: force);
                     // a table's own files were placed (not only a ROM or a first .ini that was missing): one line for it
                     if (plan.Kind != Kind.Same)
                         Log.Info("[library] " + LibraryProgress.Line(++_placed, _toPlace, t.Name, moved, Downloaded - before, Downloaded, _toFetch, _fetching.Elapsed));
-                    // the member said yes to this one: what it changed is kept, so they can take it back
-                    if (force)
-                        Replaced[plan.Place0] = plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
-                            .Concat(plan.Retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList();
-                    if (plan.Kind == Kind.Get && !moved) added++;
-                    else if (plan.Kind == Kind.Update) updated++;
+                    if (plan.Kind == Kind.Get && !moved) { added++; Added.Add(plan.Place0); }
+                    else if (plan.Kind == Kind.Update) { updated++; Updated.Add(plan.Place0); }
                     same++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
@@ -525,7 +527,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     }
 
     /// <summary>Gets a table's files ready next to their destinations, then swaps them in together. Returns whether the table only moved.</summary>
-    async Task<bool> PlaceAsync(Plan plan, HashSet<string> wanted, HashSet<string> used, CancellationToken ct)
+    async Task<bool> PlaceAsync(Plan plan, HashSet<string> wanted, HashSet<string> used, CancellationToken ct, bool asked = false)
     {
         // a file this VPin already has under another name is moved (its old place left the library) or copied, never downloaded
         long toWrite = 0;
@@ -589,6 +591,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         if (plan.Fix is { } fix && File.Exists(fix) && !OurFix(fix))
             throw new InvalidDataException($"the script next to {Path.GetFileName(plan.Vpx)} changed while its update was fetched: it is looked at again");
 
+        // the member's own files among what is about to be replaced (not the library's, nor a fix PinBot installed)
+        var theirs = !asked ? [] : plan.Place.Select(i => i.Dest).Concat(plan.Retire)
+            .Where(p => File.Exists(p) && !Unchanged(p) && !OurFix(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         // everything is here and checked: the swap is renames on the same drive
         var done = new List<Item>();
         var retired = new List<(string Path, string Backup)>();
@@ -646,7 +652,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         // a fix that left with its table is no longer PinBot's to undo or to move aside
         foreach (var path in retired.Select(r => r.Path).Concat(plan.Place.Where(i => i.Backup is not null).Select(i => i.Dest)))
             if (path.EndsWith(".vbs", StringComparison.OrdinalIgnoreCase)) Discovery.FixFiles.Forget(path);
-        plan.Retired = retired;
+        // the member said yes to this one: what it changed is kept, so they can take it back
+        if (asked)
+            Replaced?.Invoke(plan.Place0, plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
+                .Concat(retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList(), theirs);
         records.Save();
         return movedOnly;
     }

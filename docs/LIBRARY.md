@@ -257,7 +257,8 @@ Built as designed, except:
   unchanged by its size and time, and is read again only when the time differs.
 - **A member's own table** is left alone and counted as "differs" (the offer came with step 3).
 - **A changed curator key** sends each follower's member a direct message. A follower's "added 2 tables,
-  updated 1" message is sent after each pass that changed something.
+  updated 1" message is sent after each pass that changed something. A table whose question was answered in
+  that pass has its own message, and is not counted in this one.
 - **Not built:** reading the collection "at low priority". Hashing stops when a table starts; it does not lower
   its priority.
 

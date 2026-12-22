@@ -1198,6 +1198,132 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task A_table_the_member_said_yes_to_is_answered_and_not_reported_as_updated_too()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "Mine", Base);
+        Table(curator, "Plain", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.Put("Mine.vpx", "changed by the member");
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(["Mine.vpx"], server.Reports[^1].Own!.Select(o => o.Place));
+
+        // alone: the answer is all there is to tell
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Own, ["Mine.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Equal(File.ReadAllBytes(curator.At("Mine.vpx")), File.ReadAllBytes(follower.At("Mine.vpx")));
+        Assert.Equal((0, 0, 0), (server.Reports[^1].Added, server.Reports[^1].Updated, server.Reports[^1].Removed));
+        Assert.Null(server.Reports[^1].Own);
+
+        // together with a table that updates by itself: only that one is counted
+        server.Installs.Clear();
+        follower.Put("Mine.vpx", "changed again");
+        Table(curator, "Plain", Base + "' version 2\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        server.Installs.Add(new LibraryInstall(8, LibraryInstallModes.Own, ["Mine.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(File.ReadAllBytes(curator.At("Mine.vpx")), File.ReadAllBytes(follower.At("Mine.vpx")));
+        Assert.Equal(File.ReadAllBytes(curator.At("Plain.vpx")), File.ReadAllBytes(follower.At("Plain.vpx")));
+        Assert.Equal((0, 1, 0), (server.Reports[^1].Added, server.Reports[^1].Updated, server.Reports[^1].Removed));
+    }
+
+    /// <summary>Two tables of the member's own that one question is about, both with a yes.</summary>
+    static async Task<(FakeServer Server, VPin Follower)> SaidYesToBoth()
+    {
+        var (server, _, follower) = await BothSaidYes();
+        return (server, follower);
+    }
+
+    static async Task<(FakeServer Server, VPin Curator, VPin Follower)> BothSaidYes()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        foreach (var t in new[] { "A.vpx", "B.vpx" })
+        {
+            curator.Put(t, "the curator's " + t);
+            follower.Put(t, "the member's own " + t);
+        }
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Own, ["A.vpx", "B.vpx"], 0));
+        return (server, curator, follower);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_puts_the_members_own_back_when_a_newer_list_replaced_the_table_again(bool editedAgain)
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        using (new FileStream(follower.At("B.vpx"), FileMode.Open, FileAccess.Read, FileShare.Read)) // in use: the question stays open
+            await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Equal("the curator's A.vpx", follower.Read("A.vpx"));
+        if (editedAgain) follower.Put("A.vpx", "the member's newer A");
+
+        curator.Put("A.vpx", "the curator's second A");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:2");
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Equal("the curator's second A", follower.Read("A.vpx"));
+
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:3");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal((editedAgain ? "the member's newer A" : "the member's own A.vpx", "the member's own B.vpx"), (follower.Read("A.vpx"), follower.Read("B.vpx")));
+    }
+
+    static async Task UndoPutsBothBack(FakeServer server, VPin follower)
+    {
+        Assert.Equal(("the curator's A.vpx", "the curator's B.vpx"), (follower.Read("A.vpx"), follower.Read("B.vpx")));
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:9");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(("the member's own A.vpx", "the member's own B.vpx"), (follower.Read("A.vpx"), follower.Read("B.vpx")));
+    }
+
+    [Fact]
+    public async Task Undo_puts_every_table_back_when_a_game_started_between_two_of_them()
+    {
+        var (server, follower) = await SaidYesToBoth();
+        int downloads = 0;
+        server.OnDownload = _ => { if (++downloads == 2) follower.Worker.SetIdle(false); }; // a game starts while the second comes down
+        await Assert.ThrowsAsync<LibraryPausedException>(() => follower.PassAsync(LibraryVPin.Follower, 1, "auto:1"));
+        server.OnDownload = null;
+        Assert.Equal(("the curator's A.vpx", "the member's own B.vpx"), (follower.Read("A.vpx"), follower.Read("B.vpx")));
+        Assert.Empty(server.Answers);
+
+        follower.Worker.SetIdle(true);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:2");
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Equal(0, server.Reports[^1].Updated);
+        await UndoPutsBothBack(server, follower);
+    }
+
+    [Fact]
+    public async Task A_table_is_told_as_updated_while_another_of_its_question_still_waits()
+    {
+        var (server, follower) = await SaidYesToBoth();
+        using (new FileStream(follower.At("B.vpx"), FileMode.Open, FileAccess.Read, FileShare.Read)) // in use: it can't be replaced
+            await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Equal(("the curator's A.vpx", "the member's own B.vpx"), (follower.Read("A.vpx"), follower.Read("B.vpx")));
+        Assert.Empty(server.Answers); // nothing is answered yet, so the count is what tells about A
+        Assert.Equal(1, server.Reports[^1].Updated);
+
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:2");
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Equal(0, server.Reports[^1].Updated);
+        await UndoPutsBothBack(server, follower);
+    }
+
+    [Fact]
     public async Task A_fix_the_member_edits_while_the_new_table_comes_down_is_not_moved()
     {
         var server = new FakeServer();
@@ -1495,7 +1621,7 @@ public class LibraryWorkerTests
         Assert.Equal("the curator's backglass", follower.Read("B.directb2s"));
         Assert.Null(follower.Read("B.vbs")); // a kept script would run instead of the new table's
         Assert.Equal(["B.vbs.pinbot-bak", "B.vpx.pinbot-bak"], follower.Backups());
-        Assert.Equal((0, 2, 1), (server.Reports[^1].Differ, server.Reports[^1].Same, server.Reports[^1].Updated));
+        Assert.Equal((0, 2, 0), (server.Reports[^1].Differ, server.Reports[^1].Same, server.Reports[^1].Updated)); // the answer tells it
         Assert.Null(server.Reports[^1].Own);
         // the session loop is told, so what PinBot saw the old file use is forgotten
         Assert.Equal([(follower.At("B.vpx"), (string?)null)], follower.Worker.TakeTableChanges());

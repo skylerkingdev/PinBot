@@ -610,6 +610,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
         var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
         bool saidYes = changes.Any(o => o.Number == signed.Number);
+        var answered = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // tables whose question was answered in this pass
         Interlocked.Exchange(ref _ownChangesUntilTicks, DateTime.MaxValue.Ticks);
         try
         {
@@ -619,13 +620,27 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
+                Replaced = (place, files, theirs) =>
+                {
+                    foreach (var o in own.Where(o => o.Places.Contains(place, StringComparer.OrdinalIgnoreCase)))
+                    {
+                        // a question about several tables can take more than one pass: each adds to what is kept. A
+                        // newer list can replace a table again meanwhile: the member's own file stays the one to put back
+                        var kept = records.Undo.TryGetValue(o.Id, out var before) ? before : records.Undo[o.Id] = [];
+                        kept.RemoveAll(k => theirs.Contains(k.Dest));
+                        kept.AddRange(files.Where(f => !kept.Any(k => k.Dest.Equals(f.Dest, StringComparison.OrdinalIgnoreCase))).ToList());
+                    }
+                    // the last hundred can be undone, as many as the server keeps questions for a VPin. Only the record of
+                    // which files to put back: how long the backups themselves are kept is not decided here
+                    foreach (var old in records.Undo.Keys.Order().SkipLast(100).ToList()) records.Undo.Remove(old);
+                },
             };
             foreach (var undo in offers.Where(o => o.Mode == LibraryInstallModes.Undo))
             {
                 string? failed = null;
                 try
                 {
-                    if (!records.Undo.TryGetValue(undo.Id, out var files)) failed = "nothing is kept to undo this";
+                    if (!records.Undo.TryGetValue(undo.Id, out var files) || files.Count == 0) failed = "nothing is kept to undo this";
                     else
                     {
                         installer.Undo(files);
@@ -650,11 +665,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 if (still.Count == 0) { await AnswerAsync(o.Id, false, "stale", ct); continue; }
                 // still the member's own, or it could not be placed: it stays asked for, and is tried again
                 if (still.Any(p => installer.Failed.Contains(p) || did.Own.Any(t => t.Place.Equals(p, StringComparison.OrdinalIgnoreCase)))) { again = true; continue; }
-                records.Undo[o.Id] = still.SelectMany(p => installer.Replaced.GetValueOrDefault(p) ?? []).ToList();
-                // the last hundred can be undone, as many as the server keeps questions for a VPin. Only the record of
-                // which files to put back: how long the backups themselves are kept is not decided here
-                foreach (var old in records.Undo.Keys.Order().SkipLast(100).ToList()) records.Undo.Remove(old);
-                records.Save();
+                answered.UnionWith(still);
                 await AnswerAsync(o.Id, true, null, ct);
             }
             foreach (var o in changes)
@@ -680,7 +691,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             Log.Info($"[library] {installer.OwnFolders} {(installer.OwnFolders == 1 ? "table has its ROM" : "tables have their ROMs")} in a pinmame folder next to the table: " +
                      "this VPX has no PinMAME folder of its own, so that is where it looks");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
-        var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
+        // the server tells the member what is reported as added, updated and removed; the answer to a question told its tables already
+        var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem,
+            Added: did.Added - installer.Added.Count(answered.Contains), Updated: did.Updated - installer.Updated.Count(answered.Contains),
             Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting, RomMissing: installer.RomMissing, RomKept: installer.RomKept);
         if (JsonSerializer.Serialize(report) != _reported)
             Log.Info($"[library] list {signed.Number}: {Plural.Of(counts.ToGet, "table")} to get, {counts.Differ} differ, {counts.Same} the same");
