@@ -273,7 +273,7 @@ Built as designed, except:
   sync), the member gets one message naming them, with one **Install** and one **Not now**. Each version of a
   table is offered once. A question nobody answers closes after 14 days.
 - **Undo** is a button on the "installed" message. It puts the member's files back from `library-backups` and
-  moves the curator's there. It works for the last 20 installs and as long as the backup is still kept.
+  moves the curator's there. It works for the last 100 installs and as long as the backup is still kept.
 - **Manual mode** asks once per list: "3 tables would be added, updated or removed. Install now?". A newer list
   replaces the question. There is no Undo for it; removed and replaced files are in the backups.
 - **The ROM guard** covers more than `nvram.Owner`: a ROM `.zip` is not replaced while any competition this VPin
@@ -286,9 +286,10 @@ Built as designed, except:
   only when the script names another ROM or can't be read, or when the table was removed; then the table must be
   played once before it can be in a competition again.
 - **Taking the library's version later.** After **Not now**, or a question nobody answered, `/pinbot library` says
-  "**Garage** keeps your own version of **Attack from Mars**" and has a button for each such table. The button
-  does what **Install** does, for that one table, and the "installed" message with **Undo** follows as usual.
-  After Undo the table is offered again.
+  "**Garage** keeps your own version of 2 tables" and has a button for each, with the table's name on it. The
+  button does what **Install** does, for that one table. The member's version goes to the backups on the VPin,
+  and the "installed" message with **Undo** follows as usual. After Undo the table is offered again. So is a
+  table that was installed and that the member then changed once more.
   - The server keeps the own tables each VPin named in its last report. A table has a button only while that
     report is about the current list, names the table as the member's own, and means the same version of the
     library's table as the question did. So nothing is offered for a table the member has since replaced by
@@ -297,8 +298,8 @@ Built as designed, except:
     nothing and says so.
   - The answer is private and stays private: the press changes that same answer, to what is left.
   - At most 25 tables have a button, which is all Discord shows. With more, the answer says so.
-  - A VPin only reports when something changed. So on a server that had followers before this was built, the
-    buttons appear after the VPin's next report, or when PinBot starts again on it.
+  - The buttons need one report from the VPin after the server got this. The release that brought it also
+    restarts PinBot on every VPin, and a VPin reports again when it starts.
   - A list's changes in manual mode are not offered this way: the next list asks again.
 - **Not built:** a line on `/pinbot library` for questions that are still open.
 

@@ -785,10 +785,12 @@ public class LibraryTests
         Assert.Empty(buttons);
 
         // after "Not now" the status names them, with a button for each
-        Assert.Contains("has a button to take the library's version", await PressAsync(s, question.Buttons[1], "u2"));
+        Assert.Equal("Left as it is. `/pinbot library` shows how your VPin compares with the library, and has a button to take the library's version later.",
+            await PressAsync(s, question.Buttons[1], "u2"));
         (text, buttons) = await StatusAsync("u2");
-        Assert.Contains("**Garage** keeps your own version of **A**, **B**.", text);
-        Assert.Contains("Each button below installs the library's version of one table. Yours goes to the backups on your VPin, and you can undo it.", text);
+        Assert.Contains("**Garage** keeps your own version of 2 tables.", text);
+        Assert.Contains("A button below installs the library's version of the table it names. Your version goes to the backups on your VPin; " +
+                        "PinBot sends a DM with Undo when it is done.", text);
         Assert.Equal(["A", "B"], buttons.Select(x => x.Label));
         Assert.All(buttons, x => Assert.StartsWith("lib:take:", x.Id));
         var (takeA, takeB) = (buttons[0].Id, buttons[1].Id);
@@ -799,14 +801,14 @@ public class LibraryTests
         Assert.StartsWith("Nothing to do for that table", other.Content);
         Assert.Contains("**Den** follows the library", other.Content);
         Assert.DoesNotContain("Garage", other.Content);
-        Assert.StartsWith("No VPin is linked to you", (await TakeAsync(takeA, "u7")).Content);
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA, "u7")).Content); // no VPin at all
         Assert.Empty(await InstallsAsync());
 
         // the member takes one: that table alone goes to the VPin, and the answer shows what is left
         (text, buttons) = await TakeAsync(takeA, "u2");
         Assert.StartsWith("✅ **Garage** installs the library's version of **A** the next time no table is running.", text);
-        Assert.Contains("**Garage** keeps your own version of **B**.", text);
-        Assert.Equal(("Use the library's version", takeB), Assert.Single(buttons));
+        Assert.Contains("**Garage** keeps your own version of 1 table.", text);
+        Assert.Equal(("B", takeB), Assert.Single(buttons));
         var todo = Assert.Single(await InstallsAsync());
         Assert.Equal((LibraryInstallModes.Own, "A.vpx"), (todo.Mode, Assert.Single(todo.Places)));
 
@@ -815,14 +817,27 @@ public class LibraryTests
         Assert.Single(await InstallsAsync());
 
         // the VPin did it: the usual message with Undo follows, and only B is still offered
+        s.Clock.Advance(TimeSpan.FromMinutes(1));
         await garage.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true));
+        // the report from before the install still names A as the member's own: it is not offered again because of that
+        Assert.Equal(("B", takeB), Assert.Single((await StatusAsync("u2")).Buttons));
         await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [b]));
         await library.NotifyOnceAsync(default);
         await library.NotifyOnceAsync(default);
         Assert.Contains(s.Discord!.DirectMessages("u2"), m => m.Contains("installed the curator's version of **A**."));
         (text, buttons) = await StatusAsync("u2");
-        Assert.Contains("keeps your own version of **B**.", text);
+        Assert.Contains("keeps your own version of 1 table.", text);
         Assert.Equal(takeB, Assert.Single(buttons).Id);
+
+        // the member changes the installed table once more: a report from after the install names it, so it is offered
+        // again, without a new question; and no longer when the VPin stops naming it
+        s.Clock.Advance(TimeSpan.FromMinutes(1));
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 2, Same: 1, Own: [a, b]));
+        await library.NotifyOnceAsync(default);
+        Assert.Single(s.Discord.DirectMessages("u2"), m => m.Contains("the library has another version of"));
+        Assert.Equal(["B", "A"], (await StatusAsync("u2")).Buttons.Select(x => x.Label));
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [b]));
+        Assert.Equal(takeB, Assert.Single((await StatusAsync("u2")).Buttons).Id);
 
         // after Undo the table is the member's own again: no new question, and it is offered again
         Assert.Contains("puts your own version back", await PressAsync(s, $"lib:undo:{todo.Id}", "u2"));
@@ -841,8 +856,8 @@ public class LibraryTests
         // a table the member has since made the library's by hand is not offered, and its old button does nothing
         await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [a]));
         (text, buttons) = await StatusAsync("u2");
-        Assert.DoesNotContain("**B**", text);
-        Assert.Equal(("Use the library's version", takeA2), Assert.Single(buttons));
+        Assert.Contains("keeps your own version of 1 table.", text);
+        Assert.Equal(("A", takeA2), Assert.Single(buttons));
         Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeB, "u2")).Content);
         Assert.Empty(await InstallsAsync());
 
@@ -890,7 +905,7 @@ public class LibraryTests
         await den.PutAsJsonAsync(ReportUrl, new LibraryReport(2, ToGet: 2, Waiting: 2));
         await library.NotifyOnceAsync(default);
         var changes = Question("u3", "the library changed").Buttons;
-        Assert.Contains("Left as it is", await PressAsync(s, changes[1], "u3"));
+        Assert.Equal("Left as it is. `/pinbot library` shows how your VPin compares with the library.", await PressAsync(s, changes[1], "u3"));
         Assert.Contains("already answered", await PressAsync(s, changes[0], "u3"));
         Assert.Empty((await StatusAsync("u3")).Buttons);
         Assert.Empty((await den.GetFromJsonAsync<LibraryInstallsResponse>(InstallsUrl))!.Installs);

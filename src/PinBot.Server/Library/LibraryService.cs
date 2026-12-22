@@ -585,11 +585,14 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             "no" => ("asked", "declined", new[] { "own", "changes" }),
             _ => ("installed", "undo", new[] { "own" }),
         };
-        var n = await conn.ExecuteAsync("""
+        var kind = await conn.ExecuteScalarAsync<string?>("""
             UPDATE library_install SET state = @to, decided_at_utc = @now, told = false WHERE id = @id AND state = @from AND kind = ANY(@kinds)
+            RETURNING kind
             """, new { id, from, to, kinds, now });
-        if (n == 0) return "This was already answered.";
-        if (action == "no") return "Left as it is. `/pinbot library` shows how your VPin compares with the library, and has a button to take the library's version of a table later.";
+        if (kind is null) return "This was already answered.";
+        if (action == "no")
+            return "Left as it is. `/pinbot library` shows how your VPin compares with the library" +
+                   (kind == "own" ? ", and has a button to take the library's version later." : ".");
         await AnsweredAsync(conn); // the VPin's waiting request carries a new note: it looks within seconds
         return action == "go"
             ? "✅ Your VPin installs it the next time no table is running."
@@ -605,24 +608,27 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     /// Of these VPins' own tables, the ones whose newest question is closed (Not now, no answer, undone, or it could
     /// not be done) and that the VPin's last report, about the current list, still names as the member's own against
     /// that same version of the library's. So a table that was taken by hand, changed again or left the list is not in it.
+    /// A table that was installed counts too, once a report from after that install names it as the member's own
+    /// again: they changed it once more. (The VPin answers an install before it reports, so the report that follows
+    /// an install is always the later of the two.)
     /// </summary>
     public async Task<List<Kept>> KeptAsync(NpgsqlConnection conn, string[] cabinets, System.Data.IDbTransaction? tx = null)
     {
-        var own = (await conn.QueryAsync<(string Cabinet, string Own)>("""
-            SELECT cabinet_id, own::text FROM library_follow
+        var own = (await conn.QueryAsync<(string Cabinet, string Own, DateTime At)>("""
+            SELECT cabinet_id, own::text, reported_at_utc FROM library_follow
             WHERE cabinet_id = ANY(@cabinets) AND own IS NOT NULL AND problem IS NULL AND reported_number = @Number
             """, new { cabinets, _state.Number }, tx))
-            .ToDictionary(f => f.Cabinet, f => Tables(f.Own).Select(t => (t.Place.ToLowerInvariant(), t.Sha)).ToHashSet());
-        var newest = new Dictionary<(string Cabinet, string Place), (long Row, int Index, OwnTable Table, string State)>();
-        foreach (var (id, cabinet, json, state) in await conn.QueryAsync<(long, string, string, string)>("""
-            SELECT id, cabinet_id, tables::text, state FROM library_install WHERE kind = 'own' AND cabinet_id = ANY(@cabinets) ORDER BY id
+            .ToDictionary(f => f.Cabinet, f => (f.At, Tables: Tables(f.Own).Select(t => (t.Place.ToLowerInvariant(), t.Sha)).ToHashSet()));
+        var newest = new Dictionary<(string Cabinet, string Place), (long Row, int Index, OwnTable Table, string State, DateTime? Decided)>();
+        foreach (var (id, cabinet, json, state, decided) in await conn.QueryAsync<(long, string, string, string, DateTime?)>("""
+            SELECT id, cabinet_id, tables::text, state, decided_at_utc FROM library_install WHERE kind = 'own' AND cabinet_id = ANY(@cabinets) ORDER BY id
             """, new { cabinets }, tx))
         {
             var tables = Tables(json);
-            for (int i = 0; i < tables.Count; i++) newest[(cabinet, tables[i].Place.ToLowerInvariant())] = (id, i, tables[i], state);
+            for (int i = 0; i < tables.Count; i++) newest[(cabinet, tables[i].Place.ToLowerInvariant())] = (id, i, tables[i], state, decided);
         }
-        return newest.Where(n => n.Value.State is "declined" or "expired" or "undone" or "failed"
-                                 && own.TryGetValue(n.Key.Cabinet, out var still) && still.Contains((n.Key.Place, n.Value.Table.Sha)))
+        return newest.Where(n => own.TryGetValue(n.Key.Cabinet, out var still) && still.Tables.Contains((n.Key.Place, n.Value.Table.Sha))
+                                 && (n.Value.State is "declined" or "expired" or "undone" or "failed" || n.Value.State == "installed" && still.At > n.Value.Decided))
             .OrderBy(n => n.Value.Row).ThenBy(n => n.Value.Index)
             .Select(n => new Kept(n.Key.Cabinet, n.Value.Row, n.Value.Index, n.Value.Table.Name)).ToList();
     }
