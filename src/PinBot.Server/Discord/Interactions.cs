@@ -130,11 +130,11 @@ public static class Interactions
             await using var c = await db.OpenAsync();
             // installing a shared POV: "Use this POV" on a post (private answer), "Install on …", "Undo" in the DM
             if (tu.Split(':') is ["tu", "usepov", var useId] && long.TryParse(useId, out var useUpdate))
-                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, useUpdate, clicker) });
+                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, useUpdate, clicker, library.Current) });
             if (tu.Split(':') is ["tu", "povgo", var goId, var goCabinet] && long.TryParse(goId, out var goUpdate))
                 return Update(await SetupInstalls.GoAsync(c, changes, goUpdate, goCabinet, clicker, now));
             if (tu.Split(':') is ["tu", "usefix", var fixId] && long.TryParse(fixId, out var fixUpdate))
-                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, fixUpdate, clicker, "fix") });
+                return Json(new JsonObject { ["type"] = 4, ["data"] = await SetupInstalls.UseAsync(c, fixUpdate, clicker, library.Current, "fix") });
             if (tu.Split(':') is ["tu", "fixgo", var fixGoId, var fixGoCabinet] && long.TryParse(fixGoId, out var fixGoUpdate))
                 return Update(await SetupInstalls.GoAsync(c, changes, fixGoUpdate, fixGoCabinet, clicker, now, "fix"));
             if (tu.Split(':') is ["tu", "povundo", var undoId] && long.TryParse(undoId, out var undoInstall))

@@ -65,11 +65,34 @@ public static partial class FixFiles
             File.Copy(sidecar, backup, overwrite: true);
         }
         Write(sidecar, result);
-        var list = Load();
-        list.RemoveAll(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase));
-        list.Add(new(installId, sidecar, backup, TableMetadata.HashScript(TableScript.ReadEmbedded(vpxPath).Script), target!));
-        Save(list);
+        Remember(new(installId, sidecar, backup, TableMetadata.HashScript(TableScript.ReadEmbedded(vpxPath).Script), target!));
         return (current, target!);
+    }
+
+    internal static void Remember(Installed fix)
+    {
+        var list = Load();
+        list.RemoveAll(i => i.Sidecar.Equals(fix.Sidecar, StringComparison.OrdinalIgnoreCase));
+        list.Add(fix);
+        Save(list);
+    }
+
+    /// <summary>
+    /// Whether this .vbs is a fix PinBot installed and still has exactly the script PinBot wrote. A script the member
+    /// wrote, or changed afterwards, is theirs: the name alone says nothing.
+    /// </summary>
+    public static bool Wrote(string sidecar)
+    {
+        if (Load().FirstOrDefault(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase)) is not { } rec) return false;
+        try { return File.Exists(sidecar) && TableMetadata.HashScript(File.ReadAllText(sidecar, Encoding.Latin1)) == rec.Target; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>The fix at this place is gone (the library replaced its table): nothing of it is remembered.</summary>
+    public static void Forget(string sidecar)
+    {
+        var list = Load();
+        if (list.RemoveAll(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase)) > 0) Save(list);
     }
 
     /// <summary>Takes back install <paramref name="installId"/>: the earlier sidecar back, or none. Returns the script hash now.</summary>

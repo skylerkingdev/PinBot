@@ -750,6 +750,110 @@ public class LibraryTests
     }
 
     [Fact]
+    public async Task A_fix_from_the_curators_VPin_is_not_offered_for_install_only_where_the_library_brings_it()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var library = s.Service<PinBot.Server.Library.LibraryService>();
+        var publisher = s.Service<PinBot.Server.Discord.TableUpdatePublisher>();
+        string a = new('a', 64), b = new('b', 64);
+        const string Diff = "@@ -10,3 +10,4 @@\n Sub Table1_Init\n     Controller.Run GetPlayerHWnd\n+    FastFlips = True\n End Sub\n";
+        static TableFile File(string table, string script, bool fromLibrary = false, string? from = null) =>
+            new(table, table == "A" ? "afm_113b" : "mm_109c", table, "1.0", "someone", script, ScriptBase: from, ScriptDiff: from is null ? null : Diff,
+                FromLibrary: fromLibrary);
+        static async Task ReportAsync(HttpClient cab, params TableFile[] files) =>
+            (await cab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/inventory", new InventoryRequest([TestServer.Table("twenty4_150", "24")], "test", files))).EnsureSuccessStatusCode();
+        async Task<(string Id, HttpClient Cab)> VPinAsync(string name, string user)
+        {
+            var (id, cab, _) = await s.PairCabinetAsync(name);
+            await OwnAsync(s, id, user);
+            return (id, cab);
+        }
+        // the private answer to "Use this fix": its text, and whether it offers an install
+        async Task<(string Text, bool Install)> UseAsync(long update, string user)
+        {
+            var r = await SendAsync(s, Press($"{PinBot.Server.Discord.SetupInstalls.UseFix}:{update}", user));
+            r.EnsureSuccessStatusCode();
+            var data = (await r.Content.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>())!["data"]!;
+            return (data["content"]!.GetValue<string>(), data["components"] is not null);
+        }
+
+        var curator = await VPinAsync("Curator PC", "u1");
+        var second = await VPinAsync("Second PC", "u1"); // the same member's other VPin: not the library
+        var auto = await VPinAsync("Garage", "u2");
+        var manual = await VPinAsync("Den", "u3");
+        var own = await VPinAsync("Attic", "u4");
+        var unsure = await VPinAsync("Shed", "u5");
+        await AskAsync(s, Command("channels", [Opt("updates", "chanU")], userId: "u9", permissions: Manager, command: "pinbot-admin"));
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("curator", curator.Id));
+        foreach (var (user, mode) in new[] { ("u2", "auto"), ("u3", "manual"), ("u4", "auto"), ("u5", "auto") })
+            Assert.Contains("Following", await Say(s, "pinbot", user, 0, Opt("follow", mode)));
+        var (priv, pub) = UpdateSigning.NewKey();
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator.Cab, pub, UpdateSigning.SignLibrary(priv, 1, List("A")), "A"));
+        await using (var conn = new NpgsqlConnection(s.ConnectionString))
+        {
+            await conn.OpenAsync();
+            await Dapper.SqlMapper.ExecuteAsync(conn, "INSERT INTO member_pref (discord_user_id, share_updates, share_fixes) VALUES ('u1', 'ask', 'always')");
+            await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE library_follow SET problem = 'its table folder could not be read' WHERE cabinet_id = @Id", new { unsure.Id });
+        }
+
+        // everyone has table A with the same script; the curator also has Z, which is not in the library
+        await ReportAsync(curator.Cab, File("A", a), File("Z", a));
+        await ReportAsync(second.Cab, File("A", a));
+        await ReportAsync(auto.Cab, File("A", a, fromLibrary: true), File("Z", a, fromLibrary: true));
+        await ReportAsync(manual.Cab, File("A", a, fromLibrary: true));
+        await ReportAsync(own.Cab, File("A", a)); // the member's own version: the library never updates it
+        await ReportAsync(unsure.Cab, File("A", a, fromLibrary: true));
+        // the same fix, shared from the curator's VPin (for A and for Z) and from the member's other VPin
+        await ReportAsync(curator.Cab, File("A", b, from: a), File("Z", b, from: a));
+        await ReportAsync(second.Cab, File("A", b, from: a));
+        s.Clock.Advance(TimeSpan.FromMinutes(3));
+        await publisher.RunOnceAsync(default);
+        await publisher.RunOnceAsync(default);
+        Assert.Equal(3, await s.CountAsync("SELECT count(*) FROM table_update WHERE kind = 'fix' AND state = 'shared'"));
+        Task<long> ShareAsync(string cabinet, string table) =>
+            s.CountAsync($"SELECT id FROM table_update WHERE kind = 'fix' AND cabinet_id = '{cabinet}' AND table_name = '{table}'");
+        long fromCurator = await ShareAsync(curator.Id, "A"), outside = await ShareAsync(curator.Id, "Z"), fromSecond = await ShareAsync(second.Id, "A");
+
+        // a follower in auto mode with the library's file: nothing to press, it comes with the library
+        var answer = await UseAsync(fromCurator, "u2");
+        Assert.Contains("**Garage** follows the library, and this fix arrives by itself with the next library update", answer.Text);
+        Assert.False(answer.Install);
+        // everywhere else that would not be true, so Install stays
+        Assert.True((await UseAsync(outside, "u2")).Install);    // a table that is not in the library's list
+        Assert.True((await UseAsync(fromSecond, "u2")).Install); // shared from a VPin that is not the curator's
+        Assert.True((await UseAsync(fromCurator, "u3")).Install); // manual mode: nothing arrives without a yes
+        Assert.True((await UseAsync(fromCurator, "u4")).Install); // a table the member keeps as their own
+        Assert.True((await UseAsync(fromCurator, "u5")).Install); // a VPin whose library pass has a problem
+        foreach (var user in new[] { "u3", "u4", "u5" })
+            Assert.DoesNotContain("arrives by itself", (await UseAsync(fromCurator, user)).Text);
+
+        // a library folder that can't be used: the library is off for now, and nothing arrives
+        var away = s.LibraryDir + "-away";
+        Directory.Move(s.LibraryDir!, away);
+        try
+        {
+            await Say(s, "pinbot", "u2", 0, Opt("follow", "auto")); // any change reads the state again
+            Assert.False(library.Current.On);
+            Assert.True((await UseAsync(fromCurator, "u2")).Install);
+        }
+        finally { Directory.Move(away, s.LibraryDir!); }
+        await library.RecoverAsync();
+        Assert.False((await UseAsync(fromCurator, "u2")).Install);
+
+        // once the library brought it, the VPin has it
+        await ReportAsync(auto.Cab, File("A", b, fromLibrary: true), File("Z", a, fromLibrary: true));
+        answer = await UseAsync(fromCurator, "u2");
+        Assert.Contains("**Garage** already has this fix", answer.Text);
+        Assert.False(answer.Install);
+        Assert.Equal(0, await s.CountAsync($"SELECT count(*) FROM table_update WHERE cabinet_id = '{auto.Id}'")); // and it is not theirs to share
+
+        // the library switched off: as for anyone else
+        await ReportAsync(auto.Cab, File("A", a, fromLibrary: true), File("Z", a, fromLibrary: true));
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("off", true));
+        Assert.True((await UseAsync(fromCurator, "u2")).Install);
+    }
+
+    [Fact]
     public void Comparisons_read_as_plain_sentences()
     {
         Assert.Equal("3 tables to get, 2 differ from the library, 40 already the same", PinBot.Server.Library.LibraryCommands.Comparison(3, 2, 40));

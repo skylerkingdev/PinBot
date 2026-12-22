@@ -410,3 +410,12 @@ CREATE TABLE IF NOT EXISTS library_folder (
     chosen         text,
     created_at_utc timestamptz NOT NULL
 );
+
+-- v30: Library (docs/LIBRARY.md): the table files a follower's VPin last reported as the library placed them. A fix
+-- shared from the curator's VPin reaches these with the library, so "Use this fix" offers no install for them. A table
+-- of its own, so a server from before it reads table_file as it always did.
+CREATE TABLE IF NOT EXISTS library_placed (
+    cabinet_id text NOT NULL REFERENCES cabinet (id),
+    table_name text NOT NULL,
+    PRIMARY KEY (cabinet_id, table_name)
+);

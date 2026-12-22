@@ -332,7 +332,8 @@ script silently or to everyone: each member sees the whole change and installs i
    it was made from, as a `.vbs`. **"Use this fix"** appears only when the whole change fits in the post, so a member
    always sees all of what they install.
 4. **"Use this fix"** checks the clicker's VPins privately: same game and version, and the **exact script** the fix
-   was made from (its hash). Otherwise: "has a different script for this table", or "already has this fix".
+   was made from (its hash). Otherwise: "has a different script for this table", or "already has this fix". A VPin
+   that gets the fix through the library anyway is told so and gets no install button (see [LIBRARY.md](LIBRARY.md)).
 5. **The VPin installs it while Visual Pinball is closed**, and checks everything again itself (a compromised server can't
    skip it):
    - its current script is exactly the base; the patched result is exactly the shared script (hash), or nothing is

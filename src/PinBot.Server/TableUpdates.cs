@@ -170,6 +170,9 @@ public static class TableUpdates
             VALUES (@cabinet, @Table, @RomId, @Name, @Version, @Authors, @ScriptHash,
                     @BackglassName, @BackglassAuthor, @BackglassDmdType, @AltColor, @AltSound, @PovMode, @Pov)
             """, files.Select(f => Params(cabinet, f)), tx);
+        await conn.ExecuteAsync("DELETE FROM library_placed WHERE cabinet_id = @cabinet", new { cabinet }, tx);
+        await conn.ExecuteAsync("INSERT INTO library_placed (cabinet_id, table_name) VALUES (@cabinet, @Table)",
+            files.Where(f => f.FromLibrary).Select(f => new { cabinet, f.Table }), tx);
         await conn.ExecuteAsync("UPDATE cabinet SET files_reported_at_utc = @now WHERE id = @cabinet", new { cabinet, now }, tx);
 
         // a renamed file keeps its open update (it follows the new name)

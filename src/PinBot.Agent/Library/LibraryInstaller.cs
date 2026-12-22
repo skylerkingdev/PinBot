@@ -240,6 +240,19 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         var plan = new Plan(t, LibraryFolder.FileAt(_root, tableFile.Place));
         var parts = t.Files.Where(f => f.Role is LibraryRoles.Table or LibraryRoles.Sidecar)
             .Select(f => (File: f, Dest: LibraryFolder.FileAt(_root, f.Place))).Select(p => (p.File, p.Dest, Found: Look(p.Dest, p.File))).ToList();
+        // a fix PinBot installed here on the member's yes (docs/TABLE-UPDATES.md) is not a script of the member's own.
+        // It stays while the library's table is the one it was made for, and leaves for the backups when that changes.
+        string? fix = Path.ChangeExtension(plan.Vpx, ".vbs");
+        if (!Discovery.FixFiles.Wrote(fix)) fix = null;
+        bool fixStays = false;
+        if (fix is not null && parts.FindIndex(p => p.Dest.Equals(fix, StringComparison.OrdinalIgnoreCase) && p.Found == Found.Theirs) is >= 0 and var at)
+        {
+            // over a script of the library's: kept while the list still names the script the fix was installed over
+            bool listed = records.Files.TryGetValue(fix, out var rec) && rec.Sha256.Equals(parts[at].File.Sha256, StringComparison.OrdinalIgnoreCase);
+            fixStays = listed && parts.Where((_, i) => i != at).All(p => p.Found == Found.Same);
+            if (fixStays) parts.RemoveAt(at);
+            else parts[at] = (parts[at].File, fix, Found.Ours);
+        }
         bool theirs = parts.Any(p => p.Found == Found.Theirs);
         // a backglass or script next to the table that the list doesn't name: the library's own leaves with the update;
         // a script of the member's own would run instead of the table's, so the table is theirs
@@ -248,6 +261,11 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             var side = Path.ChangeExtension(plan.Vpx, ext);
             if (parts.Any(p => p.Dest.Equals(side, StringComparison.OrdinalIgnoreCase)) || !File.Exists(side)) continue;
             if (Unchanged(side)) plan.Retire.Add(side);
+            else if (side.Equals(fix, StringComparison.OrdinalIgnoreCase))
+            {
+                // it leaves when the table changes, or when the script of the library's it was installed over left the list
+                if (!fixStays && (records.Files.ContainsKey(side) || parts.Any(p => p.Found != Found.Same))) plan.Retire.Add(side);
+            }
             else if (ext == ".vbs")
             {
                 theirs = true;
@@ -593,6 +611,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             TableChanged?.Invoke(plan.Vpx, null);
         }
         foreach (var (path, _) in retired) records.Files.Remove(path);
+        // a fix that left with its table is no longer PinBot's to undo or to move aside
+        foreach (var path in retired.Select(r => r.Path).Concat(plan.Place.Where(i => i.Backup is not null).Select(i => i.Dest)))
+            if (path.EndsWith(".vbs", StringComparison.OrdinalIgnoreCase)) Discovery.FixFiles.Forget(path);
         plan.Retired = retired;
         records.Save();
         return movedOnly;
