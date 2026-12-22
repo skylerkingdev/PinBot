@@ -620,19 +620,19 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
-                Replaced = (place, files) =>
+                Replaced = (place, files, theirs) =>
                 {
                     foreach (var o in own.Where(o => o.Places.Contains(place, StringComparer.OrdinalIgnoreCase)))
                     {
-                        // a question about several tables can take more than one pass: each adds to what is kept
+                        // a question about several tables can take more than one pass: each adds to what is kept. A
+                        // newer list can replace a table again meanwhile: the member's own file stays the one to put back
                         var kept = records.Undo.TryGetValue(o.Id, out var before) ? before : records.Undo[o.Id] = [];
-                        kept.RemoveAll(k => files.Any(f => f.Dest.Equals(k.Dest, StringComparison.OrdinalIgnoreCase)));
-                        kept.AddRange(files);
+                        kept.RemoveAll(k => theirs.Contains(k.Dest));
+                        kept.AddRange(files.Where(f => !kept.Any(k => k.Dest.Equals(f.Dest, StringComparison.OrdinalIgnoreCase))).ToList());
                     }
                     // the last hundred can be undone, as many as the server keeps questions for a VPin. Only the record of
                     // which files to put back: how long the backups themselves are kept is not decided here
                     foreach (var old in records.Undo.Keys.Order().SkipLast(100).ToList()) records.Undo.Remove(old);
-                    records.Save();
                 },
             };
             foreach (var undo in offers.Where(o => o.Mode == LibraryInstallModes.Undo))

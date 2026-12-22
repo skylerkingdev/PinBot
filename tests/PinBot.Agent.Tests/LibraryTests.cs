@@ -1235,6 +1235,12 @@ public class LibraryWorkerTests
     /// <summary>Two tables of the member's own that one question is about, both with a yes.</summary>
     static async Task<(FakeServer Server, VPin Follower)> SaidYesToBoth()
     {
+        var (server, _, follower) = await BothSaidYes();
+        return (server, follower);
+    }
+
+    static async Task<(FakeServer Server, VPin Curator, VPin Follower)> BothSaidYes()
+    {
         var server = new FakeServer();
         var curator = new VPin(server);
         var follower = new VPin(server);
@@ -1246,7 +1252,31 @@ public class LibraryWorkerTests
         await curator.PassAsync(LibraryVPin.Curator, 0);
         await follower.PassAsync(LibraryVPin.Follower, 1);
         server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Own, ["A.vpx", "B.vpx"], 0));
-        return (server, follower);
+        return (server, curator, follower);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_puts_the_members_own_back_when_a_newer_list_replaced_the_table_again(bool editedAgain)
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        using (new FileStream(follower.At("B.vpx"), FileMode.Open, FileAccess.Read, FileShare.Read)) // in use: the question stays open
+            await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Equal("the curator's A.vpx", follower.Read("A.vpx"));
+        if (editedAgain) follower.Put("A.vpx", "the member's newer A");
+
+        curator.Put("A.vpx", "the curator's second A");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:2");
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Equal("the curator's second A", follower.Read("A.vpx"));
+
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:3");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal((editedAgain ? "the member's newer A" : "the member's own A.vpx", "the member's own B.vpx"), (follower.Read("A.vpx"), follower.Read("B.vpx")));
     }
 
     static async Task UndoPutsBothBack(FakeServer server, VPin follower)
