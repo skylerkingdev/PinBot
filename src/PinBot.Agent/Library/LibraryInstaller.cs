@@ -147,6 +147,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
 
     /// <summary>After a pass: for each table installed over the member's own (its place), what that changed.</summary>
     public Dictionary<string, List<UndoFile>> Replaced { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>After a pass: how many of the updated tables the member said yes to one by one; each has its own message in Discord.</summary>
+    public int UpdatedOnYes { get; private set; }
     /// <summary>After a pass: the tables (their places) that could not be installed this time.</summary>
     public HashSet<string> Failed { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -449,7 +451,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                         Replaced[plan.Place0] = plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
                             .Concat(plan.Retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList();
                     if (plan.Kind == Kind.Get && !moved) added++;
-                    else if (plan.Kind == Kind.Update) updated++;
+                    else if (plan.Kind == Kind.Update) { updated++; if (force) UpdatedOnYes++; }
                     same++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)

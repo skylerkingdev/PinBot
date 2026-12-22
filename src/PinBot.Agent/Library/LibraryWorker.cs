@@ -680,7 +680,8 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             Log.Info($"[library] {installer.OwnFolders} {(installer.OwnFolders == 1 ? "table has its ROM" : "tables have their ROMs")} in a pinmame folder next to the table: " +
                      "this VPX has no PinMAME folder of its own, so that is where it looks");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
-        var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated,
+        // the server tells the member what is reported as added, updated and removed; a table they said yes to is told already
+        var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem, Added: did.Added, Updated: did.Updated - installer.UpdatedOnYes,
             Removed: did.Removed, Own: did.Own.Count > 0 ? did.Own : null, Waiting: did.Waiting, RomMissing: installer.RomMissing, RomKept: installer.RomKept);
         if (JsonSerializer.Serialize(report) != _reported)
             Log.Info($"[library] list {signed.Number}: {Plural.Of(counts.ToGet, "table")} to get, {counts.Differ} differ, {counts.Same} the same");

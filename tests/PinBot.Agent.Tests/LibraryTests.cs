@@ -1198,6 +1198,41 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task A_table_the_member_said_yes_to_is_answered_and_not_reported_as_updated_too()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "Mine", Base);
+        Table(curator, "Plain", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.Put("Mine.vpx", "changed by the member");
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(["Mine.vpx"], server.Reports[^1].Own!.Select(o => o.Place));
+
+        // alone: the answer is all there is to tell
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Own, ["Mine.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Equal(File.ReadAllBytes(curator.At("Mine.vpx")), File.ReadAllBytes(follower.At("Mine.vpx")));
+        Assert.Equal((0, 0, 0), (server.Reports[^1].Added, server.Reports[^1].Updated, server.Reports[^1].Removed));
+        Assert.Null(server.Reports[^1].Own);
+
+        // together with a table that updates by itself: only that one is counted
+        server.Installs.Clear();
+        follower.Put("Mine.vpx", "changed again");
+        Table(curator, "Plain", Base + "' version 2\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        server.Installs.Add(new LibraryInstall(8, LibraryInstallModes.Own, ["Mine.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(File.ReadAllBytes(curator.At("Mine.vpx")), File.ReadAllBytes(follower.At("Mine.vpx")));
+        Assert.Equal(File.ReadAllBytes(curator.At("Plain.vpx")), File.ReadAllBytes(follower.At("Plain.vpx")));
+        Assert.Equal((0, 1, 0), (server.Reports[^1].Added, server.Reports[^1].Updated, server.Reports[^1].Removed));
+    }
+
+    [Fact]
     public async Task A_fix_the_member_edits_while_the_new_table_comes_down_is_not_moved()
     {
         var server = new FakeServer();
@@ -1495,7 +1530,7 @@ public class LibraryWorkerTests
         Assert.Equal("the curator's backglass", follower.Read("B.directb2s"));
         Assert.Null(follower.Read("B.vbs")); // a kept script would run instead of the new table's
         Assert.Equal(["B.vbs.pinbot-bak", "B.vpx.pinbot-bak"], follower.Backups());
-        Assert.Equal((0, 2, 1), (server.Reports[^1].Differ, server.Reports[^1].Same, server.Reports[^1].Updated));
+        Assert.Equal((0, 2, 0), (server.Reports[^1].Differ, server.Reports[^1].Same, server.Reports[^1].Updated)); // the answer tells it
         Assert.Null(server.Reports[^1].Own);
         // the session loop is told, so what PinBot saw the old file use is forgotten
         Assert.Equal([(follower.At("B.vpx"), (string?)null)], follower.Worker.TakeTableChanges());
