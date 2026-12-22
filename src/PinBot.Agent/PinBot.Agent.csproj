@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
     <AssemblyName>pinbot</AssemblyName>
     <Product>PinBot</Product>
+    <!-- drawn from ..\pinbot.svg (16 to 256 px) -->
+    <ApplicationIcon>..\pinbot.ico</ApplicationIcon>
     <RootNamespace>PinBot.Agent</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <Version>0.0.1</Version>
