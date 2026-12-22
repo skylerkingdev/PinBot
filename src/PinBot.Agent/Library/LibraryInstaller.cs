@@ -292,7 +292,11 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             }
         }
         if (theirs && !forced) { plan.Kind = Kind.Own; plan.Retire.Clear(); return plan; }
-        if (fix is not null && !fixStays) plan.Fix = fix;
+        // the plan ends the fix only when it moves it to the backups, replaces it, or changes the table next to a
+        // script the list names as it is. A plan that places only an extra (a first .ini, a ROM) leaves it PinBot's fix.
+        if (fix is not null && (plan.Retire.Contains(fix)
+                                || parts.Any(p => p.Dest.Equals(fix, StringComparison.OrdinalIgnoreCase)) && parts.Any(p => p.Found != Found.Same)))
+            plan.Fix = fix;
         plan.Kind = parts.All(p => p.Found == Found.Same) && plan.Retire.Count == 0 ? Kind.Same : File.Exists(plan.Vpx) ? Kind.Update : Kind.Get;
         foreach (var p in parts)
         {
