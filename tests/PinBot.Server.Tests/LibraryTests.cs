@@ -777,8 +777,8 @@ public class LibraryTests
             return (data["content"]!.GetValue<string>(), data["components"] is not null);
         }
 
-        var curator = await VPinAsync("Curator PC", "u1");
-        var second = await VPinAsync("Second PC", "u1"); // the same member's other VPin: not the library
+        var curator = await VPinAsync("Curator PC", "1001"); // a Discord id: PinBot posts only for a member it can name
+        var second = await VPinAsync("Second PC", "1001"); // the same member's other VPin: not the library
         var auto = await VPinAsync("Garage", "u2");
         var manual = await VPinAsync("Den", "u3");
         var own = await VPinAsync("Attic", "u4");
@@ -792,7 +792,7 @@ public class LibraryTests
         await using (var conn = new NpgsqlConnection(s.ConnectionString))
         {
             await conn.OpenAsync();
-            await Dapper.SqlMapper.ExecuteAsync(conn, "INSERT INTO member_pref (discord_user_id, share_updates, share_fixes) VALUES ('u1', 'ask', 'always')");
+            await Dapper.SqlMapper.ExecuteAsync(conn, "INSERT INTO member_pref (discord_user_id, share_updates, share_fixes) VALUES ('1001', 'ask', 'always')");
             await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE library_follow SET problem = 'its table folder could not be read' WHERE cabinet_id = @Id", new { unsure.Id });
         }
 
