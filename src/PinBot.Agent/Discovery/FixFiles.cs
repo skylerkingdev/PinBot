@@ -14,15 +14,28 @@ namespace PinBot.Agent.Discovery;
 public static partial class FixFiles
 {
     /// <summary>What PinBot wrote for an install: to undo it, and to notice when the table is replaced under it.</summary>
-    public sealed record Installed(long InstallId, string Sidecar, string? Backup, string? EmbeddedHash, string Target);
+    /// <param name="Backup">the copy of the .vbs this install replaced (null: there was none)</param>
+    /// <param name="Under">with <paramref name="Chained"/>: the copy of what was there before the first of PinBot's fixes (null: nothing)</param>
+    /// <param name="Chained">this fix replaced another fix of PinBot's, which was still as PinBot wrote it</param>
+    public sealed record Installed(long InstallId, string Sidecar, string? Backup, string? EmbeddedHash, string Target, string? Under = null, bool Chained = false)
+    {
+        /// <summary>The copy of the script that was at this place before any fix of PinBot's, or null when there was none.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? Bottom => Chained ? Under : Backup;
+    }
 
     static string StatePath => Path.Combine(LocalState.Dir, "fixes.json");
     static string BackupDir => Path.Combine(LocalState.Dir, "setup-backups");
 
+    /// <summary>The watch loop and the library's task both use the records: one at a time, from reading to saving.</summary>
+    static readonly object Gate = new();
+
+    /// <summary>The records. Throws <see cref="IOException"/> when the file is there and can't be read, so nothing is ever saved over it.</summary>
     static List<Installed> Load()
     {
-        try { return File.Exists(StatePath) ? JsonSerializer.Deserialize<List<Installed>>(File.ReadAllText(StatePath)) ?? [] : []; }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return []; }
+        if (!File.Exists(StatePath)) return [];
+        try { return JsonSerializer.Deserialize<List<Installed>>(File.ReadAllText(StatePath)) ?? []; }
+        catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException) { throw new IOException("PinBot's record of installed fixes (fixes.json) can't be read", ex); }
     }
 
     static void Save(List<Installed> list)
@@ -32,7 +45,6 @@ public static partial class FixFiles
         File.WriteAllText(tmp, JsonSerializer.Serialize(list));
         File.Move(tmp, StatePath, overwrite: true);
     }
-
     [GeneratedRegex(@"\b(CreateObject|GetObject|WScript|Shell|ShellExecute|Execute|ExecuteGlobal|Eval|FileSystemObject|DeleteFile|DeleteFolder|CopyFile|CopyFolder|MoveFile|MoveFolder|CreateTextFile|OpenTextFile|CreateFolder|RegWrite|RegDelete|XMLHTTP|ServerXMLHTTP|WinHttp|ADODB|Environment|Exec)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Risky();
@@ -57,32 +69,71 @@ public static partial class FixFiles
         if (TableMetadata.HashScript(result) != target) throw new InvalidDataException("the fixed script wouldn't match the shared one");
 
         var sidecar = Path.ChangeExtension(vpxPath, ".vbs");
-        string? backup = null;
-        if (File.Exists(sidecar))
+        lock (Gate)
         {
-            Directory.CreateDirectory(BackupDir);
-            backup = Path.Combine(BackupDir, $"{Path.GetFileNameWithoutExtension(sidecar)}-{installId}.vbs");
-            File.Copy(sidecar, backup, overwrite: true);
+            var list = Load(); // first: a record that can't be read refuses the install before anything is written
+            // over an earlier fix of PinBot's that is still as written: what was under that one is under this one too
+            var prior = File.Exists(sidecar) ? list.FirstOrDefault(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase) && i.Target == current) : null;
+            string? backup = null;
+            if (File.Exists(sidecar))
+            {
+                Directory.CreateDirectory(BackupDir);
+                backup = Path.Combine(BackupDir, $"{Path.GetFileNameWithoutExtension(sidecar)}-{installId}.vbs");
+                File.Copy(sidecar, backup, overwrite: true);
+            }
+            Write(sidecar, result);
+            list.RemoveAll(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase));
+            list.Add(new(installId, sidecar, backup, TableMetadata.HashScript(TableScript.ReadEmbedded(vpxPath).Script), target!, prior?.Bottom, prior is not null));
+            Save(list);
         }
-        Write(sidecar, result);
-        var list = Load();
-        list.RemoveAll(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase));
-        list.Add(new(installId, sidecar, backup, TableMetadata.HashScript(TableScript.ReadEmbedded(vpxPath).Script), target!));
-        Save(list);
         return (current, target!);
+    }
+
+    /// <summary>
+    /// The record of the fix at this place, when the .vbs still has exactly the script PinBot wrote. A script the member
+    /// wrote, or changed afterwards, is theirs: the name alone says nothing. Null too when the records can't be read.
+    /// </summary>
+    public static Installed? Find(string sidecar)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                if (Load().FirstOrDefault(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase)) is not { } rec) return null;
+                return File.Exists(sidecar) && TableMetadata.HashScript(File.ReadAllText(sidecar, Encoding.Latin1)) == rec.Target ? rec : null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>The fix at this place is gone (the library replaced its table): nothing of it is remembered.</summary>
+    public static void Forget(string sidecar)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                var list = Load();
+                if (list.RemoveAll(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase)) > 0) Save(list);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // a record of a file that is gone is dropped when it is next looked at
     }
 
     /// <summary>Takes back install <paramref name="installId"/>: the earlier sidecar back, or none. Returns the script hash now.</summary>
     public static string? Undo(string vpxPath, long installId)
     {
-        var list = Load();
-        var rec = list.FirstOrDefault(i => i.InstallId == installId) ?? throw new InvalidDataException("this VPin has no record of that fix (already undone?)");
-        var (script, _) = TableScript.Read(vpxPath);
-        if (TableMetadata.HashScript(script) != rec.Target) throw new InvalidDataException("the table's script changed since the fix was installed: not undone");
-        if (rec.Backup is not null && File.Exists(rec.Backup)) File.Copy(rec.Backup, rec.Sidecar, overwrite: true);
-        else File.Delete(rec.Sidecar);
-        list.Remove(rec);
-        Save(list);
+        lock (Gate)
+        {
+            var list = Load();
+            var rec = list.FirstOrDefault(i => i.InstallId == installId) ?? throw new InvalidDataException("this VPin has no record of that fix (already undone?)");
+            var (script, _) = TableScript.Read(vpxPath);
+            if (TableMetadata.HashScript(script) != rec.Target) throw new InvalidDataException("the table's script changed since the fix was installed: not undone");
+            if (rec.Backup is not null && File.Exists(rec.Backup)) File.Copy(rec.Backup, rec.Sidecar, overwrite: true);
+            else File.Delete(rec.Sidecar);
+            list.Remove(rec);
+            Save(list);
+        }
         return TableMetadata.HashScript(TableScript.Read(vpxPath).Script);
     }
 
@@ -93,19 +144,22 @@ public static partial class FixFiles
     public static string? MoveAsideIfStale(string vpxPath)
     {
         var sidecar = Path.ChangeExtension(vpxPath, ".vbs");
-        var list = Load();
-        var rec = list.FirstOrDefault(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase));
-        if (rec is null) return null;
-        if (!File.Exists(sidecar)) { list.Remove(rec); Save(list); return null; }
-        var embedded = TableMetadata.HashScript(TableScript.ReadEmbedded(vpxPath).Script);
-        if (embedded is null || embedded == rec.EmbeddedHash) return null;
-        var aside = sidecar + ".pinbot-old";
-        File.Move(sidecar, aside, overwrite: true);
-        list.Remove(rec);
-        Save(list);
-        return $"{Path.GetFileName(vpxPath)} was replaced: the fix PinBot installed for its old script was moved aside ({Path.GetFileName(aside)})";
+        lock (Gate)
+        {
+            if (!File.Exists(StatePath)) return null; // nearly every VPin: no fix was ever installed
+            var list = Load();
+            var rec = list.FirstOrDefault(i => i.Sidecar.Equals(sidecar, StringComparison.OrdinalIgnoreCase));
+            if (rec is null) return null;
+            if (!File.Exists(sidecar)) { list.Remove(rec); Save(list); return null; }
+            var embedded = TableMetadata.HashScript(TableScript.ReadEmbedded(vpxPath).Script);
+            if (embedded is null || embedded == rec.EmbeddedHash) return null;
+            var aside = sidecar + ".pinbot-old";
+            File.Move(sidecar, aside, overwrite: true);
+            list.Remove(rec);
+            Save(list);
+            return $"{Path.GetFileName(vpxPath)} was replaced: the fix PinBot installed for its old script was moved aside ({Path.GetFileName(aside)})";
+        }
     }
-
     static void Write(string path, string script)
     {
         var tmp = path + ".pinbot-tmp";

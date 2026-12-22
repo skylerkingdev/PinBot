@@ -1052,6 +1052,193 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task A_fix_PinBot_installed_leaves_with_the_tables_next_version_and_a_script_of_the_members_own_keeps_the_table_theirs()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "Fixed", Base);
+        Table(curator, "Edited", Base);
+        curator.Put("Written.vpx", "Written 1");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+
+        // "Use this fix" on two tables; the member then edits one of the two scripts, and writes a script for a third
+        InstallFix(follower, "Fixed", 1, Base, Fixed);
+        InstallFix(follower, "Edited", 2, Base, Fixed);
+        follower.Put("Edited.vbs", "a shared fix, edited by the member");
+        follower.Put("Written.vbs", "the member's own script");
+
+        // the library's tables did not change: the fix stays, and its table is not offered as "the library has another version"
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        var report = server.Reports[^1];
+        Assert.Equal((0, 2, 1), (report.ToGet, report.Differ, report.Same));
+        Assert.Equal(["Edited.vpx", "Written.vpx"], report.Own!.Select(o => o.Place).Order());
+        Assert.Equal(TableMetadata.HashScript(Fixed), TableMetadata.HashScript(follower.Read("Fixed.vbs")));
+        Assert.Empty(follower.Backups());
+
+        // the curator's next version of all three
+        Table(curator, "Fixed", Base + "' version 2\n");
+        Table(curator, "Edited", Base + "' version 2\n");
+        curator.Put("Written.vpx", "Written 2, longer");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        Assert.Equal(2, server.Published!.List.Number);
+        var old = File.ReadAllBytes(follower.At("Edited.vpx"));
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+
+        Assert.Equal(File.ReadAllBytes(curator.At("Fixed.vpx")), File.ReadAllBytes(follower.At("Fixed.vpx")));
+        Assert.Null(follower.Read("Fixed.vbs")); // made for the old script: gone with it, and kept
+        Assert.Equal(["Fixed.vbs.pinbot-bak", "Fixed.vpx.pinbot-bak"], follower.Backups());
+        Assert.Equal(old, File.ReadAllBytes(follower.At("Edited.vpx")));
+        Assert.Equal("a shared fix, edited by the member", follower.Read("Edited.vbs"));
+        Assert.Equal("Written 1", follower.Read("Written.vpx"));
+        Assert.Equal("the member's own script", follower.Read("Written.vbs"));
+        // nothing of the fix is remembered: the same script put there again is the member's
+        follower.Put("Fixed.vbs", Fixed);
+        Assert.Null(follower.In(() => FixFiles.Find(follower.At("Fixed.vbs"))));
+    }
+
+    const string Base = "Option Explicit\nSub Table1_Init\n  Controller.Run GetPlayerHWnd\nEnd Sub\nSub Table1_Exit\n  Controller.Stop\nEnd Sub\n";
+    static readonly string Fixed = Base.Replace("GetPlayerHWnd\n", "GetPlayerHWnd\n  FastFlips = True\n");
+    static readonly string FixedMore = Fixed.Replace("Controller.Stop\n", "Controller.Stop\n  Saved = True\n");
+
+    /// <summary>A real table file with this script inside. To the library it is bytes like any other.</summary>
+    static void Table(VPin v, string name, string script)
+    {
+        File.Delete(v.At(name + ".vpx"));
+        TableMetadataTests.Vpx(v.Tables, name, null, script);
+    }
+
+    /// <summary>As "Use this fix" does on the VPin: the real install, with its checks and its record.</summary>
+    static void InstallFix(VPin v, string table, long id, string from, string to) =>
+        v.In(() => FixFiles.Install(v.At(table + ".vpx"), id, ScriptDiff.Make(from, to)!, TableMetadata.HashScript(from), TableMetadata.HashScript(to)));
+
+    [Fact]
+    public async Task A_fix_over_a_script_of_the_librarys_stays_until_the_list_changes_that_table()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("T.vpx", "table 1");
+        curator.Put("T.vbs", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        InstallFix(follower, "T", 1, Base, Fixed);
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(TableMetadata.HashScript(Fixed), TableMetadata.HashScript(follower.Read("T.vbs"))); // not put back, not "theirs"
+        Assert.Equal((0, 0, 1), (server.Reports[^1].ToGet, server.Reports[^1].Differ, server.Reports[^1].Same));
+
+        curator.Put("T.vbs", Base + "' the curator's new script\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(Base + "' the curator's new script\n", follower.Read("T.vbs"));
+        Assert.Equal(["T.vbs.pinbot-bak"], follower.Backups());
+        Assert.Null(follower.In(() => FixFiles.Find(follower.At("T.vbs"))));
+    }
+
+    [Fact]
+    public async Task A_fix_over_a_script_of_the_members_own_keeps_the_table_theirs_also_through_a_second_fix()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("Own.vpx", "own 1");
+        curator.Put("Chain.vpx", "chain 1");
+        Table(curator, "Clean", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+
+        // the member's own script on two tables, then a fix over it; on one of them a second fix over the first
+        follower.Put("Own.vbs", Base);
+        follower.Put("Chain.vbs", Base);
+        InstallFix(follower, "Own", 1, Base, Fixed);
+        InstallFix(follower, "Chain", 2, Base, Fixed);
+        InstallFix(follower, "Chain", 3, Fixed, FixedMore);
+        // and two fixes, one over the other, on a table that had no script next to it: nothing of the member's is under them
+        InstallFix(follower, "Clean", 4, Base, Fixed);
+        InstallFix(follower, "Clean", 5, Fixed, FixedMore);
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(["Chain.vpx", "Own.vpx"], server.Reports[^1].Own!.Select(o => o.Place).Order());
+
+        curator.Put("Own.vpx", "own 2, longer");
+        curator.Put("Chain.vpx", "chain 2, longer");
+        Table(curator, "Clean", Base + "' version 2\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        Assert.Equal(2, server.Published!.List.Number);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+
+        Assert.Equal("own 1", follower.Read("Own.vpx"));
+        Assert.Equal(TableMetadata.HashScript(Fixed), TableMetadata.HashScript(follower.Read("Own.vbs")));
+        Assert.Equal("chain 1", follower.Read("Chain.vpx"));
+        Assert.Equal(TableMetadata.HashScript(FixedMore), TableMetadata.HashScript(follower.Read("Chain.vbs")));
+        Assert.Equal(Base, follower.In(() => { FixFiles.Undo(follower.At("Own.vpx"), 1); return follower.Read("Own.vbs"); })); // Undo still works
+        Assert.Equal(File.ReadAllBytes(curator.At("Clean.vpx")), File.ReadAllBytes(follower.At("Clean.vpx")));
+        Assert.Equal(["Clean.vbs.pinbot-bak", "Clean.vpx.pinbot-bak"], follower.Backups());
+    }
+
+    [Fact]
+    public async Task Saying_yes_to_the_librarys_version_moves_an_installed_fix_to_the_backups_even_when_the_table_file_is_the_same()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "T", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        InstallFix(follower, "T", 1, Base, Fixed);
+
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Own, ["T.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+        Assert.Null(follower.Read("T.vbs"));
+        Assert.Equal(["T.vbs.pinbot-bak"], follower.Backups());
+        Assert.Equal(File.ReadAllBytes(curator.At("T.vpx")), File.ReadAllBytes(follower.At("T.vpx")));
+    }
+
+    [Fact]
+    public async Task A_fix_the_member_edits_while_the_new_table_comes_down_is_not_moved()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        Table(curator, "T", Base);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        InstallFix(follower, "T", 1, Base, Fixed);
+        var old = File.ReadAllBytes(follower.At("T.vpx"));
+
+        Table(curator, "T", Base + "' version 2\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        server.OnDownload = _ => follower.Put("T.vbs", "edited by the member during the download");
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        server.OnDownload = null;
+
+        Assert.Equal("edited by the member during the download", follower.Read("T.vbs"));
+        Assert.Equal(old, File.ReadAllBytes(follower.At("T.vpx")));
+        Assert.Empty(follower.Backups());
+        // and from the next pass on it is a table of the member's own
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(["T.vpx"], server.Reports[^1].Own!.Select(o => o.Place));
+    }
+
+    [Fact]
+    public void Fix_records_that_can_not_be_read_are_never_written_over()
+    {
+        var v = new VPin(new FakeServer());
+        v.Put("T.vpx", "not a real table");
+        v.Put("T.vbs", Base);
+        var records = Path.Combine(v.Home, "fixes.json");
+        File.WriteAllText(records, "{ not what PinBot wrote");
+        Assert.Throws<IOException>(() => InstallFix(v, "T", 1, Base, Fixed)); // refused before anything is written
+        Assert.Equal(Base, v.Read("T.vbs"));
+        Assert.Null(v.In(() => FixFiles.Find(v.At("T.vbs"))));
+        v.In(() => { FixFiles.Forget(v.At("T.vbs")); return 0; });
+        Assert.Equal("{ not what PinBot wrote", File.ReadAllText(records));
+    }
+
+    [Fact]
     public async Task A_table_that_left_the_library_keeps_all_its_files_when_its_table_file_is_the_members_own_now()
     {
         var server = new FakeServer();
