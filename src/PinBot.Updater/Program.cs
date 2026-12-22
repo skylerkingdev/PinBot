@@ -321,13 +321,7 @@ async Task UpdateSelfAsync(ServerRelease r, CancellationToken ct)
     var self = Environment.GetEnvironmentVariable("HOSTNAME");
     var tag = Environment.GetEnvironmentVariable("PINBOT_UPDATER_IMAGE");
     if (self is null || tag is null) return;
-    var repository = tag.Split(':')[0];
-    if (r.UpdaterImage == state.Updater)
-    {
-        // the switch is done: images of earlier updaters can go (the running one is in use and stays)
-        await docker.PruneAsync(repository, [await docker.ImageIdAsync(tag, ct)], ct);
-        return;
-    }
+    if (r.UpdaterImage == state.Updater) return;
     await docker.CheckedAsync(ct, "pull", r.UpdaterImage);
     await docker.CheckedAsync(ct, "tag", r.UpdaterImage, tag);
     state.SetUpdater(r.UpdaterImage);
@@ -346,6 +340,9 @@ async Task<bool> SelfSwitchAsync(CancellationToken ct)
     if (wanted == mine)
     {
         await docker.RunAsync(ct, "rm", "-f", Docker.SwitchHelper); // done, or there never was one
+        // Images of earlier updaters can go. Here, not after an install: nearly every release brings a new updater, so
+        // at that moment a switch is only about to start.
+        await docker.PruneAsync(tag.Split(':')[0], [mine], ct);
         return false;
     }
     if (await docker.ContainerStateAsync(Docker.SwitchHelper, ct, byName: true) is { Status: "running" or "restarting" }) return true; // at work
