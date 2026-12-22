@@ -168,6 +168,9 @@ public static class Interactions
             var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
             if (clicker is null) return Results.BadRequest();
             await using var c = await db.OpenAsync();
+            // on the private /pinbot library answer: that answer is shown again, with what is left
+            if (lib.StartsWith(Library.LibraryService.TakeButton + ":", StringComparison.Ordinal))
+                return await Library.LibraryCommands.TakeAsync(c, lib, clicker, library, now);
             return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
         }
         if (interaction["guild_id"]?.GetValue<string>() != discord.GuildId) return Reply("PinBot is not set up for this server.", ephemeral: true);
@@ -365,14 +368,14 @@ public static class Interactions
                      " Run it again to extend.", ephemeral: true);
     }
 
-    /// <summary>Replaces the message a button was on (Discord interaction response type 7), removing its buttons.</summary>
-    internal static IResult Update(string content) => Json(new JsonObject
+    /// <summary>Replaces the message a button was on (Discord interaction response type 7), with these buttons or none.</summary>
+    internal static IResult Update(string content, JsonArray? components = null) => Json(new JsonObject
     {
         ["type"] = 7,
         ["data"] = new JsonObject
         {
             ["content"] = content,
-            ["components"] = new JsonArray(),
+            ["components"] = components ?? new JsonArray(),
             ["allowed_mentions"] = DiscordMessages.NoPings(),
         },
     });

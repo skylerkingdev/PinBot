@@ -102,10 +102,8 @@ public static class LibraryCommands
     /// </summary>
     public static async Task<IResult> MemberAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, string userId, LibraryService library, DateTime now)
     {
-        var state = library.Current;
-        if (!state.On) return Interactions.Reply("📚 The library is off on this server. A server manager turns it on with `/pinbot-admin library curator:`.", ephemeral: true);
-        var mine = (await conn.QueryAsync<(string Id, string Name)>(
-            $"SELECT c.id, c.name FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name", new { userId })).ToList();
+        if (!library.Current.On) return Interactions.Reply("📚 The library is off on this server. A server manager turns it on with `/pinbot-admin library curator:`.", ephemeral: true);
+        var mine = await MineAsync(conn, userId);
         if (mine.Count == 0) return Interactions.Reply("No VPin is linked to you yet: pair yours with `/pinbot pair` first.", ephemeral: true);
 
         var saved = "";
@@ -125,9 +123,40 @@ public static class LibraryCommands
                 await library.UnfollowAsync(conn, userId);
                 saved = "✅ No longer following. Your tables stay as they are.\n";
             }
-            state = library.Current;
         }
+        var (content, buttons) = await ShowAsync(conn, mine, library, saved);
+        return Interactions.Reply(content, ephemeral: true, components: buttons);
+    }
 
+
+    static async Task<List<(string Id, string Name)>> MineAsync(NpgsqlConnection conn, string userId) => (await conn.QueryAsync<(string Id, string Name)>(
+        $"SELECT c.id, c.name FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name", new { userId })).ToList();
+
+    /// <summary>
+    /// "Use the library's version" under /pinbot library, for a table the member kept as their own: the VPin installs
+    /// it as after Install, and the answer is shown again with what is left. Only the VPin's owner gets anywhere.
+    /// </summary>
+    public static async Task<IResult> TakeAsync(NpgsqlConnection conn, string id, string userId, LibraryService library, DateTime now)
+    {
+        var mine = await MineAsync(conn, userId);
+        var took = library.Current.On && id.Split(':') is [_, _, var r, var i] && long.TryParse(r, out var row) && int.TryParse(i, out var index)
+            ? await library.TakeAsync(conn, row, index, mine.Select(m => m.Id).ToArray(), now) : null;
+        var said = took is null
+            ? "Nothing to do for that table: your VPin has the library's version, is getting it, or the library changed since.\n"
+            : $"✅ **{Interactions.Md(mine.First(m => m.Id == took.Cabinet).Name)}** installs the library's version of **{Interactions.Md(took.Name)}** " +
+              "the next time no table is running.\n";
+        var (content, buttons) = await ShowAsync(conn, mine, library, said);
+        return Interactions.Update(content, buttons);
+    }
+
+    /// <summary>The most tables that get a button under /pinbot library: Discord shows five rows of five.</summary>
+    internal const int MaxTake = 25;
+
+    /// <summary>How each of the member's VPins compares with the library, and a button for each table they kept as their own.</summary>
+    static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, List<(string Id, string Name)> mine, LibraryService library, string saved)
+    {
+        var state = library.Current;
+        var kept = await library.KeptAsync(conn, mine.Select(m => m.Id).ToArray());
         var follows = (await conn.QueryAsync<(string Cabinet, string Mode, long? Number, int? ToGet, int? Differ, int? Same, string? Problem, int RomMissing, int RomKept)>(
                 "SELECT cabinet_id, mode, reported_number, to_get, differ, same, problem, rom_missing, rom_kept FROM library_follow WHERE cabinet_id = ANY(@ids)",
                 new { ids = mine.Select(m => m.Id).ToArray() })).ToDictionary(r => r.Cabinet);
@@ -146,10 +175,25 @@ public static class LibraryCommands
                     : Comparison(row.ToGet ?? 0, row.Differ ?? 0, row.Same ?? 0);
                 sb.AppendLine($"{cab} follows the library ({mode}): {found}.");
                 if (row.Number == state.Number && state.Number > 0) sb.Append(RomNotes(row.RomMissing, row.RomKept));
+                if (kept.Count(k => k.Cabinet == id) is > 0 and var own) sb.AppendLine($"{cab} keeps your own version of {Count(own, "table")}.");
             }
         }
+        if (kept.Count > 0)
+            sb.AppendLine("A button below installs the library's version of the table it names. Your version goes to the backups on your VPin; " +
+                          "PinBot sends a DM with Undo when it is done." + (kept.Count > MaxTake ? $" Only the first {MaxTake} tables have a button." : ""));
         sb.Append(await StatusAsync(conn, state, library.StorageProblem));
-        return Interactions.Reply(sb.ToString(), ephemeral: true);
+        // one button for each table, with its name, and with its VPin when they are on more than one
+        bool several = kept.Select(k => k.Cabinet).Distinct().Count() > 1;
+        var buttons = kept.Take(MaxTake).Chunk(5).Select(five => (JsonNode)new JsonObject
+        {
+            ["type"] = 1,
+            ["components"] = new JsonArray(five.Select(k => (JsonNode)new JsonObject
+            {
+                ["type"] = 2, ["style"] = 2, ["custom_id"] = $"{LibraryService.TakeButton}:{k.Row}:{k.Index}",
+                ["label"] = TableUpdatePublisher.Trim((several ? mine.First(m => m.Id == k.Cabinet).Name + ": " : "") + k.Name, 80),
+            }).ToArray()),
+        }).ToArray();
+        return (TableUpdatePublisher.Trim(sb.ToString(), 2000), buttons.Length > 0 ? new JsonArray(buttons) : null);
     }
 
     /// <summary>"3 tables to get, 2 differ from the library", or that everything is the same.</summary>

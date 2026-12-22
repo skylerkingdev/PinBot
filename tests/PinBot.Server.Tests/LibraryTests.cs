@@ -729,6 +729,189 @@ public class LibraryTests
     }
 
     [Fact]
+    public async Task A_table_kept_after_Not_now_can_still_be_taken_from_the_members_own_status()
+    {
+        const string InstallsUrl = $"{ApiV1.Prefix}/agent/library/installs";
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var library = s.Service<PinBot.Server.Library.LibraryService>();
+        var (curatorId, curator, _) = await s.PairCabinetAsync("Curator PC");
+        var (garageId, garage, _) = await s.PairCabinetAsync("Garage");
+        var (denId, den, _) = await s.PairCabinetAsync("Den");
+        await OwnAsync(s, curatorId, "u1");
+        await OwnAsync(s, garageId, "u2");
+        await OwnAsync(s, denId, "u3");
+        await Say(s, "pinbot-admin", "u9", Manager, Opt("curator", curatorId));
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "auto"));
+        await Say(s, "pinbot", "u3", 0, Opt("follow", "manual"));
+        var (priv, pub) = UpdateSigning.NewKey();
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 1, List("A", "B", "C")), "A", "B", "C"));
+
+        static (string Content, List<(string Label, string Id)> Buttons) Shown(System.Text.Json.Nodes.JsonObject data) => (data["content"]!.GetValue<string>(),
+            data["components"] is System.Text.Json.Nodes.JsonArray rows
+                ? rows.SelectMany(r => r!["components"]!.AsArray()).Select(b => (b!["label"]!.GetValue<string>(), b["custom_id"]!.GetValue<string>())).ToList()
+                : []);
+        async Task<(string Content, List<(string Label, string Id)> Buttons)> StatusAsync(string user)
+        {
+            var data = await AskAsync(s, Command("library", new(), userId: user, permissions: 0, command: "pinbot"));
+            Assert.True(IsEphemeral(data)); // only the member sees it
+            return Shown(data);
+        }
+        async Task<(string Content, List<(string Label, string Id)> Buttons)> TakeAsync(string id, string user)
+        {
+            var r = await SendAsync(s, Press(id, user));
+            r.EnsureSuccessStatusCode();
+            var json = (await r.Content.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>())!;
+            Assert.Equal(7, json["type"]!.GetValue<int>()); // the private answer itself changes: nothing new is posted
+            Assert.Empty(json["data"]!["allowed_mentions"]!["parse"]!.AsArray());
+            return Shown(json["data"]!.AsObject());
+        }
+        async Task<List<LibraryInstall>> InstallsAsync() => (await garage.GetFromJsonAsync<LibraryInstallsResponse>(InstallsUrl))!.Installs.ToList();
+        // the newest question to a member: its text, and its Install and Not now buttons
+        (string Content, List<string> Buttons) Question(string user, string about)
+        {
+            var m = s.Discord!.Messages.Where(m => m.Value.Channel == "dm-" + user && m.Value.Message["content"]!.GetValue<string>().Contains(about))
+                .OrderBy(m => int.Parse(m.Key)).Last().Value.Message;
+            return (m["content"]!.GetValue<string>(), m["components"]![0]!["components"]!.AsArray().Select(c => c!["custom_id"]!.GetValue<string>()).ToList());
+        }
+        var (a, b) = (new LibraryOwn("A.vpx", "A", ShaOf("A")), new LibraryOwn("B.vpx", "B", ShaOf("B")));
+
+        // two tables of the member's own, asked about in one message: nothing is offered while that question is open
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 2, Same: 1, Own: [a, b]));
+        await library.NotifyOnceAsync(default);
+        var question = Question("u2", "has another version");
+        Assert.Contains("another version of 2 tables: **A**, **B**", question.Content);
+        var (text, buttons) = await StatusAsync("u2");
+        Assert.DoesNotContain("keeps your own version", text);
+        Assert.Empty(buttons);
+
+        // after "Not now" the status names them, with a button for each
+        Assert.Equal("Left as it is. `/pinbot library` shows how your VPin compares with the library, and has a button to take the library's version later.",
+            await PressAsync(s, question.Buttons[1], "u2"));
+        (text, buttons) = await StatusAsync("u2");
+        Assert.Contains("**Garage** keeps your own version of 2 tables.", text);
+        Assert.Contains("A button below installs the library's version of the table it names. Your version goes to the backups on your VPin; " +
+                        "PinBot sends a DM with Undo when it is done.", text);
+        Assert.Equal(["A", "B"], buttons.Select(x => x.Label));
+        Assert.All(buttons, x => Assert.StartsWith("lib:take:", x.Id));
+        var (takeA, takeB) = (buttons[0].Id, buttons[1].Id);
+        Assert.Empty(await InstallsAsync());
+
+        // only the VPin's own member gets anywhere with it: someone else sees their own status and nothing is asked for
+        var other = await TakeAsync(takeA, "u3");
+        Assert.StartsWith("Nothing to do for that table", other.Content);
+        Assert.Contains("**Den** follows the library", other.Content);
+        Assert.DoesNotContain("Garage", other.Content);
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA, "u7")).Content); // no VPin at all
+        Assert.Empty(await InstallsAsync());
+
+        // the member takes one: that table alone goes to the VPin, and the answer shows what is left
+        (text, buttons) = await TakeAsync(takeA, "u2");
+        Assert.StartsWith("✅ **Garage** installs the library's version of **A** the next time no table is running.", text);
+        Assert.Contains("**Garage** keeps your own version of 1 table.", text);
+        Assert.Equal(("B", takeB), Assert.Single(buttons));
+        var todo = Assert.Single(await InstallsAsync());
+        Assert.Equal((LibraryInstallModes.Own, "A.vpx"), (todo.Mode, Assert.Single(todo.Places)));
+
+        // a second press does nothing more
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA, "u2")).Content);
+        Assert.Single(await InstallsAsync());
+
+        // the VPin did it: the usual message with Undo follows, and only B is still offered
+        s.Clock.Advance(TimeSpan.FromMinutes(1));
+        await garage.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true));
+        // the report from before the install still names A as the member's own: it is not offered again because of that
+        Assert.Equal(("B", takeB), Assert.Single((await StatusAsync("u2")).Buttons));
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [b]));
+        await library.NotifyOnceAsync(default);
+        await library.NotifyOnceAsync(default);
+        Assert.Contains(s.Discord!.DirectMessages("u2"), m => m.Contains("installed the curator's version of **A**."));
+        (text, buttons) = await StatusAsync("u2");
+        Assert.Contains("keeps your own version of 1 table.", text);
+        Assert.Equal(takeB, Assert.Single(buttons).Id);
+
+        // the member changes the installed table once more: a report from after the install names it, so it is offered
+        // again, without a new question; and no longer when the VPin stops naming it
+        s.Clock.Advance(TimeSpan.FromMinutes(1));
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 2, Same: 1, Own: [a, b]));
+        await library.NotifyOnceAsync(default);
+        Assert.Single(s.Discord.DirectMessages("u2"), m => m.Contains("the library has another version of"));
+        Assert.Equal(["B", "A"], (await StatusAsync("u2")).Buttons.Select(x => x.Label));
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [b]));
+        Assert.Equal(takeB, Assert.Single((await StatusAsync("u2")).Buttons).Id);
+
+        // after Undo the table is the member's own again: no new question, and it is offered again
+        Assert.Contains("puts your own version back", await PressAsync(s, $"lib:undo:{todo.Id}", "u2"));
+        await garage.PutAsJsonAsync($"{InstallsUrl}/{todo.Id}", new LibraryInstallResult(true));
+        Assert.Single((await StatusAsync("u2")).Buttons); // the VPin has not said yet that A is the member's own again
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 2, Same: 1, Own: [a, b]));
+        await library.NotifyOnceAsync(default);
+        await library.NotifyOnceAsync(default);
+        Assert.Single(s.Discord.DirectMessages("u2"), m => m.Contains("the library has another version of"));
+        (text, buttons) = await StatusAsync("u2");
+        Assert.Equal(["B", "A"], buttons.Select(x => x.Label));
+        var takeA2 = buttons[1].Id;
+        Assert.NotEqual(takeA, takeA2);
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA, "u2")).Content); // the old button is spent
+
+        // a table the member has since made the library's by hand is not offered, and its old button does nothing
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [a]));
+        (text, buttons) = await StatusAsync("u2");
+        Assert.Contains("keeps your own version of 1 table.", text);
+        Assert.Equal(("A", takeA2), Assert.Single(buttons));
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeB, "u2")).Content);
+        Assert.Empty(await InstallsAsync());
+
+        // another version of it in the library is a new question: the older one is not offered while that is open,
+        // and when nobody answers for two weeks the new one is
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(1, Differ: 1, Same: 2, Own: [a with { Sha256 = ShaOf("A2") }]));
+        await library.NotifyOnceAsync(default);
+        Assert.Empty((await StatusAsync("u2")).Buttons);
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA2, "u2")).Content);
+        s.Clock.Advance(TimeSpan.FromDays(15));
+        await library.NotifyOnceAsync(default);
+        var takeA3 = Assert.Single((await StatusAsync("u2")).Buttons).Id;
+        Assert.NotEqual(takeA2, takeA3);
+
+        // a newer list: nothing is offered until the VPin has compared with it, and not a table that left the list
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, List("B", "C")), "B", "C"));
+        (text, buttons) = await StatusAsync("u2");
+        Assert.Contains("not up to date with the newest list yet", text);
+        Assert.Empty(buttons);
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA3, "u2")).Content);
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(2, Same: 2));
+        Assert.Empty((await StatusAsync("u2")).Buttons);
+        Assert.StartsWith("Nothing to do for that table", (await TakeAsync(takeA3, "u2")).Content);
+        Assert.Empty(await InstallsAsync());
+
+        // a VPin that reports a problem is offered nothing either, whatever it named before
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(2, Differ: 1, Same: 1, Own: [b with { Sha256 = ShaOf("B2") }]));
+        await library.NotifyOnceAsync(default);
+        await PressAsync(s, Question("u2", "another version of **B**").Buttons[1], "u2");
+        var takeB2 = Assert.Single((await StatusAsync("u2")).Buttons).Id;
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(2, Problem: "the library's folder is gone"));
+        Assert.Empty((await StatusAsync("u2")).Buttons);
+        await garage.PutAsJsonAsync(ReportUrl, new LibraryReport(2, Differ: 1, Same: 1, Own: [b with { Sha256 = ShaOf("B2") }]));
+        Assert.Equal(takeB2, Assert.Single((await StatusAsync("u2")).Buttons).Id);
+
+        // a VPin that stopped following has nothing to take
+        await Say(s, "pinbot", "u2", 0, Opt("follow", "stop"));
+        (text, buttons) = await TakeAsync(takeB2, "u2");
+        Assert.StartsWith("Nothing to do for that table", text);
+        Assert.Contains("**Garage** doesn't follow the library", text);
+        Assert.Empty(buttons);
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM library_install"));
+
+        // a list's changes (manual mode) are not taken later this way: after "Not now" its Install does nothing
+        await den.PutAsJsonAsync(ReportUrl, new LibraryReport(2, ToGet: 2, Waiting: 2));
+        await library.NotifyOnceAsync(default);
+        var changes = Question("u3", "the library changed").Buttons;
+        Assert.Equal("Left as it is. `/pinbot library` shows how your VPin compares with the library.", await PressAsync(s, changes[1], "u3"));
+        Assert.Contains("already answered", await PressAsync(s, changes[0], "u3"));
+        Assert.Empty((await StatusAsync("u3")).Buttons);
+        Assert.Empty((await den.GetFromJsonAsync<LibraryInstallsResponse>(InstallsUrl))!.Installs);
+    }
+
+    [Fact]
     public async Task A_table_file_the_library_placed_starts_no_question_about_it()
     {
         await using var s = await TestServer.StartWithDiscordAsync();

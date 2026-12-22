@@ -399,6 +399,11 @@ CREATE INDEX IF NOT EXISTS library_install_cabinet ON library_install (cabinet_i
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_missing int NOT NULL DEFAULT 0;
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_kept int NOT NULL DEFAULT 0;
 
+-- v29: Library (docs/LIBRARY.md): the tables the VPin's last report named as its member's own, of which the library has
+-- another version ([{"place","name","sha"}], as in library_install). /pinbot library offers the library's version of
+-- one only while it is in here, so nothing is offered that the VPin no longer says. NULL: no report since this column.
+ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS own jsonb;
+
 -- v29: Library (docs/LIBRARY.md): a VPin with several table folders that can't tell which is the library's names them
 -- (folders: ["C:\\Tables", ...]) and its owner chooses one in Discord. One question per VPin; `chosen` is always one of
 -- `folders`. The row goes once the VPin reports that it has its folder.

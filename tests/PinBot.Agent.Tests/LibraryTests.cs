@@ -1444,6 +1444,32 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task Tables_taken_one_at_a_time_can_each_still_be_put_back()
+    {
+        // each table can be a question of its own (the buttons under /pinbot library): more than twenty stay undoable
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 1; i <= 30; i++)
+        {
+            curator.Put($"T{i}.vpx", $"the curator's {i}");
+            follower.Put($"T{i}.vpx", $"the member's own {i}");
+        }
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        for (int i = 1; i <= 30; i++) server.Installs.Add(new LibraryInstall(i, LibraryInstallModes.Own, [$"T{i}.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Equal(30, server.Answers.Count(a => a.Result.Ok));
+        Assert.Equal("the curator's 1", follower.Read("T1.vpx"));
+
+        server.Installs.Add(new LibraryInstall(1, LibraryInstallModes.Undo, ["T1.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:2");
+        Assert.Equal((1, new LibraryInstallResult(true)), server.Answers[^1]);
+        Assert.Equal("the member's own 1", follower.Read("T1.vpx"));
+        Assert.Equal("the curator's 30", follower.Read("T30.vpx"));
+    }
+
+    [Fact]
     public async Task A_members_own_table_is_replaced_only_after_their_yes_and_can_be_put_back()
     {
         var server = new FakeServer();

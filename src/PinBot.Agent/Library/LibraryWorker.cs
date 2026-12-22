@@ -651,7 +651,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 // still the member's own, or it could not be placed: it stays asked for, and is tried again
                 if (still.Any(p => installer.Failed.Contains(p) || did.Own.Any(t => t.Place.Equals(p, StringComparison.OrdinalIgnoreCase)))) { again = true; continue; }
                 records.Undo[o.Id] = still.SelectMany(p => installer.Replaced.GetValueOrDefault(p) ?? []).ToList();
-                foreach (var old in records.Undo.Keys.Order().SkipLast(20).ToList()) records.Undo.Remove(old); // the last twenty can be undone
+                // the last hundred can be undone, as many as the server keeps questions for a VPin. Only the record of
+                // which files to put back: how long the backups themselves are kept is not decided here
+                foreach (var old in records.Undo.Keys.Order().SkipLast(100).ToList()) records.Undo.Remove(old);
                 records.Save();
                 await AnswerAsync(o.Id, true, null, ct);
             }

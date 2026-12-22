@@ -395,18 +395,22 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             if (sha.Length > 0) Wake();
             return;
         }
+        var own = (problem is null ? r.Own ?? [] : []).Where(o => o is { Place.Length: > 0 and <= 400, Name.Length: <= 200 } && LibraryStorage.IsHash(o.Sha256))
+            .Take(MaxTables).Select(o => new OwnTable(o.Place, o.Name, o.Sha256)).ToList();
         await conn.ExecuteAsync("""
             UPDATE library_follow SET reported_number = @Number, to_get = @toGet, differ = @differ, same = @same, problem = @problem, reported_at_utc = @now,
-                added = added + @added, updated = updated + @updated, removed = removed + @removed, rom_missing = @romMissing, rom_kept = @romKept
+                added = added + @added, updated = updated + @updated, removed = removed + @removed, rom_missing = @romMissing, rom_kept = @romKept,
+                own = @own::jsonb
             WHERE cabinet_id = @cabinet
             """, new
         {
+            own = System.Text.Json.JsonSerializer.Serialize(own, Web),
             romMissing = Math.Clamp(r.RomMissing, 0, MaxTables), romKept = Math.Clamp(r.RomKept, 0, MaxTables),
             cabinet, r.Number, toGet = Math.Max(0, r.ToGet), differ = Math.Max(0, r.Differ), same = Math.Max(0, r.Same), problem, now,
             added = Math.Clamp(r.Added, 0, MaxTables), updated = Math.Clamp(r.Updated, 0, MaxTables), removed = Math.Clamp(r.Removed, 0, MaxTables),
         });
         if (r.Added > 0 || r.Updated > 0 || r.Removed > 0) Wake();
-        if (problem is null) await OfferAsync(conn, cabinet, r, now);
+        if (problem is null) await OfferAsync(conn, cabinet, r, own, now);
     }
 
     // ---------------- which folder is the library's on a VPin with several ----------------
@@ -504,15 +508,13 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     /// From a follower's report: tables the member changed themselves, of which the library has another version, are
     /// offered once per version; in manual mode the changes of a new list are offered once per list.
     /// </summary>
-    async Task OfferAsync(NpgsqlConnection conn, string cabinet, LibraryReport r, DateTime now)
+    async Task OfferAsync(NpgsqlConnection conn, string cabinet, LibraryReport r, List<OwnTable> own, DateTime now)
     {
-        var own = (r.Own ?? []).Where(o => o is { Place.Length: > 0 and <= 400, Name.Length: <= 200 } && LibraryStorage.IsHash(o.Sha256))
-            .Take(MaxTables).ToList();
         if (own.Count > 0)
         {
             var asked = (await conn.QueryAsync<string>("SELECT tables::text FROM library_install WHERE cabinet_id = @cabinet AND kind = 'own'", new { cabinet }))
                 .SelectMany(Tables).Select(t => (t.Place.ToLowerInvariant(), t.Sha)).ToHashSet();
-            var fresh = own.Where(o => !asked.Contains((o.Place.ToLowerInvariant(), o.Sha256))).Select(o => new OwnTable(o.Place, o.Name, o.Sha256)).ToList();
+            var fresh = own.Where(o => !asked.Contains((o.Place.ToLowerInvariant(), o.Sha))).ToList();
             if (fresh.Count > 0)
             {
                 await conn.ExecuteAsync("""
@@ -583,15 +585,72 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             "no" => ("asked", "declined", new[] { "own", "changes" }),
             _ => ("installed", "undo", new[] { "own" }),
         };
-        var n = await conn.ExecuteAsync("""
+        var kind = await conn.ExecuteScalarAsync<string?>("""
             UPDATE library_install SET state = @to, decided_at_utc = @now, told = false WHERE id = @id AND state = @from AND kind = ANY(@kinds)
+            RETURNING kind
             """, new { id, from, to, kinds, now });
-        if (n == 0) return "This was already answered.";
-        if (action == "no") return "Left as it is. `/pinbot library` shows how your VPin compares with the library.";
+        if (kind is null) return "This was already answered.";
+        if (action == "no")
+            return "Left as it is. `/pinbot library` shows how your VPin compares with the library" +
+                   (kind == "own" ? ", and has a button to take the library's version later." : ".");
         await AnsweredAsync(conn); // the VPin's waiting request carries a new note: it looks within seconds
         return action == "go"
             ? "✅ Your VPin installs it the next time no table is running."
             : "↩️ Your VPin puts your own version back the next time no table is running.";
+    }
+
+    /// <summary>A table its member kept as their own when the library asked, and can still take: the question and its place in it.</summary>
+    public sealed record Kept(string Cabinet, long Row, int Index, string Name);
+
+    public const string TakeButton = "lib:take";
+
+    /// <summary>
+    /// Of these VPins' own tables, the ones whose newest question is closed (Not now, no answer, undone, or it could
+    /// not be done) and that the VPin's last report, about the current list, still names as the member's own against
+    /// that same version of the library's. So a table that was taken by hand, changed again or left the list is not in it.
+    /// A table that was installed counts too, once a report from after that install names it as the member's own
+    /// again: they changed it once more. (The VPin answers an install before it reports, so the report that follows
+    /// an install is always the later of the two.)
+    /// </summary>
+    public async Task<List<Kept>> KeptAsync(NpgsqlConnection conn, string[] cabinets, System.Data.IDbTransaction? tx = null)
+    {
+        var own = (await conn.QueryAsync<(string Cabinet, string Own, DateTime At)>("""
+            SELECT cabinet_id, own::text, reported_at_utc FROM library_follow
+            WHERE cabinet_id = ANY(@cabinets) AND own IS NOT NULL AND problem IS NULL AND reported_number = @Number
+            """, new { cabinets, _state.Number }, tx))
+            .ToDictionary(f => f.Cabinet, f => (f.At, Tables: Tables(f.Own).Select(t => (t.Place.ToLowerInvariant(), t.Sha)).ToHashSet()));
+        var newest = new Dictionary<(string Cabinet, string Place), (long Row, int Index, OwnTable Table, string State, DateTime? Decided)>();
+        foreach (var (id, cabinet, json, state, decided) in await conn.QueryAsync<(long, string, string, string, DateTime?)>("""
+            SELECT id, cabinet_id, tables::text, state, decided_at_utc FROM library_install WHERE kind = 'own' AND cabinet_id = ANY(@cabinets) ORDER BY id
+            """, new { cabinets }, tx))
+        {
+            var tables = Tables(json);
+            for (int i = 0; i < tables.Count; i++) newest[(cabinet, tables[i].Place.ToLowerInvariant())] = (id, i, tables[i], state, decided);
+        }
+        return newest.Where(n => own.TryGetValue(n.Key.Cabinet, out var still) && still.Tables.Contains((n.Key.Place, n.Value.Table.Sha))
+                                 && (n.Value.State is "declined" or "expired" or "undone" or "failed" || n.Value.State == "installed" && still.At > n.Value.Decided))
+            .OrderBy(n => n.Value.Row).ThenBy(n => n.Value.Index)
+            .Select(n => new Kept(n.Key.Cabinet, n.Value.Row, n.Value.Index, n.Value.Table.Name)).ToList();
+    }
+
+    /// <summary>
+    /// "Use the library's version" in /pinbot library: that one table goes to the VPin as after Install, as a question
+    /// of its own, so the answer and Undo are about it alone. Null when there is nothing to take any more.
+    /// </summary>
+    public async Task<Kept?> TakeAsync(NpgsqlConnection conn, long row, int index, string[] cabinets, DateTime now)
+    {
+        await using var tx = await conn.BeginTransactionAsync();
+        // one press at a time for these VPins: a second press finds what the first one asked for
+        await conn.ExecuteAsync("SELECT 1 FROM library_follow WHERE cabinet_id = ANY(@cabinets) FOR UPDATE", new { cabinets }, tx);
+        var kept = (await KeptAsync(conn, cabinets, tx)).FirstOrDefault(k => k.Row == row && k.Index == index);
+        if (kept is null) return null;
+        await conn.ExecuteAsync("""
+            INSERT INTO library_install (cabinet_id, kind, tables, state, created_at_utc, decided_at_utc)
+            SELECT cabinet_id, 'own', jsonb_build_array(tables -> @index), 'pending', @now, @now FROM library_install WHERE id = @row
+            """, new { row, index, now }, tx);
+        await tx.CommitAsync();
+        await AnsweredAsync(conn); // the VPin's waiting request carries a new note: it looks within seconds
+        return kept;
     }
 
     static JsonArray Buttons(params (string Label, int Style, string Id)[] buttons) => new(new JsonObject
