@@ -1777,8 +1777,74 @@ public class LibraryWorkerTests
 
         // the server is told which settings are the library's, so it asks the member nothing about them
         var file = follower.In(() => PinBot.Agent.Sync.AgentSync.Files([Of(follower, "Tuned"), Of(follower, "Fresh")])).OrderBy(f => f.Table).ToList();
-        Assert.Equal("TableOverride/ViewCab", file[1].Placed);
-        Assert.Null(file[0].Placed);
+        Assert.Equal("TableOption/Show Rails (Desktop/Cab)\nTableOption/Side Blades\nTableOverride/ViewCab", file[1].Placed); // the options: taken away by it
+        Assert.DoesNotContain("ViewCab", file[0].Placed);
+    }
+
+    [Fact]
+    public async Task What_the_library_took_away_and_a_first_ini_are_known_as_the_librarys_and_levels_of_an_older_PinBot_stay_known()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        string? Placed() => follower.In(() => LibraryRecords.Load().PlacedSettings(Of(follower, "T")));
+        foreach (var v in new[] { curator, follower }) v.Put("T.vpx", "table T");
+        curator.Put("T.ini", "[Player]\r\nSoundVolume = 100\r\nMusicVolume = 9\r\n[TableOption]\r\nSide Blades = 1\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("Player/MusicVolume\nPlayer/SoundVolume\nTableOption/Side Blades", Placed()); // the full level too
+
+        // VPX rewrites it; the curator turns the playfield down after all, and takes the others away
+        follower.Put("T.ini", "[Player]\r\nSoundVolume = 100.000000\r\nMusicVolume = 9.000000\r\n[TableOption]\r\nSide Blades = 1.000000\r\n");
+        curator.Put("T.ini", "[Player]\r\nSoundVolume = 50\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(["Player/SoundVolume = 50"], TableIni.Read(follower.At("T.ini")).Select(s => $"{s.Key} = {s.Value}"));
+        Assert.Equal("Player/MusicVolume\nPlayer/SoundVolume\nTableOption/Side Blades", Placed()); // gone, by the library
+        follower.Put("T.ini", "[Player]\r\nSoundVolume = 50\r\n[TableOption]\r\nSide Blades = 4\r\n");
+        Assert.Equal("Player/MusicVolume\nPlayer/SoundVolume", Placed()); // the member's own now
+
+        // records of a PinBot from before settings: it placed 9, and the member took that away
+        follower.In(() =>
+        {
+            var r = LibraryRecords.Load();
+            r.Settings.Clear();
+            r.Levels = new() { [follower.At("T.ini")] = new LibraryLevels(Playfield: 9) };
+            r.Save();
+            return 0;
+        });
+        follower.Put("T.ini", "[Player]\r\nMusicVolume = 30\r\n");
+        await follower.PassAsync(LibraryVPin.Follower, 2, "again");
+        Assert.Equal(["Player/MusicVolume = 30"], TableIni.Read(follower.At("T.ini")).Select(s => $"{s.Key} = {s.Value}"));
+        Assert.DoesNotContain("\"Levels\"", File.ReadAllText(Path.Combine(follower.Home, "library-files.json")));
+    }
+
+    [Fact]
+    public async Task Options_of_a_table_in_a_competition_wait_also_when_the_curator_moves_it()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("AFM.vpx", "table AFM");
+        curator.Uses("AFM.vpx", "afm_113b");
+        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom");
+        for (int i = 0; i < 9; i++) curator.Put($"Other{i}.vpx", $"table {i}"); // a list that loses much is not published
+        curator.Put("AFM.ini", "[TableOption]\r\nOutlane = 1\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        follower.Worker.SetHeldRoms([]);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.Uses("AFM.vpx", "afm_113b");
+        follower.Worker.SetHeldRoms(["afm_113b"]);
+        foreach (var ext in new[] { ".vpx", ".ini" }) File.Delete(curator.At("AFM" + ext));
+        curator.Put("Bally/AFM.vpx", "table AFM");
+        curator.Uses("Bally/AFM.vpx", "afm_113b");
+        curator.Put("Bally/AFM.ini", "[TableOption]\r\nOutlane = 3\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("1", TableIni.Read(follower.At("Bally/AFM.ini"))["TableOption/Outlane"]);
+        follower.Worker.SetHeldRoms([]);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "again");
+        Assert.Equal("3", TableIni.Read(follower.At("Bally/AFM.ini"))["TableOption/Outlane"]);
     }
 
     static TableInfo Of(VPin v, string table) => new(v.At(table + ".vpx"), null, RomSource.Unknown, [], "", null, NvState.NoNvramFolder, [], false, null,

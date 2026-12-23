@@ -189,14 +189,19 @@ public static class TableSettings
     {
         var all = Map<string>();
         foreach (var (name, value) in table.Settings ?? new Dictionary<string, string>()) all[name] = value;
-        foreach (var (name, level) in new[] { (Rom, table.Levels?.Rom), (Playfield, table.Levels?.Playfield), (Backglass, table.Levels?.Backglass) })
-            if (level is { } l) all[name] = l.ToString("0.######", CultureInfo.InvariantCulture);
+        foreach (var (name, value) in Of(table.Levels)) all[name] = value;
         return all;
     }
+
+    /// <summary>Volume levels as settings.</summary>
+    public static IEnumerable<KeyValuePair<string, string>> Of(LibraryLevels? levels) =>
+        from l in new[] { (Name: Rom, Level: levels?.Rom), (Name: Playfield, Level: levels?.Playfield), (Name: Backglass, Level: levels?.Backglass) }
+        let value = l.Level?.ToString("0.######", CultureInfo.InvariantCulture)
+        where value is not null
+        select KeyValuePair.Create(l.Name, value);
 
     /// <summary>Whether every setting of a list's table is one that travels, with a value VPX can have.</summary>
     public static bool Valid(LibraryTable table) =>
         (table.Settings?.Count ?? 0) <= Max && (table.Settings ?? new Dictionary<string, string>()).All(s => Valid(s.Key, s.Value))
-        && new[] { (Rom, table.Levels?.Rom), (Playfield, table.Levels?.Playfield), (Backglass, table.Levels?.Backglass) }
-            .All(l => l.Item2 is not { } v || double.IsFinite(v) && Valid(l.Item1, v.ToString("0.######", CultureInfo.InvariantCulture)));
+        && Of(table.Levels).All(l => Valid(l.Key, l.Value));
 }

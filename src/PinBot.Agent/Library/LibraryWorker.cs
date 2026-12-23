@@ -619,8 +619,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             {
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 TellSettings = saidYes,
-                InCompetition = vpx => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase))?.Rom is { } rom
-                                       && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false),
+                InCompetition = (vpx, roms) => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase)) is { } known
+                    ? known.Rom is { } rom && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false)
+                    : roms.Any(r => _heldRoms?.Contains(r) == true),
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
                 Replaced = (place, files, theirs) =>

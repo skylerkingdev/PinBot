@@ -594,15 +594,18 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         bool showPicks = false, long? focus = null)
     {
         var sb = new StringBuilder($"🔄 PinBot noticed {Noticed(batch)} on **{Interactions.Md(cabinet)}**:\n");
+        int shown = 0;
         foreach (var u in batch.Take(MaxPerQuestion))
         {
+            if (sb.Length > 1300) break; // a message holds 2000 characters: this table (under 400) and the question still fit
+            shown++;
             sb.Append($"• **{Title(u)}**: {KindText(u)}{(Change(u) is { Length: > 0 } c ? $", {c}" : "")}\n");
             if (index is null) continue;
             if (Resolve(index, u) is not { } m) { sb.Append("  ↳ not found on VPS: shared without links\n"); continue; }
             sb.Append($"  ↳ Table: {Identified(m.Table, u.VpsTableId)}\n");
             if (HasB2s(u)) sb.Append($"  ↳ Backglass: {Identified(m.Backglass, u.VpsB2sId)}\n");
         }
-        if (batch.Count > MaxPerQuestion) sb.Append($"• …and {batch.Count - MaxPerQuestion} more\n");
+        if (batch.Count > shown) sb.Append($"• …and {batch.Count - shown} more\n");
 
         // the tables PinBot found on VPS (their entries can be picked), and the one whose dropdowns are shown: the one asked
         // for, else (several tables) the first PinBot isn't sure of, else (one table) only when it isn't sure

@@ -27,7 +27,7 @@ public static class TableIni
     /// What a follower's table should have. Each setting by itself: it follows the curator while it is what the library
     /// placed there before (or while neither set it), and stays when the member set it.
     /// </summary>
-    /// <param name="placed">what the library placed before, or found there with the curator's value</param>
+    /// <param name="placed">what the library placed before, or found there with the curator's value; "" for one it took away</param>
     /// <returns>the settings to write, empty when nothing changes, and what to remember as placed</returns>
     public static (SortedDictionary<string, string?> Changes, SortedDictionary<string, string> Placed) Follow(
         IReadOnlyDictionary<string, string> here, IReadOnlyDictionary<string, string> placed, IReadOnlyDictionary<string, string> curator)
@@ -36,13 +36,11 @@ public static class TableIni
         foreach (var name in here.Keys.Concat(placed.Keys).Concat(curator.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var (now, before, want) = (here.GetValueOrDefault(name), placed.GetValueOrDefault(name), curator.GetValueOrDefault(name));
-            var keep = want;
-            // a full level written down is nothing to take away when the curator has none
-            if (!TableSettings.Same(name, now, want) && !(want is null && TableSettings.IsFull(name, now)))
-            {
-                if (TableSettings.Same(name, now, before)) changes[name] = want;
-                else keep = before; // the member's own: left alone, and what was placed stays remembered
-            }
+            bool ours = TableSettings.Same(name, now, before is "" ? null : before);
+            var keep = before; // the member's own: left alone, and what was placed stays remembered
+            if (TableSettings.Same(name, now, want)) keep = want ?? (before is "" ? "" : null);
+            else if (want is null && TableSettings.IsFull(name, now)) keep = ours ? now : before; // a full level written down is nothing to take away
+            else if (ours) (changes[name], keep) = (want, want ?? "");
             if (keep is not null) remember[name] = keep;
         }
         return (changes, remember);

@@ -544,7 +544,7 @@ public class TableUpdateFlowTests
         Assert.Contains("changes only the settings in the post (everything else stays)", offer["content"]!.GetValue<string>());
         await Click(offer["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>(), Friend, postId);
         var install = Assert.Single((await friendCab.GetFromJsonAsync<List<SetupInstall>>($"{ApiV1.Prefix}/agent/setups"))!);
-        Assert.Equal(new SetupInstall(install.Id, "settings", "24", null, "Player/SoundVolume = 51\nTableOption/Rails =\nTableOption/Side Blades = 2"), install);
+        Assert.Equal(new SetupInstall(install.Id, "settings", "24 (Stern 2009)", null, "Player/SoundVolume = 51\nTableOption/Rails =\nTableOption/Side Blades = 2"), install);
         (await friendCab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/setups/{install.Id}",
             new SetupInstallResult("installed", null, "Player/SoundVolume = 80\nTableOption/Rails =\nTableOption/Side Blades = 1", install.Content))).EnsureSuccessStatusCode();
         await ReportAsync(friendCab, Theirs("Player/SoundVolume = 51.000001\nTableOption/Side Blades = 2"));

@@ -23,8 +23,11 @@ public sealed class LibraryRecords
     public List<string> BackupDirs { get; set; } = [];
     /// <summary>Downloads under way (<c>*.pinbot-tmp</c>): removed when their table is no longer wanted.</summary>
     public List<string> Tmp { get; set; } = [];
-    /// <summary>The settings (view, options, volume) the library placed, by table .ini: one that is another by now is the member's own (<see cref="Discovery.TableIni.Follow"/>).</summary>
+    /// <summary>The settings (view, options, volume) the library placed, by table .ini: one that is another by now is the member's own (<see cref="Discovery.TableIni.Follow"/>). "": one the library took away.</summary>
     public Dictionary<string, SortedDictionary<string, string>> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The volume levels a PinBot from before <see cref="Settings"/> placed: read into those, never written.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, LibraryLevels>? Levels { get; set; }
     /// <summary>For the last installs the member said yes to in Discord (by the server's id): what Undo puts back.</summary>
     public Dictionary<long, List<UndoFile>> Undo { get; set; } = [];
 
@@ -58,6 +61,12 @@ public sealed class LibraryRecords
             r.Files = new(r.Files, StringComparer.OrdinalIgnoreCase);
             r.Settings = new((r.Settings ?? []).Select(s => KeyValuePair.Create(s.Key, new SortedDictionary<string, string>(s.Value, StringComparer.OrdinalIgnoreCase))),
                 StringComparer.OrdinalIgnoreCase);
+            foreach (var (ini, levels) in r.Levels ?? [])
+            {
+                if (!r.Settings.TryGetValue(ini, out var placed)) r.Settings[ini] = placed = TableSettings.Map<string>();
+                foreach (var (name, level) in TableSettings.Of(levels)) placed.TryAdd(name, level);
+            }
+            r.Levels = null;
             return r;
         }
         catch (JsonException) { return new(); } // written whole by rename, so this is damage: files are adopted again
@@ -91,7 +100,7 @@ public sealed class LibraryRecords
         if (!Settings.TryGetValue(Discovery.Pov.PathFor(t.TablePath), out var placed)) return null;
         var here = TableSettings.Parse(t.Options, out _);
         if (TableSettings.ViewOf(t.Pov?.Mode) is { } view) here[view] = TableSettings.FromPov(t.Pov!.Mode, t.Pov.Settings);
-        var same = placed.Where(p => TableSettings.Same(p.Key, p.Value, here.GetValueOrDefault(p.Key))).Select(p => p.Key).ToList();
+        var same = placed.Where(p => TableSettings.Same(p.Key, p.Value is "" ? null : p.Value, here.GetValueOrDefault(p.Key))).Select(p => p.Key).ToList();
         return same.Count == 0 ? null : string.Join('\n', same);
     }
 
@@ -158,8 +167,13 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     /// In automatic mode it is only in the log, so nobody is sent a message about a volume.
     /// </summary>
     public bool TellSettings { get; init; }
-    /// <summary>Whether a competition on this VPin uses the table (its .vpx): its options can set how hard it is, so they wait.</summary>
-    public Func<string, bool>? InCompetition { get; init; }
+    /// <summary>
+    /// Whether a competition on this VPin uses the table: its options can set how hard it is, so they wait. Asked with
+    /// its .vpx and the ROMs the list has for it: a table that just moved is not known under its new place yet.
+    /// </summary>
+    public Func<string, IEnumerable<string>, bool>? InCompetition { get; init; }
+    bool Competing(Plan plan) => InCompetition?.Invoke(plan.Vpx,
+        plan.Table.Files.Where(f => f.Role == LibraryRoles.Rom).Select(f => Path.GetFileNameWithoutExtension(f.Place))) == true;
     /// <summary>Free space left on a drive after a table's files are written, at least.</summary>
     public long KeepFreeBytes { get; init; } = 512L << 20;
 
@@ -333,7 +347,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         // the whole .ini only when this VPin has none, and not in a competition: it holds the options too. What changes in
         // it afterwards comes setting by setting (Settings)
         if (t.Files.FirstOrDefault(f => f.Role == LibraryRoles.Ini) is { } ini && LibraryFolder.FileAt(_root, ini.Place) is var iniDest
-            && !File.Exists(iniDest) && InCompetition?.Invoke(plan.Vpx) != true)
+            && !File.Exists(iniDest) && !Competing(plan))
             plan.Place.Add(new Item(ini, iniDest, false));
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
         var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
@@ -376,13 +390,13 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         var ini = Path.ChangeExtension(plan.Vpx, ".ini");
         var placed = records.Settings.GetValueOrDefault(ini);
         var curator = TableSettings.Of(plan.Table);
-        if (curator.Count == 0 && placed is null) return false;
+        if (curator.Count == 0 && placed is null && !records.Untouched(ini)) return false;
         var here = Discovery.TableIni.Read(ini);
         // an .ini that is still the one the library placed: every setting in it is the library's, also a full volume
         if (records.Untouched(ini)) placed = here;
         placed ??= TableSettings.Map<string>();
         var (change, remember) = Discovery.TableIni.Follow(here, placed, curator);
-        if (change.Keys.Where(TableSettings.IsOption).ToList() is { Count: > 0 } options && InCompetition?.Invoke(plan.Vpx) == true)
+        if (change.Keys.Where(TableSettings.IsOption).ToList() is { Count: > 0 } options && Competing(plan))
         {
             foreach (var name in options)
             {
@@ -403,8 +417,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             if (rec is not null && cache.Get(ini, () => true) is var (size, sha))
                 records.Files[ini] = rec with { Sha256 = sha, Size = size, Modified = File.GetLastWriteTimeUtc(ini).Ticks };
         }
+        bool learned = !remember.SequenceEqual(records.Settings.GetValueOrDefault(ini) ?? []);
         if (remember.Count == 0) records.Settings.Remove(ini); else records.Settings[ini] = remember;
-        if (changes) records.Save(); // at once: the watch loop sees the new .ini, and must not take it for the member's own change
+        // at once, also for a first .ini that brought them along: the watch loop sees the file, and must not take it for the member's own change
+        if (write && (changes || learned)) records.Save();
         return changes;
     }
 
