@@ -112,7 +112,10 @@ public class DiscordInteractionTests
         // paired before pairing went through Discord: the owner is the member with the most scores there, as elsewhere
         await using (var conn = await s.Service<Db>().OpenAsync())
             await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE cabinet SET paired_by = NULL, paired_by_name = NULL WHERE id = @mine", new { mine });
+        await s.SetMembersAsync(("u2", "Bob [BOB]")); // and goes by their initials when no name is known, never by their id
         Assert.True((await Start(me, "tz_94h")).Ok);
+        await using (var conn = await s.Service<Db>().OpenAsync())
+            Assert.Equal("AVK", await Dapper.SqlMapper.ExecuteScalarAsync<string>(conn, "SELECT created_by_name FROM competition WHERE created_by = 'u1' ORDER BY id DESC LIMIT 1"));
         var tzHere = (await Running(me)).Single(c => c.Title.StartsWith("Twilight"));
         Assert.True(tzHere.Standings!.Mine);
         Assert.False((await End(friend, tzHere.Id)).Ok);

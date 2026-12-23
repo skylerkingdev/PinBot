@@ -63,6 +63,12 @@ for (int i = 1; i < args.Length; i++)
     positional.Add(args[i]);
 }
 string? Opt(string name) => opts.TryGetValue(name, out var v) ? v[^1] : null;
+async Task<int> Pair(string url, string code)
+{
+    if (!await Setup.PairAsync(url, code, Opt("name") ?? Environment.MachineName)) return 1;
+    Setup.RestartRunning();
+    return 0;
+}
 
 MemoryMaps maps;
 try
@@ -162,9 +168,9 @@ try
             return 0;
         }
         case "pair" when positional is [var line] && Setup.ParsePairingLine(line) is { } p:
-            return await Setup.PairAsync(p.Url, p.Code, Opt("name") ?? Environment.MachineName) ? 0 : 1;
+            return await Pair(p.Url, p.Code);
         case "pair" when positional is [var url, var code]:
-            return await Setup.PairAsync(url, code, Opt("name") ?? Environment.MachineName) ? 0 : 1;
+            return await Pair(url, code);
         default:
             Console.WriteLine(Usage);
             return 1;

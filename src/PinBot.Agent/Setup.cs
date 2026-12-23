@@ -241,6 +241,14 @@ public static class Setup
     /// <summary>Starts the installed watcher the same way Windows does at login (minimized).</summary>
     public static void Start() => Process.Start(new ProcessStartInfo(StartupShortcut) { UseShellExecute = true })?.Dispose();
 
+    /// <summary>After pairing again: a watcher that is running still has the old credential, which the server no longer takes.</summary>
+    public static void RestartRunning()
+    {
+        if (!IsWatching()) return;
+        if (StopRunning(TimeSpan.FromSeconds(30)) && File.Exists(StartupShortcut)) Start();
+        else Log.Warn("Close PinBot's window if it is open and start PinBot again: it needs to start with the new pairing.");
+    }
+
     public static void RemoveShortcuts()
     {
         foreach (var s in Shortcuts)
