@@ -676,11 +676,13 @@ public sealed partial class SessionWatcher(
                 try { LocalState.Update(s => { s.RomsNotStarted[job.Key] = job.Files(); }); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[roms] {ex.Message}"); }
             }
+            bool made = file is { Length: > 0 };
+            if (!made && file is not null) Log.Info($"[roms] {job.Rom}: not ready in time (a busy PC?): tried again within the hour");
             foreach (var t in _tables.Where(t => t.Start == job))
             {
                 _tablesToRead[t.TablePath] = 0;
-                if (file is null) _notNow.Add(t.NvPath!);
-                try { if (file is not null && nvram.Create(job.Rom, t.NvPath!, AtVolume(job.Rom, t.NvPath!, file))) Log.Good($"[roms] {t.Name}: score file prepared ({job.Rom})"); }
+                if (!made) _notNow.Add(t.NvPath!);
+                try { if (made && nvram.Create(job.Rom, t.NvPath!, AtVolume(job.Rom, t.NvPath!, file!))) Log.Good($"[roms] {t.Name}: score file prepared ({job.Rom})"); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     Log.Warn($"[roms] {t.Name}: its score file could not be put in place: {ex.Message}");

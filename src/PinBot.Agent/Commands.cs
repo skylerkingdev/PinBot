@@ -148,6 +148,10 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         return "waiting for an idle moment to restore the original";
     }
 
+    /// <summary>Nothing is searched here, so for a missing file: what is true whether or not PinBot can make it.</summary>
+    internal static string NotPrepared(LocalCompetition c) => File.Exists(c.NvPath) ? "waiting for an idle moment"
+        : "no score file yet: PinBot makes it while Visual Pinball is closed. If it stays like this, start the table once";
+
     public int ListCompetitions()
     {
         var now = DateTime.UtcNow;
@@ -161,7 +165,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
             var nv = e is null
-                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : "waiting for an idle moment")
+                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : NotPrepared(c))
                 : e.State switch
                 {
                     PinBot.Agent.Nvram.CompState.Ready => "competition NVRAM in place",

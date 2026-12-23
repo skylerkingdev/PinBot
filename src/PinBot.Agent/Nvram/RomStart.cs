@@ -43,7 +43,13 @@ static class RomStart
     /// <summary>On the clock: a start that takes longer is ended.</summary>
     public static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
 
-    /// <summary>Starts the ROM in a process of its own. True when it ran and stopped as it should.</summary>
+    /// <summary>What the process ends with when PinMAME stood still.</summary>
+    const int StoodStill = 3;
+
+    /// <summary>
+    /// Starts the ROM in a process of its own. True when it ran and stopped as it should. A start that ran out of time
+    /// says nothing about the ROM, the PC may only be busy: TimeoutException.
+    /// </summary>
     public static Task<bool> InOwnProcessAsync(RomJob job, string folder, CancellationToken ct) =>
         RunAsync(new ProcessStartInfo(Environment.ProcessPath!, [Command, job.PinMame, job.Rom, job.RomDir, folder, $"{Environment.ProcessId}"]), Limit, ct);
 
@@ -65,9 +71,9 @@ static class RomStart
                 try { p.Kill(); } catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { } // ended this moment
                 p.WaitForExit(5000);
                 ct.ThrowIfCancellationRequested();
-                return false;
+                throw new TimeoutException();
             }
-            return p.ExitCode == 0;
+            return p.ExitCode == StoodStill ? throw new TimeoutException() : p.ExitCode == 0;
         }
     }
 
@@ -123,7 +129,7 @@ static class RomStart
             Thread.Sleep(100);
             long run = Interlocked.Read(ref samplesRun);
             still = run == seen ? still + 1 : 0;
-            if (seen > 0 && still > 300) return 3; // it hangs
+            if (seen > 0 && still > 300) return StoodStill;
             seen = run;
         }
         PinmameStop(); // writes the score file
