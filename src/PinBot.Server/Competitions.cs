@@ -146,16 +146,20 @@ public static class Competitions
     public static async Task<List<CompetitionRow>> ListAsync(NpgsqlConnection conn) =>
         (await conn.QueryAsync<CompetitionRow>($"SELECT {Columns} FROM competition ORDER BY starts_at_utc DESC")).ToList();
 
+    /// <summary>How long a VPin still shows how a competition ended.</summary>
+    public static readonly TimeSpan ShownAfterEnd = TimeSpan.FromDays(1);
+
     /// <summary>
     /// What a cabinet needs: competitions not yet past their delivery window, each with the ROM revisions this
-    /// cabinet has eligible for that game. Competitions this cabinet cannot take part in are left out.
+    /// cabinet has eligible for that game. Competitions this cabinet cannot take part in are left out. Those that ended
+    /// within <see cref="ShownAfterEnd"/> and were played come apart, only to be shown.
     /// </summary>
-    public static async Task<List<AgentCompetition>> ForCabinetAsync(NpgsqlConnection conn, string cabinetId, DateTime now, TimeSpan grace)
+    public static async Task<(List<AgentCompetition> Current, List<AgentCompetition> Ended)> ForCabinetAsync(NpgsqlConnection conn, string cabinetId, DateTime now, TimeSpan grace)
     {
         var comps = (await conn.QueryAsync<CompetitionRow>($"""
             SELECT {Columns} FROM competition
             WHERE cancelled_at_utc IS NULL AND LEAST(ends_at_utc, COALESCE(ended_early_at_utc, ends_at_utc)) > @since
-            """, new { since = now - grace })).ToList();
+            """, new { since = now - (grace > ShownAfterEnd ? grace : ShownAfterEnd) })).ToList();
         var roms = (await conn.QueryAsync<(string Rom, string Game)>("""
             SELECT DISTINCT i.rom_id, COALESCE(a.canonical_game_id, i.rom_id)
             FROM installation i LEFT JOIN rom_alias a ON a.rom_id = i.rom_id
@@ -164,18 +168,20 @@ public static class Competitions
         var here = comps
             .Select(c => (c, roms: roms.Where(r => r.Game == c.CanonicalGameId).Select(r => r.Rom).Order().ToList()))
             .Where(x => x.roms.Count > 0).ToList();
-        if (here.Count == 0) return [];
+        if (here.Count == 0) return ([], []);
         var owner = await conn.ExecuteScalarAsync<string?>($"SELECT {Players.OwnerOf("c")} FROM cabinet c WHERE c.id = @cabinetId", new { cabinetId });
-        var list = new List<AgentCompetition>();
+        List<AgentCompetition> current = [], ended = [];
         foreach (var (c, its) in here)
         {
             var rows = await LeaderboardAsync(conn, c.Id);
+            var over = c.EffectiveEndUtc <= now - grace;
+            if (over && rows.Count == 0) continue;
             Standing Row(LeaderboardRow r) => new(r.Rank, r.DisplayName == r.DiscordUserId ? r.Initials : Players.StripTag(r.DisplayName), r.Score); // no name known: never the id
             var me = rows.FirstOrDefault(r => r.DiscordUserId == owner);
-            list.Add(new AgentCompetition(c.Id, c.CanonicalGameId, c.Title, its, c.StartsAtUtc, c.EffectiveEndUtc, c.Status(now, grace),
+            (over ? ended : current).Add(new AgentCompetition(c.Id, c.CanonicalGameId, c.Title, its, c.StartsAtUtc, c.EffectiveEndUtc, c.Status(now, grace),
                 new Standings(c.Kind == "weekly", Challenges.IsStarter(c, owner), rows.Count, rows.Take(5).Select(Row).ToList(), me is null ? null : Row(me))));
         }
-        return list;
+        return (current, ended);
     }
 
     /// <summary>

@@ -120,6 +120,18 @@ public class DiscordInteractionTests
         Assert.True(tzHere.Standings!.Mine);
         Assert.False((await End(friend, tzHere.Id)).Ok);
         Assert.True((await End(me, tzHere.Id)).Ok);
+
+        // for a day after the end a VPin is still told how it ended, apart from what it plays; not when nobody played
+        async Task<AgentCompetitionsResponse> Told() => (await friend.GetFromJsonAsync<AgentCompetitionsResponse>($"{ApiV1.Prefix}/agent/competitions"))!;
+        Assert.Contains(id, (await Told()).Competitions.Select(c => c.Id)); // late scores can still arrive
+        Assert.Empty((await Told()).Ended!);
+        s.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.DoesNotContain(id, (await Told()).Competitions.Select(c => c.Id));
+        var over = Assert.Single((await Told()).Ended!);
+        Assert.Equal((id, 2, new Standing(1, "Bob", 900)), (over.Id, over.Standings!.Players, over.Standings.Me));
+        Assert.True(over.EndsAtUtc <= s.Clock.GetUtcNow().UtcDateTime);
+        s.Clock.Advance(TimeSpan.FromDays(1));
+        Assert.Empty((await Told()).Ended!);
     }
 
     /// <summary>10 minutes before the deadline: one reminder that games must be finished by then, without mentions.</summary>
