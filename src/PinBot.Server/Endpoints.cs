@@ -135,6 +135,8 @@ public static class Endpoints
         agent.MapGet("/competitions", async (long? known, int? wait, long? volume, HttpContext ctx, Db db, ServerOptions options, CompetitionChanges changes,
             Library.LibraryService library) =>
         {
+            // before the wait: a VPin that restarts meanwhile is not sent again what it has noted
+            if (volume is > 0) await Volumes.NotedAsync(db, ctx.CabinetId(), volume.Value);
             if (known is { } k && wait is > 0)
                 await changes.WaitAsync(k, TimeSpan.FromSeconds(Math.Min(wait.Value, MaxWaitSeconds)), ctx.RequestAborted);
             if (ctx.RequestAborted.IsCancellationRequested) return Results.Empty; // the cabinet hung up: nobody to answer
@@ -147,7 +149,7 @@ public static class Endpoints
             return Results.Ok(new AgentCompetitionsResponse(now, await Competitions.ForCabinetAsync(conn, ctx.CabinetId(), now, options.UploadGrace), version,
                 AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now),
                 role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId()),
-                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), volume ?? 0, lib)));
+                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), lib)));
         });
 
         // the Library (docs/LIBRARY.md): its own addresses, 404 while it is off

@@ -415,7 +415,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             return 1;
         }
         bool? told = LocalState.Load().Server is { } link ? Setup.Unpair(link) : null;
-        LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; });
+        LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; s.Volume = null; s.VolumesToSet.Clear(); });
         Setup.RemoveShortcuts();
         var (inst, _, _) = Discover();
         // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release

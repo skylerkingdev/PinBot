@@ -61,8 +61,9 @@ public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnly
 /// <param name="Changes">tables to set once, oldest first, sent until the VPin asks with volume=&lt;the highest id it has taken&gt;</param>
 public sealed record VolumeSettings(int? Level, IReadOnlyList<VolumeChange> Changes);
 
-/// <param name="Table">the table's name; null: every table here whose volume PinBot can set</param>
-public sealed record VolumeChange(long Id, string? Table, int Level);
+/// <param name="Table">the table's name; null: every table here whose volume PinBot can set, in place of all that still waits</param>
+/// <param name="Level">0-100; null: nothing is to be set any more</param>
+public sealed record VolumeChange(long Id, string? Table, int? Level);
 
 public static class LibraryVPin
 {

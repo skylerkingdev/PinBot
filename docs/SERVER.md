@@ -73,7 +73,7 @@ they share one memory map. The list is generated from the pinned maps (`tools/Pi
 |---|---|
 | `POST /api/v1/pair/redeem` | `{code, cabinetName}` → `{cabinetId, credential}`; single-use code, rate-limited per client |
 | `PUT /api/v1/agent/inventory` | full table list; replaces the previous one |
-| `GET /api/v1/agent/competitions` | competitions this VPin can take part in, up to the end of their delivery window. With `known=<version>&wait=<seconds>` (at most 25) the server holds the request until competitions change. Also carries the volume its member asked for with `/pinbot volume`; `volume=<id>` says which of those changes the VPin has noted |
+| `GET /api/v1/agent/competitions` | competitions this VPin can take part in, up to the end of their delivery window. With `known=<version>&wait=<seconds>` (at most 25) the server holds the request until competitions change. Also carries the volume its member asked for with `/pinbot volume`; `volume=<id>` says which of those changes the VPin has noted, and the server lets go of them before it waits |
 | `PUT /api/v1/agent/activity` | a VPX opened, or none is open any more (busy, not offline) |
 | `PUT /api/v1/agent/competition-states` | which competitions this VPin is ready for (shown on the leaderboard card) |
 | `POST /api/v1/agent/results` | batch of result events → final outcome per event |

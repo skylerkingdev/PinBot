@@ -17,17 +17,22 @@ public static class Volumes
 {
     const int Off = -1;
 
-    /// <param name="taken">the highest change this VPin has noted: those are done with here</param>
-    public static async Task<VolumeSettings> ForCabinetAsync(NpgsqlConnection conn, string cabinet, long taken, Library.LibraryState library)
+    /// <summary>The VPin has noted the changes up to this one: they are done with here.</summary>
+    public static async Task NotedAsync(Db db, string cabinet, long taken)
     {
-        if (taken > 0) await conn.ExecuteAsync("DELETE FROM volume_change WHERE cabinet_id = @cabinet AND id <= @taken", new { cabinet, taken });
+        await using var conn = await db.OpenAsync();
+        await conn.ExecuteAsync("DELETE FROM volume_change WHERE cabinet_id = @cabinet AND id <= @taken", new { cabinet, taken });
+    }
+
+    public static async Task<VolumeSettings> ForCabinetAsync(NpgsqlConnection conn, string cabinet, Library.LibraryState library)
+    {
         var level = await OwnersLevelAsync(conn, cabinet);
         // an automatic follower who never chose gets the curator's level, for new tables only
         if (level is null && library is { On: true, Curator: { } curator } && library.Followers.GetValueOrDefault(cabinet) == "auto")
             level = await OwnersLevelAsync(conn, curator);
         var changes = await conn.QueryAsync<(long Id, string? Table, int Level)>(
             "SELECT id, table_name, level::int FROM volume_change WHERE cabinet_id = @cabinet ORDER BY id", new { cabinet });
-        return new(level is >= 0 ? level : null, changes.Select(c => new VolumeChange(c.Id, c.Table, c.Level)).ToList());
+        return new(level is >= 0 ? level : null, changes.Select(c => new VolumeChange(c.Id, c.Table, c.Level >= 0 ? c.Level : null)).ToList());
     }
 
     static Task<int?> OwnersLevelAsync(NpgsqlConnection conn, string cabinet) => conn.QueryFirstOrDefaultAsync<int?>(
@@ -52,37 +57,38 @@ public static class Volumes
         {
             if (off) return Interactions.Reply("**off** is for all new tables. For one table, give a volume from **0** to **100**.", ephemeral: true);
             // a choice from the list carries at most 100 characters of the name
-            var found = (await conn.QueryAsync<(string Cabinet, string Name, bool? Volume)>("""
-                SELECT cabinet_id, table_name, volume FROM installation
-                WHERE cabinet_id = ANY(@mine) AND lower(left(table_name, 100)) = lower(left(@name, 100))
+            var found = (await conn.QueryAsync<(string Cabinet, string VPin, string Name, bool? Volume)>("""
+                SELECT c.id, c.name, i.table_name, i.volume FROM installation i JOIN cabinet c ON c.id = i.cabinet_id
+                WHERE c.id = ANY(@mine) AND lower(rtrim(left(i.table_name, 100))) = lower(rtrim(left(@name, 100))) ORDER BY c.name
                 """, new { mine, name = t["value"]!.GetValue<string>().Trim() })).ToList();
             if (found.Count == 0) return Interactions.Reply("Pick one of your tables from the list.", ephemeral: true);
             var name = Interactions.Md(found[0].Name);
-            var able = found.Where(f => f.Volume == true).ToList();
+            var able = found.Where(f => f.Volume != false).ToList(); // not said yet: that VPin's PinBot decides once it has updated
             if (able.Count == 0)
                 return Interactions.Reply($"PinBot can't set the volume of **{name}**: it doesn't know for certain where its ROM keeps it.", ephemeral: true);
-            foreach (var (cabinet, table, _) in able)
+            foreach (var (cabinet, _, table, _) in able)
                 await conn.ExecuteAsync("""
                     DELETE FROM volume_change WHERE cabinet_id = @cabinet AND table_name = @table;
                     INSERT INTO volume_change (cabinet_id, table_name, level) VALUES (@cabinet, @table, @level);
                     """, new { cabinet, table, level });
             changes.Notify();
-            return Interactions.Reply($"🔊 **{name}** gets volume **{level}** {When}.", ephemeral: true);
+            var later = able.Where(f => f.Volume is null).Select(f => $"**{Interactions.Md(f.VPin)}**").Distinct().ToList();
+            return Interactions.Reply($"🔊 **{name}** gets volume **{level}** {When}." +
+                (later.Count == 0 ? "" : $" On {string.Join(", ", later)}: once its PinBot has updated itself."), ephemeral: true);
         }
-
         await conn.ExecuteAsync("""
             INSERT INTO member_pref (discord_user_id, volume) VALUES (@userId, @level)
             ON CONFLICT (discord_user_id) DO UPDATE SET volume = EXCLUDED.volume
             """, new { userId, level });
-        if (!off)
-            await conn.ExecuteAsync("""
-                DELETE FROM volume_change WHERE cabinet_id = ANY(@mine);
-                INSERT INTO volume_change (cabinet_id, level) SELECT unnest(@mine), @level;
-                """, new { mine, level });
+        // in place of everything that still waits, here and on the VPin; off (-1) only cancels it
+        await conn.ExecuteAsync("""
+            DELETE FROM volume_change WHERE cabinet_id = ANY(@mine);
+            INSERT INTO volume_change (cabinet_id, level) SELECT unnest(@mine), @level;
+            """, new { mine, level });
         changes.Notify();
-        if (off) return Interactions.Reply("🔊 New tables keep their ROM's own volume from now on. The tables you have stay as they are.", ephemeral: true);
+        if (off) return Interactions.Reply("🔊 New tables keep their ROM's own volume from now on. The tables you have stay as they are, also those still waiting for a volume.", ephemeral: true);
 
-        var sb = new StringBuilder($"🔊 Your tables get volume **{level}** {When}. New tables get it too.\n");
+        var sb = new StringBuilder($"🔊 Your tables get volume **{level}** {When}. So do new tables, when PinBot prepares them.\n");
         foreach (var (name, known, other, unsaid) in await conn.QueryAsync<(string, int, int, int)>("""
                      SELECT c.name, count(*) FILTER (WHERE i.volume)::int, count(*) FILTER (WHERE NOT i.volume)::int,
                             count(*) FILTER (WHERE i.table_name IS NOT NULL AND i.volume IS NULL)::int
@@ -95,11 +101,11 @@ public static class Volumes
         return Interactions.Reply(sb.ToString(), ephemeral: true);
     }
 
-    /// <summary>The member's tables whose volume can be set, for the option's search list.</summary>
+    /// <summary>The member's tables whose volume can be set (as far as their PinBot says), for the option's search list.</summary>
     public static async Task<JsonArray> ChoicesAsync(NpgsqlConnection conn, string userId, string typed) =>
         new((await conn.QueryAsync<string>("""
                 SELECT DISTINCT left(table_name, 100) AS name FROM installation
-                WHERE volume AND cabinet_id = ANY(@mine) AND strpos(lower(table_name), lower(@typed)) > 0 ORDER BY name LIMIT 25
+                WHERE volume IS DISTINCT FROM false AND cabinet_id = ANY(@mine) AND strpos(lower(table_name), lower(@typed)) > 0 ORDER BY name LIMIT 25
                 """, new { mine = await MineAsync(conn, userId), typed }))
             .Select(n => (JsonNode)new JsonObject { ["name"] = n, ["value"] = n }).ToArray());
 }

@@ -66,7 +66,7 @@ public static class Interactions
                 { "type": 3, "name": "follow", "description": "Whether your VPin follows the library", "required": false,
                   "choices": [ { "name": "Follow, automatic", "value": "auto" }, { "name": "Follow, ask me first (manual)", "value": "manual" },
                                { "name": "Stop following", "value": "stop" } ] } ] },
-            { "type": 1, "name": "volume", "description": "Set the volume of your tables, and of the ones you add later",
+            { "type": 1, "name": "volume", "description": "Set the volume of your tables, and of new ones PinBot prepares",
               "options": [
                 { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
                 { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },

@@ -1,8 +1,9 @@
 # NVRAM safety
 
 Your own high scores are backed up and verified before a competition and put back byte-for-byte after it; this page
-explains exactly how, for anyone who wants to check. PinBot changes a table's NVRAM only for a competition, and only
-with this procedure. Code:
+explains exactly how, for anyone who wants to check. PinBot replaces a player's own NVRAM only for a competition, with
+this procedure, and to set its volume when the player asks for that. It also makes a file that is missing (rule 7 has
+both). Code:
 `src/PinBot.Agent/Nvram/NvramCoordinator.cs` (lifecycle) and `src/PinBot.Agent/Scoring/CompetitionImage.cs`
 (competition file).
 
@@ -33,7 +34,7 @@ Each competition gets its own journal folder in `%LOCALAPPDATA%\PinBot\nvram\<ti
 5. **Restore byte-for-byte.** At the end, the backup is re-verified against its journaled hash, written back the same way, and the live file's hash is checked against it. A backup that doesn't verify stops everything (NeedsRecovery) and nothing is overwritten.
 6. **One owner per file.** A second competition on the same `.nv` waits until the first is restored, so its backup is the player's own file, never another competition's.
 7. **A missing file is made, an existing one never replaced.** A competition file is only ever made from a score file that is there. When a table has none, its ROM is installed and its file has one certain place, PinBot has the ROM make it (`src/PinBot.Agent/Nvram/RomPreparer.cs`): VPX's own PinMAME runs the ROM twice for 20 s, in a process and a folder of its own, while no VPX is open. The result is written beside its place and renamed into it only if no file is there at that moment, under rule 4. It is not read as a game, and from then on it is the player's own file like any other. Nothing is put where an unfinished competition still has scores to give back. A ROM that crashes or hangs ends only its own process. It is tried again when its files change, and until then its table waits for one start by hand.
-   The other change PinBot makes to a player's own file is its volume, and only when the player asks with `/pinbot volume`. It copies the file to `nvram-kept` first, changes the volume and its check value where the memory map says they are, and only if they are valid there. It follows rules 3 and 4, and waits while a competition holds or may still hold that file.
+   The other change PinBot makes to a player's own file is its volume, and only when the player asks with `/pinbot volume`. It copies the file to `nvram-kept` first and changes the volume and its check value where the memory map says they are, only if they are valid there. The copy and the new file are read again and compared by SHA-256 before the rename, and the live file must still be the one that was copied. It follows rules 3 and 4, and waits while a competition holds or may still hold that file. If nothing was changed, no copy is kept. A read-only file is left alone.
 8. **Single process.** `watch` and `uninstall` take a per-journal lock. A busy lock skips the pass, and the next tick retries.
 9. **A competition file is never a player's own.** Before any file is backed up as a player's own, PinBot reads the file itself, whatever its journal says. A competition file starts with a fixed ladder of scores. If two places next to each other still hold two neighbouring ladder scores, the file is not backed up, and that table is not prepared until its owner acts. One score that happens to equal a ladder value is not enough to refuse a file.
 

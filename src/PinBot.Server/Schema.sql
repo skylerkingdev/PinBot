@@ -418,13 +418,13 @@ CREATE TABLE IF NOT EXISTS library_folder (
 
 -- v30: /pinbot volume: whether a VPin's PinBot can set a table's volume (NULL: one from before this), a member's level
 -- for new tables (-1: off, NULL: never chosen), and what a VPin is still to set once on the tables it has (table_name
--- NULL: all of them). A row goes when the VPin has noted it.
+-- NULL: all of them; level -1: nothing any more). A row goes when the VPin has noted it.
 ALTER TABLE installation ADD COLUMN IF NOT EXISTS volume boolean;
 ALTER TABLE member_pref ADD COLUMN IF NOT EXISTS volume smallint CHECK (volume BETWEEN -1 AND 100);
 CREATE TABLE IF NOT EXISTS volume_change (
     id         bigserial PRIMARY KEY,
     cabinet_id text NOT NULL REFERENCES cabinet (id),
     table_name text,
-    level      smallint NOT NULL CHECK (level BETWEEN 0 AND 100)
+    level      smallint NOT NULL CHECK (level BETWEEN -1 AND 100)
 );
 CREATE INDEX IF NOT EXISTS volume_change_cabinet ON volume_change (cabinet_id);

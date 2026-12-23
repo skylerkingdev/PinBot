@@ -692,35 +692,48 @@ public sealed partial class SessionWatcher(
     readonly HashSet<string> _notPlaced = new(StringComparer.OrdinalIgnoreCase);
 
     volatile bool _volumesToSet = true;
+    DateTime _volumesAgain = DateTime.MaxValue;
     int? _volume = state.Volume;
+    readonly Sync.ServerLink? _link = state.Server;
     readonly Lock _volumeLock = new();
 
     /// <summary>
-    /// What the member asked for with /pinbot volume, noted on disk before the server is told it was taken: the volume
-    /// of score files made from now on, and the tables here to set once. From the waiting connection and the main loop.
+    /// What the member asked for with /pinbot volume: the volume of score files made from now on, and the tables here
+    /// to set once. Saved together with which changes these were, before the server is told, so that a change is noted
+    /// exactly once however PinBot ends. From the waiting connection and the main loop.
     /// </summary>
     void NoteVolume(VolumeSettings? asked)
     {
         if (asked is null || sync is null) return; // a server from before /pinbot volume
         lock (_volumeLock)
         {
-            var changes = asked.Changes.Where(c => c.Id > sync.VolumeTaken).ToList();
+            var changes = asked.Changes.Where(c => c.Id > sync.VolumeTaken).OrderBy(c => c.Id).ToList();
             if (asked.Level == _volume && changes.Count == 0) return;
+            long taken = changes.Count == 0 ? sync.VolumeTaken : changes[^1].Id;
+            bool ours = true;
             LocalState.Update(s =>
             {
+                // paired again meanwhile: this answer is for the pairing before
+                if (s.Server?.ProtectedCredential != _link?.ProtectedCredential) return ours = false;
+                s.Server = s.Server is { } link ? link with { VolumeTaken = taken } : null;
                 s.Volume = asked.Level;
                 foreach (var c in changes)
-                    foreach (var t in _tables.Where(t => t.Volume && (c.Table is null || c.Table.Equals(t.Name, StringComparison.OrdinalIgnoreCase))))
-                        s.VolumesToSet[t.NvPath!] = c.Level;
+                {
+                    if (c.Table is null) s.VolumesToSet.Clear();
+                    if (c.Level is not { } level) continue;
+                    foreach (var t in _tables.Where(t => t.Volume && (c.Table is null || c.Table.Trim().Equals(t.Name.Trim(), StringComparison.OrdinalIgnoreCase))))
+                        s.VolumesToSet[t.NvPath!] = level;
+                }
+                return true;
             });
+            if (!ours) return;
             _volume = asked.Level;
+            sync.VolumeTaken = taken;
             if (changes.Count == 0) return;
-            sync.VolumeTaken = changes.Max(c => c.Id);
         }
         _volumesToSet = true;
         Wake();
     }
-
     /// <summary>A first score file with the volume asked for this table or for new ones; as the ROM made it when none is.</summary>
     byte[] AtVolume(string rom, string nvPath, byte[] file)
     {
@@ -729,25 +742,54 @@ public sealed partial class SessionWatcher(
         return level is { } l ? maps.Volume(rom)?.With(file, l) ?? file : file;
     }
 
-    /// <summary>With no VPX open: sets the volumes asked for. What must wait (a competition, a file in use) is looked at again with the competition files.</summary>
+    /// <summary>
+    /// With no VPX open: sets the volumes asked for. What must wait is looked at again with the competition files, and
+    /// what failed for a moment (a locked file) a minute later.
+    /// </summary>
     void SetVolumes()
     {
-        if (nvram is null || !_volumesToSet || !Quiet) return;
-        _volumesToSet = false;
-        var s = LocalState.Load();
-        if (s.VolumesToSet.Count == 0) return;
-        var settled = new List<KeyValuePair<string, int>>();
-        foreach (var asked in s.VolumesToSet)
+        if (nvram is null || !Quiet || (!_volumesToSet && Now() < _volumesAgain)) return;
+        lock (_volumeLock) // not while a newer answer cancels or replaces them
         {
-            if (_tables.FirstOrDefault(t => t.NvPath is not null && SamePath(t.NvPath, asked.Key)) is not { Rom: { } rom }) continue;
-            try { if (nvram.SetVolume(rom, asked.Key, asked.Value, s.Competitions)) settled.Add(asked); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[volume] {rom}: not set yet: {ex.Message}"); }
+            _volumesToSet = false;
+            _volumesAgain = DateTime.MaxValue;
+            var s = LocalState.Load();
+            var over = new List<string>();
+            int set = 0;
+            foreach (var (path, level) in s.VolumesToSet)
+            {
+                if (_volumeDenied.Contains(path)) continue;
+                if (_tables.FirstOrDefault(t => t.NvPath is not null && SamePath(t.NvPath, path)) is not { Rom: { } rom })
+                {
+                    // its table is gone, unless its drive is only away or the tables are being read again
+                    if (NvramFilesNow("") is not null && Directory.Exists(Path.GetPathRoot(path))) over.Add(path);
+                    continue;
+                }
+                try
+                {
+                    var result = nvram.SetVolume(rom, path, level, s.Competitions);
+                    if (result == Nvram.VolumeResult.Settled) { over.Add(path); set++; }
+                    else if (result == Nvram.VolumeResult.Retry) _volumesAgain = Now() + RetryInterval;
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    _volumeDenied.Add(path);
+                    Log.Warn($"[volume] {rom}: left as it is, {path} can't be changed: {ex.Message}");
+                }
+                catch (IOException ex)
+                {
+                    _volumesAgain = Now() + RetryInterval;
+                    Log.Warn($"[volume] {rom}: not set yet: {ex.Message}");
+                }
+            }
+            if (over.Count == 0) return;
+            LocalState.Update(st => { foreach (var path in over) st.VolumesToSet.Remove(path); });
+            if (set > 0) Log.Good($"[volume] set for {Plural.Of(set, "table")}");
         }
-        if (settled.Count == 0) return;
-        LocalState.Update(st => { foreach (var (path, level) in settled) if (st.VolumesToSet.TryGetValue(path, out var now) && now == level) st.VolumesToSet.Remove(path); });
-        Log.Good($"[volume] set for {Plural.Of(settled.Count, "table")}");
     }
 
+    /// <summary>Score files whose volume may not be changed (read-only): not tried again until PinBot is started again.</summary>
+    readonly HashSet<string> _volumeDenied = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>
     /// While tables keep changing (the library places one after another), the table list goes to the server at most
     /// this often. A change after a quiet stretch still goes at once, and so does the list after a game.
@@ -816,6 +858,7 @@ public sealed partial class SessionWatcher(
     /// <summary>Connects the coordinator to this loop: it runs on this loop's thread.</summary>
     internal void Attach()
     {
+        if (sync is not null) sync.VolumeTaken = _link?.VolumeTaken ?? 0;
         if (nvram is null) return;
         nvram.Replaced = ScoreFileReplaced;
         nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst, AppData));

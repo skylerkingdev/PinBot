@@ -62,7 +62,6 @@ public class VolumeTests
 
         Assert.Contains("own volume from now on", await Say(s, "u1", "OFF"));
         Assert.Null((await Poll(cab)).Level);
-        Assert.Empty((await Poll(cab)).Changes);
         Assert.Contains("asked each time", (await AskAsync(s, Command("updates", userId: "u1")))["content"]!.GetValue<string>()); // their other choices are as before
     }
 
@@ -94,6 +93,37 @@ public class VolumeTests
     }
 
     [Fact]
+    public async Task Off_takes_the_place_of_what_the_VPin_has_not_noted_and_tells_it_to_drop_the_rest()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var (id, cab, _) = await s.PairCabinetAsync("Garage", Table("Attack from Mars", "afm_113b", true));
+        await OwnAsync(s, id, "u1");
+        await Say(s, "u1", "60");
+        await Say(s, "u1", "30", "Attack from Mars");
+        Assert.Contains("still waiting", await Say(s, "u1", "off"));
+        var got = await Poll(cab);
+        var cancel = Assert.Single(got.Changes);
+        Assert.Equal((null, null, null), (got.Level, cancel.Table, cancel.Level));
+        Assert.Empty((await Poll(cab, cancel.Id)).Changes);
+    }
+
+    [Fact]
+    public async Task What_a_VPin_has_noted_is_let_go_before_its_request_is_held()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var (id, cab, _) = await s.PairCabinetAsync("Garage", Table("Attack from Mars", "afm_113b", true));
+        await OwnAsync(s, id, "u1");
+        await Say(s, "u1", "60");
+        var first = (await cab.GetFromJsonAsync<AgentCompetitionsResponse>($"{ApiV1.Prefix}/agent/competitions"))!;
+        var held = cab.GetAsync($"{ApiV1.Prefix}/agent/competitions?known={first.Version}&wait=25&volume={first.Volume!.Changes.Single().Id}");
+        for (int i = 0; i < 100 && await s.CountAsync("SELECT count(*) FROM volume_change") > 0; i++) await Task.Delay(50);
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM volume_change"));
+        Assert.False(held.IsCompleted);
+        await Say(s, "u1", "off"); // wakes it
+        (await held).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task A_PinBot_from_before_the_command_gets_it_after_its_update()
     {
         await using var s = await TestServer.StartWithDiscordAsync();
@@ -102,6 +132,16 @@ public class VolumeTests
         Assert.Contains("**Garage**: once its PinBot has updated itself.", await Say(s, "u1", "50"));
         Assert.True((await cab.GetAsync($"{ApiV1.Prefix}/agent/competitions")).IsSuccessStatusCode); // as it asks
         Assert.Single((await Poll(cab)).Changes);
+
+        // one table, on that VPin and on one that is up to date
+        var (id2, cab2, _) = await s.PairCabinetAsync("Den", Table("Attack from Mars", "afm_113b", true));
+        await OwnAsync(s, id2, "u1");
+        var said = await Say(s, "u1", "30", "Attack from Mars");
+        Assert.Contains("gets volume **30**", said);
+        Assert.Contains("On **Garage**: once its PinBot has updated itself.", said);
+        Assert.DoesNotContain("Den", said);
+        Assert.Equal(30, (await Poll(cab)).Changes[^1].Level);
+        Assert.Equal(30, Assert.Single((await Poll(cab2)).Changes).Level);
     }
 
     [Fact]

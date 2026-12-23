@@ -33,10 +33,20 @@ public sealed partial class GameTests
     static VolumeServer Connect(Rig r)
     {
         var server = new VolumeServer();
-        r.Sync = new AgentSync(new HttpClient(server) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
-        r.Restart();
+        LocalState.Update(s => { s.Server = new("http://pinbot.test", "cab-1", "credential"); });
+        StartAgain(r, server);
         return server;
     }
+
+    /// <summary>PinBot starts again: nothing it had in memory is left, only what is on disk.</summary>
+    static void StartAgain(Rig r, VolumeServer server)
+    {
+        r.Sync = new AgentSync(new HttpClient(server) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
+        r.Restart();
+    }
+
+    /// <summary>The server is asked at the end of a step and what it said is done in the next.</summary>
+    static async Task AskAndDo(Rig r, VolumeServer server) { StartAgain(r, server); await r.Step(); await r.Step(); }
 
     static readonly VolumePlace Afm = TestData.Maps.Volume("afm_113b")!;
     static string[] Copies(Rig r) => Directory.Exists(r.Nvram.KeptDir) ? Directory.GetFiles(r.Nvram.KeptDir) : [];
@@ -132,14 +142,17 @@ public sealed partial class GameTests
         Assert.Equal(0, await r.Step());
         Assert.Empty(r.Queued);
 
-        // the player turns it up on the table itself: that stays
+        // the player turns it up on the table itself: that stays, also when PinBot starts again before the server heard
+        // that the change was noted, and sends it once more
         var louder = Afm.With(r.Live, 100)!;
         File.WriteAllBytes(r.NvPath, louder);
-        await r.Watcher.StepAsync(default);
-        r.Restart();
+        Assert.Single(server.Changes);
+        StartAgain(r, server);
         await r.Step();
         await r.Step();
         Assert.Equal(louder, r.Live);
+        await r.Sync!.PullCompetitionsAsync(r.Tables);
+        Assert.Empty(server.Changes); // now it heard
     }
 
     [Fact]
@@ -155,7 +168,7 @@ public sealed partial class GameTests
         await r.Step();
         await r.Step();
         Assert.Equal(competition, r.Live);
-        Assert.False(r.Nvram.SetVolume("afm_113b", r.NvPath, 40, [])); // the journal alone is enough to wait
+        Assert.Equal(Nvram.VolumeResult.Waits, r.Nvram.SetVolume("afm_113b", r.NvPath, 40, [])); // the journal alone is enough to wait
         r.Skew += TimeSpan.FromHours(2);
         await r.Step();
         Assert.Equal(Afm.With(r.Original, 40), r.Live);
@@ -175,6 +188,120 @@ public sealed partial class GameTests
         Assert.Equal(r.Original, r.Live);
     }
 
+    [Fact]
+    public async Task Off_cancels_what_still_waits_on_the_server_and_on_the_VPin()
+    {
+        var r = new Rig();
+        var server = Connect(r);
+        server.Changes = [new(1, "Attack from Mars", 40), new(2, null, null)]; // not noted yet
+        await AskAndDo(r, server);
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal(2, LocalState.Load().Server!.VolumeTaken);
+
+        r.Compete(); // noted, and waiting for a competition
+        await r.Step();
+        server.Changes = [new(3, null, 40)];
+        await AskAndDo(r, server);
+        Assert.Equal(40, Assert.Single(LocalState.Load().VolumesToSet).Value);
+        server.Changes = [new(4, null, null)];
+        await AskAndDo(r, server);
+        Assert.Empty(LocalState.Load().VolumesToSet);
+        r.Skew += TimeSpan.FromHours(2);
+        await r.Step();
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    [Fact]
+    public async Task A_newer_level_takes_the_place_of_one_that_waits()
+    {
+        var r = new Rig();
+        var server = Connect(r);
+        r.Compete();
+        await r.Step();
+        server.Changes = [new(1, "Attack from Mars ", 40)]; // the server trims names, a file's may end in a space
+        await AskAndDo(r, server);
+        Assert.Equal(40, Assert.Single(LocalState.Load().VolumesToSet).Value);
+        server.Changes = [new(2, null, 70)];
+        await AskAndDo(r, server);
+        r.Skew += TimeSpan.FromHours(2);
+        await r.Step();
+        Assert.Equal(Afm.With(r.Original, 70), r.Live);
+    }
+
+    [Fact]
+    public async Task An_answer_for_the_pairing_before_is_not_noted()
+    {
+        var r = new Rig();
+        var server = Connect(r);
+        server.Level = 40;
+        server.Changes = [new(1, null, 40)];
+        LocalState.Update(s => { s.Server = new("http://other.test", "cab-2", "another"); });
+        await r.Step();
+        await r.Step();
+        Assert.Equal(r.Original, r.Live);
+        var state = LocalState.Load();
+        Assert.Equal((null, 0, 0L), (state.Volume, state.VolumesToSet.Count, state.Server!.VolumeTaken));
+    }
+
+    [Fact]
+    public async Task A_read_only_file_is_left_alone_and_leaves_no_copies()
+    {
+        var r = new Rig();
+        LocalState.Update(s => { s.VolumesToSet[r.NvPath] = 40; });
+        File.SetAttributes(r.NvPath, FileAttributes.ReadOnly);
+        for (int i = 0; i < 3; i++) await r.Step();
+        File.SetAttributes(r.NvPath, FileAttributes.Normal);
+        await r.Step();
+        Assert.Equal(r.Original, r.Live);
+        Assert.Empty(Copies(r));
+        Assert.Equal([r.NvPath], Directory.GetFiles(r.NvDir));
+        r.Restart(); // tried again when PinBot starts
+        await r.Step();
+        Assert.Equal(Afm.With(r.Original, 40), r.Live);
+        Assert.Single(Copies(r));
+    }
+
+    [Theory]
+    [InlineData(FileShare.None)]
+    [InlineData(FileShare.Read)]
+    [InlineData(FileShare.ReadWrite)] // read and written, but not renamed over
+    public async Task A_file_another_program_has_open_is_tried_again_by_the_clock(FileShare share)
+    {
+        var r = new Rig();
+        LocalState.Update(s => { s.VolumesToSet[r.NvPath] = 40; });
+        using (new FileStream(r.NvPath, FileMode.Open, FileAccess.Read, share)) await r.Step();
+        Assert.Equal(r.Original, r.Live);
+        Assert.Empty(Copies(r));
+        await r.Watcher.StepAsync(default);
+        Assert.Equal(r.Original, r.Live); // not at every look
+        r.Skew += TimeSpan.FromSeconds(61);
+        await r.Watcher.StepAsync(default);
+        Assert.Equal(Afm.With(r.Original, 40), r.Live);
+    }
+
+    [Fact]
+    public async Task A_table_that_is_gone_is_not_waited_for()
+    {
+        var r = new Rig();
+        LocalState.Update(s => { s.VolumesToSet[Path.Combine(r.NvDir, "gone.nv")] = 40; });
+        await r.Step();
+        Assert.Empty(LocalState.Load().VolumesToSet);
+    }
+
+    [Fact]
+    public void A_new_file_that_does_not_read_back_as_written_is_not_used()
+    {
+        var r = new Rig();
+        var nvram = new Nvram.NvramCoordinator(Path.Combine(r.Root, "journal"), TestData.Maps, _ => true, () => r.Now)
+        {
+            FaultInjection = _ => File.WriteAllBytes(Directory.GetFiles(r.NvDir, "*.pinbot-tmp").Single(), [1, 2, 3]),
+        };
+        Assert.Equal(Nvram.VolumeResult.Retry, nvram.SetVolume("afm_113b", r.NvPath, 40, []));
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal([r.NvPath], Directory.GetFiles(r.NvDir));
+        Assert.Empty(Copies(r));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -187,7 +314,7 @@ public sealed partial class GameTests
         {
             FaultInjection = _ => { if (vpx) open = true; else File.WriteAllBytes(r.NvPath, saved); },
         };
-        Assert.False(nvram.SetVolume("afm_113b", r.NvPath, 40, []));
+        Assert.Equal(vpx ? Nvram.VolumeResult.Waits : Nvram.VolumeResult.Retry, nvram.SetVolume("afm_113b", r.NvPath, 40, []));
         Assert.Equal(vpx ? r.Original : saved, r.Live);
         Assert.Equal([r.NvPath], Directory.GetFiles(r.NvDir));
         Assert.Empty(Copies(r));
