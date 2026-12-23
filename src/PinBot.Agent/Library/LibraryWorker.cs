@@ -672,7 +672,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             foreach (var o in changes)
             {
                 if (o.Number != signed.Number) await AnswerAsync(o.Id, false, "stale", ct); // a newer list: its own question follows
-                else if (did.Problem is null) await AnswerAsync(o.Id, true, null, ct);
+                else if (did.Problem is null && installer.LevelsLater == 0) await AnswerAsync(o.Id, true, null, ct);
                 else again = true;
             }
         }

@@ -362,8 +362,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         var placed = records.Levels.GetValueOrDefault(ini);
         if (plan.Table.Levels is null && placed is null) return false;
         var here = TableLevels.Read(ini);
-        // an .ini the library placed whole, before levels were remembered: what it says is the library's
-        if (placed is null && records.Untouched(ini)) placed = here;
+        // an .ini that is still the one the library placed: every level in it is the library's, also a full one
+        if (records.Untouched(ini)) placed = here;
         var (change, remember) = TableLevels.Follow(here, placed, plan.Table.Levels);
         bool changes = change.Count > 0;
         if (changes && File.Exists(ini) && File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) return false; // the member keeps it as it is
@@ -396,6 +396,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     readonly System.Diagnostics.Stopwatch _fetching = new();
     /// <summary>After a pass: tables whose volume was set to the curator's.</summary>
     public int LevelsSet { get; private set; }
+    /// <summary>After a pass: tables whose volume could not be written this time (the .ini is in use).</summary>
+    public int LevelsLater { get; private set; }
     int _placed, _toPlace;
     long _toFetch;
     /// <summary>What the pass expected to place and download, as its progress lines say it.</summary>
@@ -446,7 +448,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public async Task<InstallOutcome> RunAsync(LibraryList list, bool install, IReadOnlySet<string>? forced = null, CancellationToken ct = default)
     {
         _later = false;
-        (RomMissing, RomKept, OwnFolders, LevelsSet) = (0, 0, 0, 0);
+        (RomMissing, RomKept, OwnFolders, LevelsSet, LevelsLater) = (0, 0, 0, 0, 0);
         _backupBytes.Clear();
         string? problem = null;
         string? held = install && AskBeforeMuch ? LosesMuch(list) : null;
@@ -490,8 +492,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     long before = Downloaded;
                     bool moved = files && await PlaceAsync(plan, wanted, used, ct, asked: force);
                     // a table's first .ini may have brought them along already: then this only remembers them
-                    try { Levels(plan, write: true); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { levels = false; _later = true; } // the table is in place, its .ini is in use
+                    try
+                    {
+                        bool wrote = Levels(plan, write: true);
+                        if (moved) levels = wrote; // its .ini moved with it, level and all
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { levels = false; LevelsLater++; _later = true; } // the table is in place, its .ini is in use
                     if (levels) LevelsSet++;
                     // a table's own files were placed (not only a ROM or a first .ini that was missing): one line for it
                     if (plan.Kind != Kind.Same)
