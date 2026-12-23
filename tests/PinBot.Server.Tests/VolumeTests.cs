@@ -108,6 +108,24 @@ public class VolumeTests
     }
 
     [Fact]
+    public async Task A_change_after_the_database_was_put_back_from_a_backup_is_above_what_a_VPin_has_noted()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var (id, cab, _) = await s.PairCabinetAsync("Garage", Table("Attack from Mars", "afm_113b", true));
+        var (id2, cab2, _) = await s.PairCabinetAsync("Den", Table("Attack from Mars", "afm_113b", true));
+        await OwnAsync(s, id, "u1");
+        await OwnAsync(s, id2, "u1");
+        await Say(s, "u1", "60"); // one statement, a row for each
+        long first = (await Poll(cab)).Changes.Single().Id, second = (await Poll(cab2)).Changes.Single().Id;
+        Assert.NotEqual(first, second);
+        await SqlAsync(s, "SELECT setval('volume_change_id_seq', 1, false)");
+        await Say(s, "u1", "40");
+        await Say(s, "u1", "30", "Attack from Mars");
+        var got = (await Poll(cab, Math.Max(first, second))).Changes;
+        Assert.Equal([40, 30], got.OrderBy(c => c.Id).Select(c => c.Level));
+    }
+
+    [Fact]
     public async Task What_a_VPin_has_noted_is_let_go_before_its_request_is_held()
     {
         await using var s = await TestServer.StartWithDiscordAsync();

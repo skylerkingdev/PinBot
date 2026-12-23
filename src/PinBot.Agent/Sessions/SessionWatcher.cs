@@ -779,7 +779,6 @@ public sealed partial class SessionWatcher(
             int set = 0;
             foreach (var (path, level) in s.VolumesToSet)
             {
-                if (_volumeDenied.Contains(path)) continue;
                 if (_tables.FirstOrDefault(t => t.NvPath is not null && SamePath(t.NvPath, path)) is not { Rom: { } rom })
                 {
                     // its table is gone, unless its drive is only away or the tables are being read again
@@ -794,7 +793,7 @@ public sealed partial class SessionWatcher(
                 }
                 catch (UnauthorizedAccessException ex)
                 {
-                    _volumeDenied.Add(path);
+                    over.Add(path); // not kept for later: by then the player may have set another
                     Log.Warn($"[volume] {rom}: left as it is, {path} can't be changed: {ex.Message}");
                 }
                 catch (IOException ex)
@@ -809,8 +808,6 @@ public sealed partial class SessionWatcher(
         }
     }
 
-    /// <summary>Score files whose volume may not be changed (read-only): not tried again until PinBot is started again.</summary>
-    readonly HashSet<string> _volumeDenied = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// While tables keep changing (the library places one after another), the table list goes to the server at most

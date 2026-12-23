@@ -249,16 +249,14 @@ public sealed partial class GameTests
         var r = new Rig();
         LocalState.Update(s => { s.VolumesToSet[r.NvPath] = 40; });
         File.SetAttributes(r.NvPath, FileAttributes.ReadOnly);
-        for (int i = 0; i < 3; i++) await r.Step();
+        await r.Step();
+        Assert.Empty(LocalState.Load().VolumesToSet); // an old level must not come back months later
         File.SetAttributes(r.NvPath, FileAttributes.Normal);
+        r.Restart();
         await r.Step();
         Assert.Equal(r.Original, r.Live);
         Assert.Empty(Copies(r));
         Assert.Equal([r.NvPath], Directory.GetFiles(r.NvDir));
-        r.Restart(); // tried again when PinBot starts
-        await r.Step();
-        Assert.Equal(Afm.With(r.Original, 40), r.Live);
-        Assert.Single(Copies(r));
     }
 
     [Theory]
@@ -274,6 +272,19 @@ public sealed partial class GameTests
         Assert.Empty(Copies(r));
         await r.Watcher.StepAsync(default);
         Assert.Equal(r.Original, r.Live); // not at every look
+        r.Skew += TimeSpan.FromSeconds(61);
+        await r.Watcher.StepAsync(default);
+        Assert.Equal(Afm.With(r.Original, 40), r.Live);
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_away_for_a_moment_is_tried_again_by_the_clock()
+    {
+        var r = new Rig();
+        LocalState.Update(s => { s.VolumesToSet[r.NvPath] = 40; });
+        Directory.Move(r.NvDir, r.NvDir + "-away");
+        await r.Step();
+        Directory.Move(r.NvDir + "-away", r.NvDir);
         r.Skew += TimeSpan.FromSeconds(61);
         await r.Watcher.StepAsync(default);
         Assert.Equal(Afm.With(r.Original, 40), r.Live);

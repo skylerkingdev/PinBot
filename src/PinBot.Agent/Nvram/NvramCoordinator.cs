@@ -662,15 +662,14 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     VolumeResult SetVolumeLocked(string rom, string nvPath, int percent, IReadOnlyList<LocalCompetition> competitions)
     {
         if (competitions.Any(c => SamePath(c.NvPath, nvPath) && utcNow() < c.EffectiveEndUtc) || Awaited(rom, nvPath) || !mayTouch(nvPath)) return VolumeResult.Waits;
-        var (file, status, detail) = HighScoreReader.ReadShared(nvPath);
-        if (status == ExtractStatus.ReadError) throw new UnauthorizedAccessException(detail);
+        // read-only or not ours to write is said here (UnauthorizedAccessException); a rename says the same of a file another program has open
+        try { using var _ = new FileStream(nvPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete); }
+        catch (FileNotFoundException) { return VolumeResult.Waits; }
+        catch (IOException) { return VolumeResult.Retry; } // in use, or its drive or share is away
+        var (file, status, _) = HighScoreReader.ReadShared(nvPath);
         if (file is null) return status == ExtractStatus.NoFile ? VolumeResult.Waits : VolumeResult.Retry;
         // a stray copy of a competition file is known by its content: it stays as it is
         if (maps.Volume(rom)?.With(file, percent) is not { } changed || maps.TryLoad(rom, out _)?.HoldsCompetitionScores(file) == true) return VolumeResult.Settled;
-
-        // read-only or not ours to write is said here (UnauthorizedAccessException); a rename says the same of a file another program has open
-        try { using var _ = new FileStream(nvPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete); }
-        catch (IOException) { return VolumeResult.Retry; }
 
         string sha = HighScoreReader.Sha256(file), tmp = nvPath + TempSuffix;
         string name = $"{Sanitize(rom)} - before its volume was set {utcNow():yyyyMMddTHHmmss}", copy = Path.Combine(KeptDir, name + ".nv");
