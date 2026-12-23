@@ -8,6 +8,10 @@ PinBot reads the high scores from the game itself and matches your initials to y
 - **Joining:** nobody signs up. Your initials in your server nickname, e.g. `Name | [ABC]`, are enough.
 - **Scores:** read from the game after each play. No screenshots, no forms.
 - **Setup:** paste one line on the VPin. PinBot finds Visual Pinball X and your tables by itself.
+- **New tables are ready to play:** many ROMs only work after a second start. PinBot starts new ones in the background
+  while Visual Pinball is closed, so your first game counts.
+- **Even volume (optional):** set how loud your tables are from Discord, all at once or one by one
+  ([how](docs/VPIN.md#what-it-does)).
 - **Updates:** the PinBot server and every VPin install new signed releases by themselves. Nothing to maintain.
 - **Share your setup:** install a table, set its view or fix its script, and PinBot offers to share it with the exact
   VPS links. Friends install a shared view or fix on their own VPin with one button, and can undo it
