@@ -5,7 +5,7 @@ namespace PinBot.Agent.Library;
 
 /// <summary>
 /// How loud one table is in VPX: up to three settings in the [Player] section of the table's own .ini. The library
-/// carries the curator's (docs/LIBRARY.md, Volume levels). VPX's full level means the same as no setting.
+/// carries the curator's (docs/LIBRARY.md, Volume levels).
 /// </summary>
 public static class TableLevels
 {
@@ -24,7 +24,12 @@ public static class TableLevels
 
     /// <summary>The levels in a table's .ini, or null when it sets none (or there is no .ini). A value VPX can't have is no level.</summary>
     /// <exception cref="IOException">the file is there and can't be read now</exception>
-    public static LibraryLevels? Read(string ini) => File.Exists(ini) ? Parse(File.ReadLines(ini)) : null;
+    public static LibraryLevels? Read(string ini)
+    {
+        if (!File.Exists(ini)) return null;
+        using var reader = new StreamReader(new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return Parse(reader.ReadToEnd().Split('\n'));
+    }
 
     internal static LibraryLevels? Parse(IEnumerable<string> lines)
     {
@@ -33,11 +38,14 @@ public static class TableLevels
         {
             var i = section.Equals("Player", StringComparison.OrdinalIgnoreCase) ? Index(key) : -1;
             if (i < 0) continue;
-            found[i] = double.TryParse(value.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
-                && v >= 0 && v <= Settings[i].Max && !Equal(v, Settings[i].Full) ? v : null;
+            found[i] = double.TryParse(value.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v >= 0 && v <= Settings[i].Max ? v : null;
         }
         return Of(found);
     }
+
+    /// <summary>The levels as the curator's list carries them: VPX's full level turns nothing down, so it is left out.</summary>
+    public static LibraryLevels? ForList(LibraryLevels? levels) =>
+        Of(Values(levels).Zip(Settings).Select(p => Equal(p.First, p.Second.Full) ? null : p.First).ToArray());
 
     static int Index(string key) => Array.FindIndex(Settings, s => s.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
 
@@ -46,31 +54,31 @@ public static class TableLevels
     /// placed there before (or while neither set it), and stays when the member set it.
     /// </summary>
     /// <param name="placed">what the library placed before, or found there with the curator's value</param>
-    /// <returns>the levels to write, whether that changes anything, and what to remember as placed</returns>
-    public static (LibraryLevels? Now, bool Changes, LibraryLevels? Placed) Follow(LibraryLevels? here, LibraryLevels? placed, LibraryLevels? curator)
+    /// <returns>the settings to write (a null value: its line goes), empty when nothing changes, and what to remember as placed</returns>
+    public static (IReadOnlyDictionary<string, double?> Changes, LibraryLevels? Placed) Follow(LibraryLevels? here, LibraryLevels? placed, LibraryLevels? curator)
     {
         var (now, before, want) = (Values(here), Values(placed), Values(curator));
-        bool changes = false;
+        var changes = new Dictionary<string, double?>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < now.Length; i++)
         {
-            if (!Equal(now[i], want[i]))
+            // a full level written down is nothing to take away when the curator has none
+            if (!Equal(now[i], want[i]) && !(want[i] is null && Equal(now[i], Settings[i].Full)))
             {
                 if (!Equal(now[i], before[i])) continue; // the member's own: left alone, and what was placed stays remembered
-                now[i] = want[i];
-                changes = true;
+                changes[Settings[i].Key] = want[i];
             }
             before[i] = want[i];
         }
-        return (Of(now), changes, Of(before));
+        return (changes, Of(before));
     }
 
-    /// <summary>Writes the levels into a table's .ini; nothing else in it changes. A level that is null leaves no line.</summary>
-    public static void Write(string ini, LibraryLevels? levels) => Discovery.Pov.Edit(ini, lines => Replace(lines, levels));
+    /// <summary>Writes what <see cref="Follow"/> changes into a table's .ini; every other line in it stays.</summary>
+    public static void Write(string ini, IReadOnlyDictionary<string, double?> changes) => Discovery.Pov.Edit(ini, lines => Replace(lines, changes));
 
-    internal static List<string> Replace(IReadOnlyList<string> lines, LibraryLevels? levels)
+    internal static List<string> Replace(IReadOnlyList<string> lines, IReadOnlyDictionary<string, double?> changes)
     {
-        var set = Values(levels).Zip(Settings).Where(p => p.First is not null)
-            .Select(p => $"{p.Second.Key} = {p.First!.Value.ToString("0.######", CultureInfo.InvariantCulture)}").ToList();
+        var set = changes.Where(c => c.Value is not null)
+            .Select(c => $"{c.Key} = {c.Value!.Value.ToString("0.######", CultureInfo.InvariantCulture)}").ToList();
         var result = new List<string>(lines.Count + set.Count + 2);
         bool inPlayer = false, written = set.Count == 0;
         foreach (var raw in lines)
@@ -84,7 +92,7 @@ public static class TableLevels
                 continue;
             }
             var eq = line.IndexOf('=');
-            if (inPlayer && eq > 0 && Index(line[..eq].Trim()) >= 0) continue;
+            if (inPlayer && eq > 0 && changes.ContainsKey(line[..eq].Trim())) continue;
             result.Add(raw);
         }
         if (!written)

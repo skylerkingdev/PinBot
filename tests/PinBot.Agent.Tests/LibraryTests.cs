@@ -1791,6 +1791,114 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task A_table_the_curator_moves_takes_the_members_own_view_and_level_along()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 8; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.ini", "[Player]\r\nSoundVolume = 9\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.Put("T0.ini", Volume("SoundVolume = 60"));
+
+        Directory.CreateDirectory(curator.At("EM"));
+        File.Move(curator.At("T0.vpx"), curator.At("EM/T0.vpx"));
+        File.Move(curator.At("T0.ini"), curator.At("EM/T0.ini"));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("table 0", follower.Read("EM/T0.vpx"));
+        Assert.Equal(Volume("SoundVolume = 60"), follower.Read("EM/T0.ini"));
+        Assert.Null(follower.Read("T0.ini"));
+    }
+
+    [Fact]
+    public async Task Only_the_line_that_changes_is_written_and_every_other_byte_stays()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("T.vpx", "table");
+        follower.Put("T.vpx", "table");
+        curator.Put("T.ini", "[Player]\r\nAudioSource.PinMAME.Gain = 0.03\r\nSoundVolume = 9\r\n");
+        var latin = System.Text.Encoding.Latin1; // a hand-written file that is not UTF-8
+        File.WriteAllText(follower.At("T.ini"), "; café\r\n[Player]\r\nSoundVolume = 100\r\nMusicVolume = 100\r\n", latin);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        // a full level the member wrote down is their own too
+        Assert.Equal("; café\r\n[Player]\r\nAudioSource.PinMAME.Gain = 0.03\r\nSoundVolume = 100\r\nMusicVolume = 100\r\n",
+            File.ReadAllText(follower.At("T.ini"), latin));
+    }
+
+    [Fact]
+    public async Task A_level_an_older_PinBot_placed_with_the_whole_ini_follows_the_curator()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("T.vpx", "table");
+        curator.Put("T.ini", "[Player]\r\nSoundVolume = 9\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.In(() => { var r = LibraryRecords.Load(); r.Levels.Clear(); r.Save(); return 0; });
+
+        curator.Put("T.ini", "[Player]\r\nSoundVolume = 12\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("[Player]\r\nSoundVolume = 12\r\n", follower.Read("T.ini"));
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_first_ini_with_a_level_is_told_and_an_unanswered_removal_forgets_nothing()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        foreach (var v in new[] { curator, follower })
+            for (int i = 0; i < 8; i++) v.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.ini", "[Player]\r\nSoundVolume = 9\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:0");
+        Assert.Equal(1, server.Reports[^1].Waiting);
+        server.Installs.Add(new LibraryInstall(1, LibraryInstallModes.Changes, [], 1));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:1");
+        Assert.Equal(1, server.Reports[^1].Updated);
+
+        // the table leaves the library, and is back at another level before the member answered
+        File.Delete(curator.At("T0.vpx"));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "manual:1");
+        Assert.NotNull(follower.Read("T0.vpx"));
+        curator.Put("T0.vpx", "table 0");
+        curator.Put("T0.ini", "[Player]\r\nSoundVolume = 12\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        server.Installs.Add(new LibraryInstall(2, LibraryInstallModes.Changes, [], 3));
+        await follower.PassAsync(LibraryVPin.Follower, 3, "manual:2");
+        Assert.Contains("SoundVolume = 12", follower.Read("T0.ini"));
+    }
+
+    [Fact]
+    public async Task A_table_whose_ini_is_in_use_is_still_reported_as_updated_and_its_level_comes_later()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("T.vpx", "table 1");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.Put("T.ini", View);
+        curator.Put("T.vpx", "table 2, longer");
+        curator.Put("T.ini", "[Player]\r\nSoundVolume = 9\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        using (new FileStream(follower.At("T.ini"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(1, server.Reports[^1].Updated);
+        Assert.Null(server.Reports[^1].Problem);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Contains("SoundVolume = 9", follower.Read("T.ini"));
+    }
+
+    [Fact]
     public void A_volume_level_VPX_can_not_have_refuses_the_list_and_an_older_list_has_none()
     {
         var table = new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "T.vpx", 1, new string('a', 64))]);

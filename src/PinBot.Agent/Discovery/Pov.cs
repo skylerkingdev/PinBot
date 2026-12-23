@@ -154,14 +154,16 @@ public static class Pov
         {
             var bytes = File.ReadAllBytes(ini);
             bom = bytes is [0xEF, 0xBB, 0xBF, ..];
-            var text = System.Text.Encoding.UTF8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
+            // byte for byte: only plain keys are looked at, and whatever else is in the file (a comment in any encoding) stays
+            var text = System.Text.Encoding.Latin1.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
             if (!text.Contains("\r\n") && text.Contains('\n')) newline = "\n";
             lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
             if (lines is [.., ""]) lines = lines[..^1]; // the final line break
         }
         var output = string.Join(newline, change(lines)) + newline;
         var tmp = ini + ".pinbot-tmp";
-        File.WriteAllText(tmp, output, new System.Text.UTF8Encoding(bom));
+        byte[] mark = bom ? [0xEF, 0xBB, 0xBF] : [];
+        File.WriteAllBytes(tmp, [.. mark, .. System.Text.Encoding.Latin1.GetBytes(output)]);
         File.Move(tmp, ini, overwrite: true);
     }
 

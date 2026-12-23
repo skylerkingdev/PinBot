@@ -361,8 +361,8 @@ table down in the table's own `.ini`. The curator does that once, and followers 
   (playfield) and `MusicVolume` (backglass). They are part of the signed list, next to the table's files. Nothing is
   downloaded for them, and nothing else in the `.ini` is sent or changed.
 - **A level the member set is theirs.** The VPin remembers each level it placed. A level follows the curator only while
-  it is still that one, or while the member has none. VPX's full level counts as none, unless the library had turned
-  that table down: then the member turned it up again, and it stays.
+  it is still that one, or while the member has none. One that already is the
+  same as the curator's counts as placed. When the member turns a table up again, it stays up.
 - **When the curator takes a level away**, it goes from the followers' tables too, under the same rule.
 - **A table the member changed** keeps its volume like everything else about it, until they take the library's version.
   Undo brings their files back and leaves the volume. An `.ini` that is read-only is left alone.

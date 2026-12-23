@@ -221,7 +221,7 @@ public static class LibraryFolder
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".directb2s"));
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".vbs"));
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
-                levels = TableLevels.Read(Path.ChangeExtension(vpx, ".ini"));
+                levels = TableLevels.ForList(TableLevels.Read(Path.ChangeExtension(vpx, ".ini")));
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");

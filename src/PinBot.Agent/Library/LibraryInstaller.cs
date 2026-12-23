@@ -361,15 +361,19 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         var ini = Path.ChangeExtension(plan.Vpx, ".ini");
         var placed = records.Levels.GetValueOrDefault(ini);
         if (plan.Table.Levels is null && placed is null) return false;
-        var (now, changes, remember) = TableLevels.Follow(TableLevels.Read(ini), placed, plan.Table.Levels);
+        var here = TableLevels.Read(ini);
+        // an .ini the library placed whole, before levels were remembered: what it says is the library's
+        if (placed is null && records.Untouched(ini)) placed = here;
+        var (change, remember) = TableLevels.Follow(here, placed, plan.Table.Levels);
+        bool changes = change.Count > 0;
         if (changes && File.Exists(ini) && File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) return false; // the member keeps it as it is
         if (changes && !write) return true;
         if (changes)
         {
             // an .ini that is still the one the library placed stays the library's, so it leaves with its table
             var rec = records.Untouched(ini) ? records.Files[ini] : null;
-            TableLevels.Write(ini, now);
-            if (rec is not null && cache.Get(ini, keepGoing) is var (size, sha))
+            TableLevels.Write(ini, change);
+            if (rec is not null && cache.Get(ini, () => true) is var (size, sha))
                 records.Files[ini] = rec with { Sha256 = sha, Size = size, Modified = File.GetLastWriteTimeUtc(ini).Ticks };
         }
         if (remember is null) records.Levels.Remove(ini); else records.Levels[ini] = remember;
@@ -485,13 +489,15 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 {
                     long before = Downloaded;
                     bool moved = files && await PlaceAsync(plan, wanted, used, ct, asked: force);
-                    bool set = Levels(plan, write: true);
-                    if (set) LevelsSet++;
+                    // a table's first .ini may have brought them along already: then this only remembers them
+                    try { Levels(plan, write: true); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { levels = false; _later = true; } // the table is in place, its .ini is in use
+                    if (levels) LevelsSet++;
                     // a table's own files were placed (not only a ROM or a first .ini that was missing): one line for it
                     if (plan.Kind != Kind.Same)
                         Log.Info("[library] " + LibraryProgress.Line(++_placed, _toPlace, t.Name, moved, Downloaded - before, Downloaded, _toFetch, _fetching.Elapsed));
                     if (plan.Kind == Kind.Get && !moved) { added++; Added.Add(plan.Place0); }
-                    else if (plan.Kind == Kind.Update || set && TellLevels) { updated++; Updated.Add(plan.Place0); }
+                    else if (plan.Kind == Kind.Update || levels && TellLevels) { updated++; Updated.Add(plan.Place0); }
                     same++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
@@ -503,11 +509,6 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     if (plan.Kind == Kind.Get) toGet++; else if (plan.Kind == Kind.Update) differ++; else same++;
                 }
             }
-
-            // a table that left the library keeps its volume, and is the member's from now on
-            var inis = list.Tables.Select(t => Path.ChangeExtension(LibraryFolder.FileAt(_root, t.Files.First(f => f.Role == LibraryRoles.Table).Place), ".ini"))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var ini in records.Levels.Keys.Where(k => !inis.Contains(k)).ToList()) records.Levels.Remove(ini);
 
             // playlist files belong to no table: placed where the curator has them, replaced only while they are still
             // what the library placed; one the member has there with other content is theirs and stays
@@ -559,6 +560,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 }
             }
 
+            // the levels of a table that is neither listed nor the library's any more: there is nothing left to follow
+            foreach (var ini in records.Levels.Keys.ToList())
+                if (Path.ChangeExtension(ini, ".vpx") is var vpx && !wanted.Contains(vpx) && !records.Files.ContainsKey(vpx)) records.Levels.Remove(ini);
+
             // downloads of tables that are no longer wanted
             foreach (var tmp in records.Tmp.Where(t => !tmpKept.Contains(t)).ToList())
             {
@@ -590,6 +595,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             var tmp = new FileInfo(item.Tmp);
             toWrite += item.File.Size - (tmp.Exists && tmp.Length <= item.File.Size ? tmp.Length : 0);
         }
+        // a table that only moves takes this VPin's own .ini along: the curator's is not placed instead of it
+        if (plan.Place.FirstOrDefault(i => i.File.Role == LibraryRoles.Table)?.MoveFrom is { } oldPlace && File.Exists(Path.ChangeExtension(oldPlace, ".ini")))
+            plan.Place.RemoveAll(i => i.File.Role == LibraryRoles.Ini);
         foreach (var drive in plan.Place.Where(i => i.MoveFrom is null).Select(i => Path.GetPathRoot(i.Dest)!).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             long free;
@@ -682,7 +690,13 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 movedOnly = true;
                 // this VPin's own view of the table moves with it
                 var (oldIni, newIni) = (Path.ChangeExtension(from, ".ini"), Path.ChangeExtension(item.Dest, ".ini"));
-                if (File.Exists(oldIni) && !File.Exists(newIni)) { TryMove(oldIni, newIni); records.Files.Remove(oldIni); }
+                if (File.Exists(oldIni) && !File.Exists(newIni))
+                {
+                    var rec = records.Untouched(oldIni) ? records.Files[oldIni] : null;
+                    TryMove(oldIni, newIni);
+                    records.Files.Remove(oldIni);
+                    if (rec is not null && File.Exists(newIni)) records.Files[newIni] = rec with { Table = tablePlace };
+                }
                 if (records.Levels.Remove(oldIni, out var level)) records.Levels[newIni] = level;
                 TableChanged?.Invoke(from, item.Dest);
             }
