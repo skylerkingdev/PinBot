@@ -50,8 +50,8 @@ public class RejectedRomTests
 
         var inv = AgentSync.Inventory(tables, Rejected("acd_170h", 0));
 
-        Assert.Equal(new InventoryTable("AC-DC", "acd_170h", false, CompetitionStates.RomRejected), inv[0]);
-        Assert.Equal(new InventoryTable("Attack from Mars", "afm_113b", true, null), inv[1]);
+        Assert.Equal(new InventoryTable("AC-DC", "acd_170h", false, CompetitionStates.RomRejected, false), inv[0]);
+        Assert.Equal(new InventoryTable("Attack from Mars", "afm_113b", true, null, false), inv[1]);
         Assert.True(AgentSync.Inventory(tables).All(t => t.Eligible)); // nothing recorded: unchanged
     }
 }

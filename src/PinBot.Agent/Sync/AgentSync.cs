@@ -9,7 +9,8 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Sync;
 
 /// <summary>The paired server. The credential is encrypted with DPAPI for the current Windows user.</summary>
-public sealed record ServerLink(string Url, string CabinetId, string ProtectedCredential)
+/// <param name="VolumeTaken">the highest <see cref="VolumeChange"/> of this server's noted on this VPin</param>
+public sealed record ServerLink(string Url, string CabinetId, string ProtectedCredential, long VolumeTaken = 0)
 {
     public static ServerLink Create(string url, string cabinetId, string credential) =>
         new(url.TrimEnd('/'), cabinetId, Convert.ToBase64String(
@@ -92,8 +93,8 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         Discovery.Inventory.SharedByName(tables.Where(t => t.Rom != null))
             .Select(copies => copies
                 .Select(t => state != null && t.Eligible && RejectedRom.Applies(state, t.Rom, AutoUpdate.Version)
-                    ? new InventoryTable(t.Name, t.Rom!, false, RejectedRom.Reason)
-                    : new InventoryTable(t.Name, t.Rom!, t.Eligible, t.Eligible ? null : t.Problem))
+                    ? new InventoryTable(t.Name, t.Rom!, false, RejectedRom.Reason, copies.Any(c => c.Volume))
+                    : new InventoryTable(t.Name, t.Rom!, t.Eligible, t.Eligible ? null : t.Problem, copies.Any(c => c.Volume)))
                 .ToList())
             .Select(rows => rows.FirstOrDefault(r => r.Eligible) ?? rows[0])
             .ToList();
@@ -142,6 +143,15 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     public string? LibraryRole { get; private set; }
     public string? LibraryNote { get; private set; }
 
+    /// <summary>What the member asked for with /pinbot volume, as of the last answer (null: a server that doesn't say).</summary>
+    public VolumeSettings? Volume { get; private set; }
+
+    /// <summary>The highest <see cref="VolumeChange"/> noted here (on disk: <see cref="ServerLink.VolumeTaken"/>).</summary>
+    public long VolumeTaken { get; set; }
+
+    /// <summary>While the server still sends changes, the next request says which are noted, and it lets go of those.</summary>
+    long VolumeNoted => Volume is { Changes.Count: > 0 } ? VolumeTaken : 0;
+
     public async Task<List<SetupInstall>> GetSetupsAsync(CancellationToken ct = default) =>
         await http.GetFromJsonAsync<List<SetupInstall>>("api/v1/agent/setups", ct) ?? [];
 
@@ -157,11 +167,12 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
 
     public async Task<List<LocalCompetition>> PullCompetitionsAsync(IReadOnlyList<TableInfo> tables, CancellationToken ct = default)
     {
-        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>("api/v1/agent/competitions", ct)
+        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?volume={VolumeNoted}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
         LatestRelease = resp.LatestRelease;
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
+        Volume = resp.Volume;
         ServerOffset = resp.ServerTimeUtc - DateTime.UtcNow;
         return Map(resp.Competitions, tables);
     }
@@ -173,10 +184,11 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     public async Task<(List<LocalCompetition> Competitions, long Version, long LatestRelease)> WaitForCompetitionsAsync(
         IReadOnlyList<TableInfo> tables, long known, CancellationToken ct = default)
     {
-        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}", ct)
+        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}&volume={VolumeNoted}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
+        Volume = resp.Volume;
         return (Map(resp.Competitions, tables), resp.Version, resp.LatestRelease);
     }
 

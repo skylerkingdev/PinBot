@@ -26,7 +26,8 @@ public sealed record TableInfo(
     string? NeedsVpx = null,
     string? NotStarted = null,
     Nvram.RomJob? Start = null,
-    bool Competing = false)
+    bool Competing = false,
+    bool Volume = false)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
@@ -141,7 +142,8 @@ public static class Inventory
         bool competing = nvPath is not null && state.Competitions.Any(c => c.Rom.Equals(rom, StringComparison.OrdinalIgnoreCase) && c.NvPath.Equals(nvPath, StringComparison.OrdinalIgnoreCase));
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
             InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null,
-            NotStarted: notStarted, Start: start, Competing: competing);
+            NotStarted: notStarted, Start: start, Competing: competing,
+            Volume: nvPath is not null && nvState is NvState.Resolved or NvState.NotCreatedYet && maps.Volume(rom) is not null);
     }
 
     /// <summary>The PinMAME of the VPX this table belongs to (one that lists it, else one that keeps its scores there, else any here), or null.</summary>

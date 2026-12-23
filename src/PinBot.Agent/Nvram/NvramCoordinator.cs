@@ -52,6 +52,9 @@ public sealed class JournalEntry
     [JsonIgnore] public string BackupPath => Path.Combine(Dir, "original.nv");
 }
 
+/// <summary>Settled: done, or there is nothing to set. Waits: for something PinBot hears of (a competition, a VPX). Retry: soon, by the clock.</summary>
+public enum VolumeResult { Settled, Waits, Retry }
+
 /// <summary>Thrown by fault-injection hooks in tests to simulate the process dying at a precise step.</summary>
 public sealed class SimulatedCrash(string point) : Exception($"simulated crash at {point}");
 
@@ -611,8 +614,11 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     /// for one. An entry whose own file is gone from its place may still get the player's scores put back there, and
     /// looks for its file among this ROM's others: a new file would stand in the way of both.
     /// </summary>
-    public bool Lacks(string rom, string nvPath) =>
-        !File.Exists(nvPath) && !LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
+    public bool Lacks(string rom, string nvPath) => !File.Exists(nvPath) && !Awaited(rom, nvPath);
+
+    /// <summary>An unfinished entry holds this place, or looks for its file among this ROM's.</summary>
+    bool Awaited(string rom, string nvPath) =>
+        LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
 
     /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file that is there.</summary>
     public bool Create(string rom, string nvPath, byte[] file)
@@ -638,6 +644,58 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         return created;
     }
 
+    // ---------------- volume ----------------
+
+    /// <summary>
+    /// Sets the volume in a player's own score file: that byte and its check value, nothing else, and the file as it
+    /// was is copied to <see cref="KeptDir"/> first. It waits for a competition on that file until the player's own
+    /// file is back. A file without a valid volume is left alone (settled). Throws UnauthorizedAccessException for a
+    /// file that may not be read or replaced.
+    /// </summary>
+    public VolumeResult SetVolume(string rom, string nvPath, int percent, IReadOnlyList<LocalCompetition> competitions)
+    {
+        var result = VolumeResult.Retry; // another PinBot process is busy with this journal
+        Exclusive(() => result = SetVolumeLocked(rom, nvPath, percent, competitions));
+        return result;
+    }
+
+    VolumeResult SetVolumeLocked(string rom, string nvPath, int percent, IReadOnlyList<LocalCompetition> competitions)
+    {
+        if (competitions.Any(c => SamePath(c.NvPath, nvPath) && utcNow() < c.EffectiveEndUtc) || Awaited(rom, nvPath) || !mayTouch(nvPath)) return VolumeResult.Waits;
+        // read-only or not ours to write is said here (UnauthorizedAccessException); a rename says the same of a file another program has open
+        try { using var _ = new FileStream(nvPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete); }
+        catch (FileNotFoundException) { return VolumeResult.Waits; }
+        catch (IOException) { return VolumeResult.Retry; } // in use, or its drive or share is away
+        var (file, status, _) = HighScoreReader.ReadShared(nvPath);
+        if (file is null) return status == ExtractStatus.NoFile ? VolumeResult.Waits : VolumeResult.Retry;
+        // a stray copy of a competition file is known by its content: it stays as it is
+        if (maps.Volume(rom)?.With(file, percent) is not { } changed || maps.TryLoad(rom, out _)?.HoldsCompetitionScores(file) == true) return VolumeResult.Settled;
+
+        string sha = HighScoreReader.Sha256(file), tmp = nvPath + TempSuffix;
+        string name = $"{Sanitize(rom)} - before its volume was set {utcNow():yyyyMMddTHHmmss}", copy = Path.Combine(KeptDir, name + ".nv");
+        for (int i = 2; File.Exists(copy); i++) copy = Path.Combine(KeptDir, $"{name} ({i}).nv");
+        bool moved = false;
+        Directory.CreateDirectory(KeptDir);
+        try
+        {
+            WriteDurable(copy, file, atomic: false);
+            WriteDurable(tmp, changed, atomic: false);
+            Fault("volume.tmp-written");
+            if (LiveSha(copy) != sha || LiveSha(tmp) != HighScoreReader.Sha256(changed)) return VolumeResult.Retry;
+            if (!mayTouch(nvPath)) return VolumeResult.Waits; // a VPX started
+            if (LiveSha(nvPath) != sha) return VolumeResult.Retry; // a game was saved
+            try { File.Move(tmp, nvPath, overwrite: true); }
+            catch (UnauthorizedAccessException) { return VolumeResult.Retry; }
+            moved = true;
+        }
+        finally
+        {
+            File.Delete(tmp);
+            if (!moved) File.Delete(copy); // nothing was changed: nothing to keep
+        }
+        Replaced?.Invoke(nvPath);
+        return VolumeResult.Settled;
+    }
     // ---------------- prepare ----------------
 
     void Prepare(LocalCompetition comp)

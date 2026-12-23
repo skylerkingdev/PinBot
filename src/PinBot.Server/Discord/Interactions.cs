@@ -66,6 +66,10 @@ public static class Interactions
                 { "type": 3, "name": "follow", "description": "Whether your VPin follows the library", "required": false,
                   "choices": [ { "name": "Follow, automatic", "value": "auto" }, { "name": "Follow, ask me first (manual)", "value": "manual" },
                                { "name": "Stop following", "value": "stop" } ] } ] },
+            { "type": 1, "name": "volume", "description": "Set the volume of your tables, and of new ones PinBot prepares",
+              "options": [
+                { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
+                { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
             { "type": 1, "name": "help", "description": "How PinBot works (only you see it)" }
           ]
         },
@@ -216,6 +220,7 @@ public static class Interactions
             (_, "pair") => await PairAsync(conn, caller, now, options, discord),
             (_, "guest") => await GuestAsync(conn, args, caller, now, options, publisher),
             (_, "updates") => await UpdatesAsync(conn, args, caller),
+            (_, "volume") => await Volumes.CommandAsync(conn, args, caller.UserId, changes),
             _ => Reply("Unknown command.", ephemeral: true),
         };
     }
@@ -706,6 +711,8 @@ public static class Interactions
         }
         else if (subcommand == "library" && caller.IsManager)
             choices = await Library.LibraryCommands.CuratorChoicesAsync(conn, typed);
+        else if (subcommand == "volume")
+            choices = await Volumes.ChoicesAsync(conn, caller.UserId, typed);
         else if (subcommand == "weekly")
         {
             var zones = TimeZones.Search(typed);

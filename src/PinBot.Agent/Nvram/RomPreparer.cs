@@ -16,7 +16,7 @@ sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> sta
     static readonly int AtOnce = Math.Clamp(Environment.ProcessorCount / 2, 1, 3);
     static string Folder => Path.Combine(LocalState.Dir, "rom-start");
 
-    /// <summary>What is finished: the score file, or null for a ROM that could not be started.</summary>
+    /// <summary>What is finished: the score file; null for a ROM that makes none, and empty when its time ran out.</summary>
     public ConcurrentDictionary<RomJob, byte[]?> Done { get; } = new();
 
     /// <summary>The ROMs being started; completed when none is.</summary>
@@ -37,7 +37,8 @@ sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> sta
             DeleteFolder(Folder); // left behind when PinBot was ended half way
             var all = Parallel.ForEachAsync(jobs, new ParallelOptions { MaxDegreeOfParallelism = AtOnce, CancellationToken = stop.Token }, async (job, token) =>
             {
-                Done[job] = await PrepareAsync(job, token);
+                try { Done[job] = await PrepareAsync(job, token); }
+                catch (TimeoutException) { Done[job] = []; } // no further try now: the other ROMs are waiting
                 finished();
             });
             while (await Task.WhenAny(all, Task.Delay(1000, CancellationToken.None)) != all)

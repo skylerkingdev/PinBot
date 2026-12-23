@@ -293,6 +293,30 @@ public sealed partial class GameTests
         Assert.True(r.Watcher.Tables[0].Eligible, r.Watcher.Tables[0].Problem);
     }
 
+    [Fact]
+    public async Task A_start_that_ran_out_of_time_is_not_held_against_its_ROM()
+    {
+        var r = new Rig(withScoreFile: false, rom: true);
+        var c = r.Compete();
+        Assert.Contains("start the table once", Commands.NotPrepared(c));
+        int starts = 0;
+        r.StartRom = (_, _) => { starts++; throw new TimeoutException(); };
+        async Task Steps() { for (int i = 0; i < 3; i++) { await r.Step(); await r.Watcher.RomsStarting; } }
+        await Steps();
+        Assert.Equal(1, starts); // one try, then the others' turn
+        Assert.Empty(LocalState.Load().RomsNotStarted);
+        Assert.True(r.Watcher.Tables[0].Eligible);
+        r.StartRom = (folder, _) => { Leave(folder, r.Original); return Task.FromResult(true); };
+        r.Skew += TimeSpan.FromMinutes(59);
+        await Steps();
+        Assert.False(File.Exists(r.NvPath));
+        r.Skew = TimeSpan.FromMinutes(61);
+        c = r.Compete(3);
+        await Steps();
+        Assert.True(File.Exists(r.NvPath));
+        Assert.Equal("waiting for an idle moment", Commands.NotPrepared(c));
+    }
+
     /// <summary>Real processes that end badly, never end, or are cut short: each is gone when the call returns.</summary>
     [Fact]
     public async Task A_start_that_crashes_hangs_or_is_cut_short_ends_with_its_process()
@@ -305,7 +329,8 @@ public sealed partial class GameTests
         var clock = Stopwatch.StartNew();
         var before = Pings();
         static HashSet<int> Pings() => [.. Process.GetProcessesByName("ping").Select(p => p.Id)];
-        Assert.False(await RomStart.RunAsync(hangs, TimeSpan.FromMilliseconds(300), default));
+        await Assert.ThrowsAsync<TimeoutException>(() => RomStart.RunAsync(hangs, TimeSpan.FromMilliseconds(300), default));
+        await Assert.ThrowsAsync<TimeoutException>(() => RomStart.RunAsync(Cmd("exit 3"), limit, default)); // PinMAME stood still
         Assert.Empty(Pings().Except(before));
         using var vpx = new CancellationTokenSource(300);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RomStart.RunAsync(hangs, limit, vpx.Token));

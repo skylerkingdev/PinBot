@@ -172,7 +172,7 @@ public static class Setup
         }
         var link = ServerLink.Create(url, paired.CabinetId, paired.Credential);
         LocalState? previous = null;
-        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.ServerRefusedUtc = null; s.Competitions = []; });
+        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.ServerRefusedUtc = null; s.Competitions = []; s.Volume = null; s.VolumesToSet.Clear(); });
         if (previous?.Server is { } old && (old.Url != link.Url || old.CabinetId != link.CabinetId)
             && new Outbox(OutboxDir).SetAside($"unsent-{old.CabinetId}") is { } aside)
             Log.Warn($"results queued for the previous server ({old.Url}) are not sent to this one; kept in {aside}");

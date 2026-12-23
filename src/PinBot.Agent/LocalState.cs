@@ -45,6 +45,12 @@ public sealed class LocalState
     /// <summary>ROMs PinBot could not start to make their first score file (<see cref="Nvram.RomJob.Key"/>), with what failed: tried again only when that changes.</summary>
     public Dictionary<string, string> RomsNotStarted { get; set; } = [];
 
+    /// <summary>The volume (0-100) for score files PinBot makes from now on (/pinbot volume); null: the ROM's own.</summary>
+    public int? Volume { get; set; }
+
+    /// <summary>Score files whose volume is still to be set, once: path and volume.</summary>
+    public Dictionary<string, int> VolumesToSet { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public static string Dir => Environment.GetEnvironmentVariable("PINBOT_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PinBot");
 
@@ -58,6 +64,7 @@ public sealed class LocalState
             if (!File.Exists(FilePath)) return new();
             var s = JsonSerializer.Deserialize<LocalState>(File.ReadAllText(FilePath), Json) ?? new();
             s.Observed = new(s.Observed, StringComparer.OrdinalIgnoreCase);
+            s.VolumesToSet = new(s.VolumesToSet, StringComparer.OrdinalIgnoreCase);
             return s;
         }
         catch (JsonException ex)

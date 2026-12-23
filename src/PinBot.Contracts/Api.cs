@@ -12,7 +12,8 @@ public sealed record PairRedeemRequest(string Code, string CabinetName, string? 
 /// <summary>The credential is shown once; the server keeps only its hash.</summary>
 public sealed record PairRedeemResponse(string CabinetId, string Credential);
 
-public sealed record InventoryTable(string Table, string RomId, bool Eligible, string? Reason);
+/// <param name="Volume">whether PinBot can set this table's volume there; null from a PinBot that can't say</param>
+public sealed record InventoryTable(string Table, string RomId, bool Eligible, string? Reason, bool? Volume = null);
 
 /// <summary>
 /// One table file on the cabinet as it describes itself, with or without a ROM: what table-update posts are made of.
@@ -52,8 +53,17 @@ public sealed record AgentCompetition(
 /// <param name="Library">the number of the library's current list (docs/LIBRARY.md); 0: off, or none published yet</param>
 /// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
 /// <param name="LibraryNote">changes when this cabinet should look at the library again (its mode, an answer given in Discord)</param>
+/// <param name="Volume">what its member asked for with /pinbot volume</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
-    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null);
+    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null);
+
+/// <param name="Level">the volume (0-100) for score files PinBot makes from now on; null: the ROM's own</param>
+/// <param name="Changes">tables to set once, oldest first, sent until the VPin asks with volume=&lt;the highest id it has taken&gt;</param>
+public sealed record VolumeSettings(int? Level, IReadOnlyList<VolumeChange> Changes);
+
+/// <param name="Table">the table's name; null: every table here whose volume PinBot can set, in place of all that still waits</param>
+/// <param name="Level">0-100; null: nothing is to be set any more</param>
+public sealed record VolumeChange(long Id, string? Table, int? Level);
 
 public static class LibraryVPin
 {
