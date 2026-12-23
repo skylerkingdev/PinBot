@@ -172,12 +172,25 @@ public static class Setup
         }
         var link = ServerLink.Create(url, paired.CabinetId, paired.Credential);
         LocalState? previous = null;
-        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; s.Server = link; s.ServerRefusedUtc = null; s.Competitions = []; s.Volume = null; s.VolumesToSet.Clear(); });
+        LocalState.Update(s => { previous = new LocalState { Server = s.Server }; Paired(s, link); });
         if (previous?.Server is { } old && (old.Url != link.Url || old.CabinetId != link.CabinetId)
             && new Outbox(OutboxDir).SetAside($"unsent-{old.CabinetId}") is { } aside)
             Log.Warn($"results queued for the previous server ({old.Url}) are not sent to this one; kept in {aside}");
         Log.Good($"paired with {link.Url} as '{name}' ({link.CabinetId})");
         return true;
+    }
+
+    /// <summary>
+    /// The same VPin paired again keeps its competitions: they still run, and without them the watcher would take them
+    /// to be over and put the player's own scores back in the middle of one. Another VPin or server starts empty.
+    /// </summary>
+    internal static void Paired(LocalState s, Sync.ServerLink link)
+    {
+        if (s.Server is not { } old || old.Url != link.Url || old.CabinetId != link.CabinetId) s.Competitions = [];
+        s.Server = link;
+        s.ServerRefusedUtc = null;
+        s.Volume = null;
+        s.VolumesToSet.Clear();
     }
 
     /// <summary>
@@ -227,6 +240,14 @@ public static class Setup
 
     /// <summary>Starts the installed watcher the same way Windows does at login (minimized).</summary>
     public static void Start() => Process.Start(new ProcessStartInfo(StartupShortcut) { UseShellExecute = true })?.Dispose();
+
+    /// <summary>After pairing again: a watcher that is running still has the old credential, which the server no longer takes.</summary>
+    public static void RestartRunning()
+    {
+        if (!IsWatching()) return;
+        if (StopRunning(TimeSpan.FromSeconds(30)) && File.Exists(StartupShortcut)) Start();
+        else Log.Warn("Close PinBot's window if it is open and start PinBot again: it needs to start with the new pairing.");
+    }
 
     public static void RemoveShortcuts()
     {

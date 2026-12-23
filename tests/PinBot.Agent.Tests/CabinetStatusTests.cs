@@ -10,6 +10,26 @@ namespace PinBot.Agent.Tests;
 /// <summary>competitions.json and <c>pinbot challenge</c>: what another program on the PC (a frontend) gets from PinBot.</summary>
 public class CabinetStatusTests
 {
+    [Fact]
+    public void Pairing_the_same_VPin_again_keeps_its_running_competitions()
+    {
+        var running = new LocalCompetition("52", "ww_lh6", @"C:\nvram\ww_lh6.nv", "White Water", DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1));
+        LocalState Held() => new() { Server = ServerLink.Create("https://a.example", "cab-1", "old"), Competitions = [running], ServerRefusedUtc = DateTime.UtcNow };
+
+        var same = Held();
+        Setup.Paired(same, ServerLink.Create("https://a.example", "cab-1", "new"));
+        Assert.Equal([running], same.Competitions);
+        Assert.Equal("new", same.Server!.Credential());
+        Assert.Null(same.ServerRefusedUtc);
+
+        foreach (var link in new[] { ServerLink.Create("https://a.example", "cab-2", "new"), ServerLink.Create("https://b.example", "cab-1", "new") })
+        {
+            var other = Held();
+            Setup.Paired(other, link);
+            Assert.Empty(other.Competitions);
+        }
+    }
+
     static readonly DateTime Start = new(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc);
 
     static TableInfo Table(string path, string? rom, bool eligible = true) =>

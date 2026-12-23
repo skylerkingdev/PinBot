@@ -36,10 +36,10 @@ public static partial class Players
 
     /// <summary>
     /// SQL for a cabinet's owner (Discord user id): the member who paired it; for a cabinet paired before Discord
-    /// pairing, the member with the most accepted scores on it (in practice its owner).
+    /// pairing, the member with the most accepted scores on it (in practice its owner; never a guest).
     /// </summary>
     internal static string OwnerOf(string cabinet) => $"""
-        COALESCE({cabinet}.paired_by, (SELECT r.discord_user_id FROM result r WHERE r.cabinet_id = {cabinet}.id AND r.status = 'accepted'
+        COALESCE({cabinet}.paired_by, (SELECT r.discord_user_id FROM result r WHERE r.cabinet_id = {cabinet}.id AND r.status = 'accepted' AND r.discord_user_id NOT LIKE 'guest:%'
                                        GROUP BY r.discord_user_id ORDER BY count(*) DESC, r.discord_user_id LIMIT 1))
         """;
 
