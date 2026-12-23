@@ -393,7 +393,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         if (curator.Count == 0 && placed is null && !records.Untouched(ini)) return false;
         var here = Discovery.TableIni.Read(ini);
         // an .ini that is still the one the library placed: every setting in it is the library's, also a full volume
-        if (records.Untouched(ini)) placed = here;
+        if (records.Untouched(ini))
+        {
+            var gone = (placed ?? []).Where(p => p.Value is "" && !here.ContainsKey(p.Key)).ToList(); // what the library took away stays known
+            placed = new(here, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, none) in gone) placed[name] = none;
+        }
         placed ??= TableSettings.Map<string>();
         var (change, remember) = Discovery.TableIni.Follow(here, placed, curator);
         if (change.Keys.Where(TableSettings.IsOption).ToList() is { Count: > 0 } options && Competing(plan))

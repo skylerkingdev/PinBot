@@ -257,9 +257,13 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
     public static JsonObject Closed(string cabinet, IReadOnlyList<TableUpdateRow> rows)
     {
         var sb = new StringBuilder($"🔄 PinBot noticed {Noticed(rows)} on **{Interactions.Md(cabinet)}**:\n");
-        foreach (var u in rows.Take(MaxPerQuestion))
+        int shown = 0;
+        foreach (var u in rows.Take(MaxPerQuestion).TakeWhile(_ => sb.Length <= 1300)) // as in the question: under 2000 characters
+        {
+            shown++;
             sb.Append($"• ~~**{Title(u)}**: {KindText(u)}{(Change(u) is { Length: > 0 } c ? $", {c}" : "")}~~ {ClosedText(u.State)}\n");
-        if (rows.Count > MaxPerQuestion) sb.Append($"• …and {rows.Count - MaxPerQuestion} more\n");
+        }
+        if (rows.Count > shown) sb.Append($"• …and {rows.Count - shown} more\n");
         sb.Append("Nothing was shared, and this question is closed.");
         return new JsonObject
         {
