@@ -61,6 +61,30 @@ public sealed partial class GameTests
     }
 
     [Theory]
+    [InlineData("\"start\": 7500", "\"start\": \"0x9999\"")] // outside the file
+    [InlineData("\"max\": 31", "\"max\": \"loud\"")]
+    [InlineData("\"start\": 7500", "\"start\": 7501")] // not where its check value is
+    public void A_volume_entry_that_makes_no_sense_costs_the_volume_and_not_the_map(string was, string now)
+    {
+        var root = TestData.TempDir();
+        var rel = TestData.Map("afm_113b").MapFile;
+        foreach (var f in Directory.GetFiles(Path.Combine(MemoryMaps.DefaultRoot, "platforms")).Append(Path.Combine(MemoryMaps.DefaultRoot, "index.json")).Append(Path.Combine(MemoryMaps.DefaultRoot, rel)))
+        {
+            var to = Path.Combine(root, Path.GetRelativePath(MemoryMaps.DefaultRoot, f));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(f, to);
+        }
+        Assert.NotNull(new MemoryMaps(root).Volume("afm_113b"));
+        var map = Path.Combine(root, rel);
+        var text = File.ReadAllText(map);
+        int at = text.IndexOf("\"volume\"", StringComparison.Ordinal), end = text.IndexOf('}', at);
+        Assert.Contains(was, text[at..end]);
+        File.WriteAllText(map, text[..at] + text[at..end].Replace(was, now) + text[end..]);
+        Assert.Null(new MemoryMaps(root).Volume("afm_113b"));
+        Assert.NotNull(new MemoryMaps(root).TryLoad("afm_113b", out _));
+    }
+
+    [Theory]
     [InlineData("afm_113b")]
     [InlineData("cv_20h")]
     [InlineData("tz_92")]

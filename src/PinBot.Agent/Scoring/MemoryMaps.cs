@@ -350,12 +350,17 @@ public sealed partial class RomMap
                 }
             }
 
+        // an entry that can't be read costs only the volume, never the map
         VolumePlace? volume = null;
-        if (m.TryGetProperty("game_state", out var state) && state.ValueKind == JsonValueKind.Object && state.TryGetProperty("volume", out var vol)
-            && vol.TryGetProperty("max", out var max) && ParseField(vol) is { Encoding: "int", FileOffsets: [var place], Nibble: Nibble.Both, Scale: 1, Offset: 0, Mask: null }
-            && checksums.Where(c => c.Start <= place && place <= c.End).ToList() is [{ Start: var cs, End: var ce } check] && cs == ce
-            && !mirrors.Any(x => x.Starts.Any(s => s <= place && place < s + x.Length)))
-            volume = new(place, (int)Num(max), check, little);
+        try
+        {
+            if (m.TryGetProperty("game_state", out var state) && state.ValueKind == JsonValueKind.Object && state.TryGetProperty("volume", out var vol)
+                && vol.TryGetProperty("max", out var max) && ParseField(vol) is { Encoding: "int", FileOffsets: [var place], Nibble: Nibble.Both, Scale: 1, Offset: 0, Mask: null }
+                && checksums.Where(c => c.Start <= place && place <= c.End).ToList() is [{ Start: var cs, End: var ce } check] && cs == ce
+                && !mirrors.Any(x => x.Starts.Any(s => s <= place && place < s + x.Length)))
+                volume = new(place, (int)Num(max), check, little);
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { }
 
         return new RomMap
         {
