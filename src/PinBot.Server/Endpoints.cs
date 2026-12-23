@@ -199,6 +199,18 @@ public static class Endpoints
             return Results.NoContent();
         });
 
+        // a challenge started or ended at the VPin itself, as the member who paired it
+        agent.MapPost("/challenges", async (ChallengeRequest req, HttpContext ctx, Db db, Challenges challenges) =>
+        {
+            await using var conn = await db.OpenAsync();
+            return Results.Ok(await challenges.StartFromAsync(conn, ctx.CabinetId(), req, ctx.Now()));
+        });
+        agent.MapPost("/challenges/{id:long}/end", async (long id, HttpContext ctx, Db db, ServerOptions options, Challenges challenges) =>
+        {
+            await using var conn = await db.OpenAsync();
+            return Results.Ok(await challenges.EndFromAsync(conn, ctx.CabinetId(), id, options.UploadGrace, ctx.Now()));
+        });
+
         agent.MapPost("/results", async (ResultsRequest req, HttpContext ctx, Db db, ServerOptions options, Discord.LeaderboardPublisher publisher) =>
         {
             if (req.Events is null || req.Events.Count > MaxEventsPerRequest) return Results.BadRequest($"send 1-{MaxEventsPerRequest} events");

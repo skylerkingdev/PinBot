@@ -50,7 +50,29 @@ public sealed record InventoryResponse(int Tables, int EligibleRoms);
 /// </summary>
 public sealed record AgentCompetition(
     long Id, string CanonicalGameId, string Title, IReadOnlyList<string> RomIds,
-    DateTime StartsAtUtc, DateTime EndsAtUtc, string Status);
+    DateTime StartsAtUtc, DateTime EndsAtUtc, string Status, Standings? Standings = null);
+
+/// <summary>How a competition stands, for showing at the VPin.</summary>
+/// <param name="Weekly">the weekly competition; otherwise a challenge a member started</param>
+/// <param name="Mine">the member this VPin belongs to started it, so they may end it</param>
+/// <param name="Players">how many have a counting score</param>
+/// <param name="Top">the best few, highest first</param>
+/// <param name="Me">the VPin's member, when they have a score</param>
+public sealed record Standings(bool Weekly, bool Mine, int Players, IReadOnlyList<Standing> Top, Standing? Me);
+
+public sealed record Standing(int Rank, string Name, long Score);
+
+/// <summary>From the VPin: its member starts a challenge on the game of a ROM installed there.</summary>
+/// <param name="Anyway">they were told that nobody else has the game, and said yes</param>
+public sealed record ChallengeRequest(string Rom, int Hours, bool Anyway = false)
+{
+    /// <summary>The lengths a challenge can have, in hours.</summary>
+    public static readonly IReadOnlyList<int> Lengths = [1, 2, 4, 24, 72, 168];
+}
+
+/// <param name="Message">what to tell the member, in plain text</param>
+/// <param name="Ask">not done: <paramref name="Message"/> is a question, and yes is the same request with Anyway</param>
+public sealed record ChallengeAnswer(bool Ok, string Message, bool Ask = false);
 
 /// <param name="Version">changes whenever a competition starts or ends; pass it back as known= to wait for the next change</param>
 /// <param name="LatestRelease">the signed release the server offers (0: none), so cabinets check for updates only when there is one</param>

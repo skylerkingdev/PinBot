@@ -29,6 +29,7 @@ builder.Services.AddSingleton<LeaderboardPublisher>();
 builder.Services.AddSingleton<UpkeepNotices>();
 builder.Services.AddSingleton<InfoPublisher>();
 builder.Services.AddSingleton<CompetitionChanges>();
+builder.Services.AddSingleton<Challenges>();
 builder.Services.AddSingleton<MemberSync>();
 builder.Services.AddSingleton<WeeklyScheduler>();
 builder.Services.AddSingleton<TableUpdatePublisher>();

@@ -18,9 +18,7 @@ public static class Interactions
 {
     const int Ephemeral = 64;
     const ulong Administrator = 1UL << 3, ManageGuild = 1UL << 5;
-    const int MaxActiveOneOffsPerMember = 2;
     const int MaxPairingCodesPerHour = 3;
-    static readonly int[] DurationHours = [1, 2, 4, 24, 72, 168];
     const int DefaultHours = 72;
     const int MaxChoices = 25;   // Discord's limit for autocomplete lists
     const string MoreHint = "?"; // value of the "type to search" hint entry
@@ -110,7 +108,7 @@ public static class Interactions
     }
 
     static async Task<IResult> HandleAsync(HttpContext ctx, DiscordOptions discord, Db db, TimeProvider clock,
-        ServerOptions options, LeaderboardPublisher publisher, WeeklyScheduler weekly, CompetitionChanges changes, TableUpdatePublisher tableUpdates,
+        ServerOptions options, LeaderboardPublisher publisher, WeeklyScheduler weekly, CompetitionChanges changes, Challenges challenges, TableUpdatePublisher tableUpdates,
         Vps.VpsCatalog vps, Library.LibraryService library)
     {
         if (!discord.Enabled) return Results.NotFound();
@@ -194,8 +192,8 @@ public static class Interactions
                 return await GamesAsync(c, now, options, caller, page, update: true);
             // "start:<game>:<hours>" from the "Start anyway" button
             if (id.StartsWith(StartPrefix, StringComparison.Ordinal) && id[StartPrefix.Length..].Split(':') is [var game, var h]
-                && int.TryParse(h, out var hours) && DurationHours.Contains(hours))
-                return await StartGameAsync(c, game, hours, caller, now, discord, publisher, changes, null, confirmed: true);
+                && int.TryParse(h, out var hours) && ChallengeRequest.Lengths.Contains(hours))
+                return await StartGameAsync(c, game, hours, caller, now, discord, challenges, null, confirmed: true);
             return Results.BadRequest();
         }
 
@@ -212,11 +210,11 @@ public static class Interactions
             ("pinbot-admin", "weekly") => await WeeklyAsync(conn, args, caller, now, weekly),
             ("pinbot-admin", "library") => await Library.LibraryCommands.AdminAsync(conn, args, caller.IsManager, library),
             (_, "library") => await Library.LibraryCommands.MemberAsync(conn, args, caller.UserId, library, now),
-            (_, "start") => await StartAsync(conn, args, caller, now, discord, publisher, changes, interaction["channel_id"]?.GetValue<string>()),
+            (_, "start") => await StartAsync(conn, args, caller, now, discord, challenges, interaction["channel_id"]?.GetValue<string>()),
             (_, "status") => await StatusAsync(conn, now, options, discord),
             (_, "games") => await GamesAsync(conn, now, options, caller),
             (_, "help") => await HelpAsync(conn, discord),
-            (_, "end") => await EndAsync(conn, args, caller, now, options, publisher, changes),
+            (_, "end") => await EndAsync(conn, args, caller, now, options, challenges),
             (_, "pair") => await PairAsync(conn, caller, now, options, discord),
             (_, "guest") => await GuestAsync(conn, args, caller, now, options, publisher),
             (_, "updates") => await UpdatesAsync(conn, args, caller),
@@ -262,16 +260,16 @@ public static class Interactions
     // ---------------- commands ----------------
 
     static async Task<IResult> StartAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, Caller caller, DateTime now,
-        DiscordOptions discord, LeaderboardPublisher publisher, CompetitionChanges changes, string? fromChannel)
+        DiscordOptions discord, Challenges challenges, string? fromChannel)
     {
         var typed = args["game"]["value"]!.GetValue<string>().Trim();
         var hours = args.TryGetValue("length", out var l) ? l["value"]!.GetValue<int>() : DefaultHours;
-        if (!DurationHours.Contains(hours)) return Reply("Pick a length from the list.", ephemeral: true);
+        if (!ChallengeRequest.Lengths.Contains(hours)) return Reply("Pick a length from the list.", ephemeral: true);
         if (typed == MoreHint) return Reply("Type part of the game's name in **game** to find it, or see them all with `/pinbot games`.", ephemeral: true);
         var game = await ResolveGameAsync(conn, typed);
         if (game is null)
             return Reply($"No game on a connected VPin matches **{Md(typed)}**. Type part of its name and pick it from the list, or see them all with `/pinbot games`.", ephemeral: true);
-        return await StartGameAsync(conn, game, hours, caller, now, discord, publisher, changes, fromChannel, confirmed: false);
+        return await StartGameAsync(conn, game, hours, caller, now, discord, challenges, fromChannel, confirmed: false);
     }
 
     const string StartPrefix = "start:", StartCancel = "start:cancel";
@@ -282,26 +280,21 @@ public static class Interactions
     /// the answer replaces the question.
     /// </summary>
     static async Task<IResult> StartGameAsync(NpgsqlConnection conn, string game, int hours, Caller caller, DateTime now,
-        DiscordOptions discord, LeaderboardPublisher publisher, CompetitionChanges changes, string? fromChannel, bool confirmed)
+        DiscordOptions discord, Challenges challenges, string? fromChannel, bool confirmed)
     {
         IResult Answer(string text, bool ephemeral = true) => confirmed ? Update(text) : Reply(text, ephemeral);
 
-        var running = await conn.ExecuteScalarAsync<long>("""
-            SELECT count(*) FROM competition WHERE kind = 'oneoff' AND created_by = @id AND cancelled_at_utc IS NULL
-              AND starts_at_utc <= @now AND LEAST(ends_at_utc, COALESCE(ended_early_at_utc, ends_at_utc)) > @now
-            """, new { id = caller.UserId, now });
-        if (running >= MaxActiveOneOffsPerMember && !caller.IsManager) // managers are trusted; members cannot flood the channel
-            return Answer($"You already have {running} competitions running. Let one finish (or `/pinbot end` it) first.");
-
-        if (!confirmed && (await Competitions.EligibleGamesAsync(conn, caller.UserId)).FirstOrDefault(g => g.CanonicalGameId == game) is { Cabinets: 1, Where: { } only } info
-            && only != "all")
+        var started = await challenges.StartAsync(conn, game, hours, caller.UserId, caller.DisplayName, caller.IsManager, confirmed, now);
+        if (started.TooMany > 0)
+            return Answer($"You already have {started.TooMany} competitions running. Let one finish (or `/pinbot end` it) first.");
+        if (started.OnlyOne is { } info)
             return Json(new JsonObject
             {
                 ["type"] = 4,
                 ["data"] = new JsonObject
                 {
                     ["flags"] = Ephemeral,
-                    ["content"] = $"Only **{Md(only)}** has **{Md(info.Title)}**, so nobody else can play it. Start anyway?",
+                    ["content"] = $"Only **{Md(info.Where!)}** has **{Md(info.Title)}**, so nobody else can play it. Start anyway?",
                     ["allowed_mentions"] = DiscordMessages.NoPings(),
                     ["components"] = new JsonArray(new JsonObject
                     {
@@ -313,13 +306,9 @@ public static class Interactions
                 },
             });
 
-        // validated again here: someone may have started this game while the menu was open
-        var result = await Competitions.CreateAsync(conn, game, "oneoff", caller.UserId, now, now.AddHours(hours), now, caller.DisplayName);
-        switch (result)
+        switch (started.Result)
         {
             case CreateResult.Created c:
-                publisher.Wake();
-                changes.Notify(); // cabinets prepare it within seconds
                 var cardChannel = discord.ChannelFor("oneoff");
                 var where = cardChannel is { } ch ? $" Leaderboard in <#{ch}>." : "";
                 // in the card's own channel the card (with its 📣 headline) is the announcement: one notification, not two
@@ -509,17 +498,13 @@ public static class Interactions
     }
 
     static async Task<IResult> EndAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, Caller caller, DateTime now,
-        ServerOptions options, LeaderboardPublisher publisher, CompetitionChanges changes)
+        ServerOptions options, Challenges challenges)
     {
         var id = args["competition"]["value"]!.GetValue<long>();
-        var comp = await Competitions.GetAsync(conn, id);
-        if (comp is null || comp.Status(now, options.UploadGrace) is not ("active" or "scheduled"))
+        if (await challenges.EndAsync(conn, id, caller.UserId, caller.IsManager, options.UploadGrace, now) is not var (ended, allowed))
             return Reply($"Competition #{id} is not running.", ephemeral: true);
-        if (comp.CreatedBy != caller.UserId && !caller.IsManager)
+        if (!allowed)
             return Reply("Only the member who started it or a server manager can end it.", ephemeral: true);
-        var ended = (await Competitions.EndEarlyAsync(conn, id, now))!;
-        changes.Notify();
-        publisher.Wake();
         return Reply($"⏹ **{Md(Players.StripTag(caller.DisplayName))}** ended **{Md(ended.Title)}** early. " +
                      $"Games already finished still count; final standings {Ts(ended.EffectiveEndUtc + options.UploadGrace, "R")}.");
     }

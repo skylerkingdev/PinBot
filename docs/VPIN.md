@@ -77,6 +77,7 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |
 | `pinbot read FILE.nv` | Decode a ROM's high scores |
 | `pinbot diff BEFORE.nv AFTER.nv` | Compare two NVRAM files |
+| `pinbot challenge start TABLE.vpx HOURS` | Start a challenge on a table, as the member who paired this VPin. `pinbot challenge end ID` ends one they started. Made for other programs: see [For a frontend](#for-a-frontend) |
 | `pinbot uninstall` | Put back your own high scores, unpair, and stop starting with Windows (also **Remove PinBot** in the Start menu) |
 | `pinbot help` | All commands |
 
@@ -153,6 +154,7 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
 - `nvram\`: one folder per competition with the verified backup of your own high scores
 - `outbox\`: scores waiting to reach the server
 - `logs\`: the newest 14 days, at most 5 MB a day
+- `competitions.json`: what runs on your tables and how it stands, for a frontend to show
 - `state.json`: pairing, the VPX installs seen running, and which ROM and NVRAM file each table uses
 - `diagnostics\`: files kept when a ROM rejected a competition table
 - `scripts\`: a compressed copy of each table's script, to work out the changed lines of a fix (unused ones are
@@ -161,6 +163,16 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
 - `fixes.json`: the script fixes installed on this VPin
 - `rom-start\`: there only while PinBot prepares new tables
 - `update\`, `crashes.txt`, `tables-cache.json`: PinBot's own bookkeeping
+
+### For a frontend
+
+PinBot works without any frontend, and it does not know which one you use. A frontend can show your competitions:
+
+- It reads `%LOCALAPPDATA%\PinBot\competitions.json`. The file names the running competitions, their tables on this
+  VPin, when they end, the best five scores and your own place. It also lists the tables a challenge can be started on.
+  PinBot replaces the file when something changes. It holds names as Discord shows them, and no Discord ids.
+- To start or end a challenge it runs `pinbot challenge` and reads the one line of JSON it prints: `ok`, `message`, and
+  `ask` when the message is a question. Yes is the same command with `--anyway`.
 
 ### Files it writes for a shared POV, settings or fix
 
