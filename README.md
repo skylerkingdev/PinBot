@@ -23,12 +23,24 @@ PinBot reads the high scores from the game itself and matches your initials to y
 Your own high scores are backed up before a competition and put back exactly as they were after it
 ([how](docs/NVRAM-SAFETY.md)). PinBot uses about 20 MB of memory and sleeps while a table runs.
 
-Looking for a frontend for your cabinet? See [Multiball Launcher](https://github.com/skylerkingdev/multiball-launcher),
-a separate project. Neither one needs the other.
-
 <img src="docs/images/leaderboard.png" alt="A finished challenge's leaderboard card in Discord: Batman Dark Knight, with Alex first, Sam second and Jo third" width="600">
 
 <img src="docs/images/takes-the-lead.png" alt="PinBot's posts as the lead changes hands: Sam takes the lead, then Alex takes it back, pinging Sam" width="800">
+
+## On your cabinet's wheel
+
+[Multiball Launcher](https://github.com/skylerkingdev/multiball-launcher), a virtual pinball frontend, shows PinBot's
+competitions when both are on the same PC:
+
+![Multiball Launcher's wheel, three times: a weekly competition's standings over the table's picture, starting a challenge from a table's options, and the final standings after a challenge has ended](docs/images/on-the-wheel.jpg)
+
+- Tables with a competition get PinBot's face and a playlist of their own. The picture shows the best scores, your
+  place and the time left, and your new place after each game.
+- Hold Start on a table to start a challenge, without opening Discord.
+- The final standings stay on the table for a day.
+
+It is a separate project, and neither one needs the other. PinBot works with any frontend, or none; another one can show
+the same things ([how](docs/VPIN.md#for-a-frontend)).
 
 ## Join a competition (VPin owners)
 
