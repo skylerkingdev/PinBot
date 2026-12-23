@@ -25,7 +25,8 @@ public sealed record TableInfo(
     bool InVpxSetupFolder = false,
     string? NeedsVpx = null,
     bool RomFound = false,
-    Nvram.RomJob? Start = null)
+    Nvram.RomJob? Start = null,
+    bool Volume = false)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
@@ -136,7 +137,8 @@ public static class Inventory
         if (start is not null && state.RomsNotStarted.TryGetValue(rom, out var failed) && failed == start.Files()) start = null;
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
             InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null,
-            RomFound: romDir is not null, Start: start);
+            RomFound: romDir is not null, Start: start,
+            Volume: nvPath is not null && nvState is NvState.Resolved or NvState.NotCreatedYet && maps.Volume(rom) is not null);
     }
 
     /// <summary>The PinMAME of the VPX this table belongs to (one that lists it, else one that keeps its scores there, else any here), or null.</summary>

@@ -611,8 +611,11 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     /// for one. An entry whose own file is gone from its place may still get the player's scores put back there, and
     /// looks for its file among this ROM's others: a new file would stand in the way of both.
     /// </summary>
-    public bool Lacks(string rom, string nvPath) =>
-        !File.Exists(nvPath) && !LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
+    public bool Lacks(string rom, string nvPath) => !File.Exists(nvPath) && !Awaited(rom, nvPath);
+
+    /// <summary>An unfinished entry holds this place, or looks for its file among this ROM's.</summary>
+    bool Awaited(string rom, string nvPath) =>
+        LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
 
     /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file that is there.</summary>
     public bool Create(string rom, string nvPath, byte[] file)
@@ -636,6 +639,43 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (created) Replaced?.Invoke(nvPath);
         });
         return created;
+    }
+
+    // ---------------- volume ----------------
+
+    /// <summary>
+    /// Sets the volume in a player's own score file: that byte and its check value, nothing else, and the file as it
+    /// was is copied to <see cref="KeptDir"/> first. Returns whether this is settled; false: later. It waits for a
+    /// competition on that file until the player's own file is back. A file without a valid volume is left alone.
+    /// </summary>
+    public bool SetVolume(string rom, string nvPath, int percent, IReadOnlyList<LocalCompetition> competitions)
+    {
+        bool settled = false;
+        Exclusive(() =>
+        {
+            if (competitions.Any(c => SamePath(c.NvPath, nvPath) && utcNow() < c.EffectiveEndUtc) || Awaited(rom, nvPath) || !mayTouch(nvPath)) return;
+            var (file, _, _) = HighScoreReader.ReadShared(nvPath);
+            if (file is null) return;
+            settled = true;
+            // a stray copy of a competition file is known by its content: it stays as it is
+            if (maps.Volume(rom)?.With(file, percent) is not { } changed || maps.TryLoad(rom, out _)?.HoldsCompetitionScores(file) == true) return;
+            Directory.CreateDirectory(KeptDir);
+            string name = $"{Sanitize(rom)} - before its volume was set {utcNow():yyyyMMddTHHmmss}", copy = Path.Combine(KeptDir, name + ".nv");
+            for (int i = 2; File.Exists(copy); i++) copy = Path.Combine(KeptDir, $"{name} ({i}).nv");
+            WriteDurable(copy, file, atomic: true);
+            var tmp = nvPath + TempSuffix;
+            WriteDurable(tmp, changed, atomic: false);
+            Fault("volume.tmp-written");
+            try
+            {
+                settled = mayTouch(nvPath) && LiveSha(nvPath) == HighScoreReader.Sha256(file); // a VPX started, or a game was saved
+                if (settled) File.Move(tmp, nvPath, overwrite: true);
+            }
+            finally { File.Delete(tmp); }
+            if (settled) Replaced?.Invoke(nvPath);
+            else File.Delete(copy);
+        });
+        return settled;
     }
 
     // ---------------- prepare ----------------

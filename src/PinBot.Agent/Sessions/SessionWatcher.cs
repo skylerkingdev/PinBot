@@ -58,6 +58,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {Plural.Of(tables.Count(t => t.Eligible), "eligible table")}");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
+            NoteVolume(sync.Volume);
             NoteClock(sync.ServerOffset);
             library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
@@ -247,7 +248,7 @@ public sealed partial class SessionWatcher(
         // file, and only a file that was saved a moment ago is touched then
         if (nvram is null || (_vpx.Count == 0 && now - _lastExit < QuietPeriod) || (!_tickSoon && now < _nextTick)) return;
         _tickSoon = false;
-        _romsToStart = true; // what an unfinished competition held back may go on now
+        _romsToStart = _volumesToSet = true; // what an unfinished competition held back may go on now
         var comps = LocalState.Load().Competitions;
         nvram.Tick(comps);
         _readinessChanged = true;
@@ -371,6 +372,7 @@ public sealed partial class SessionWatcher(
                 _liveConnection = true;
                 library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote); // the library works in its own task; this only tells it
                 if (version != known) ApplyCompetitions(comps);
+                NoteVolume(sync.Volume);
                 known = version;
                 if (release > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) { _updatePending = true; Wake(); }
                 if (sync.PendingSetups > 0 && !_setupsPending) { _setupsPending = true; Wake(); }
@@ -666,7 +668,7 @@ public sealed partial class SessionWatcher(
             foreach (var t in _tables.Where(t => t.Start == job))
             {
                 _tablesToRead[t.TablePath] = 0;
-                try { if (file is not null && nvram.Create(job.Rom, t.NvPath!, file)) Log.Good($"[roms] {t.Name}: score file prepared ({job.Rom})"); }
+                try { if (file is not null && nvram.Create(job.Rom, t.NvPath!, AtVolume(job.Rom, t.NvPath!, file))) Log.Good($"[roms] {t.Name}: score file prepared ({job.Rom})"); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     Log.Warn($"[roms] {t.Name}: its score file could not be put in place: {ex.Message}");
@@ -688,6 +690,63 @@ public sealed partial class SessionWatcher(
 
     /// <summary>Score files that could not be written: not tried again until PinBot is started again.</summary>
     readonly HashSet<string> _notPlaced = new(StringComparer.OrdinalIgnoreCase);
+
+    volatile bool _volumesToSet = true;
+    int? _volume = state.Volume;
+    readonly Lock _volumeLock = new();
+
+    /// <summary>
+    /// What the member asked for with /pinbot volume, noted on disk before the server is told it was taken: the volume
+    /// of score files made from now on, and the tables here to set once. From the waiting connection and the main loop.
+    /// </summary>
+    void NoteVolume(VolumeSettings? asked)
+    {
+        if (asked is null || sync is null) return; // a server from before /pinbot volume
+        lock (_volumeLock)
+        {
+            var changes = asked.Changes.Where(c => c.Id > sync.VolumeTaken).ToList();
+            if (asked.Level == _volume && changes.Count == 0) return;
+            LocalState.Update(s =>
+            {
+                s.Volume = asked.Level;
+                foreach (var c in changes)
+                    foreach (var t in _tables.Where(t => t.Volume && (c.Table is null || c.Table.Equals(t.Name, StringComparison.OrdinalIgnoreCase))))
+                        s.VolumesToSet[t.NvPath!] = c.Level;
+            });
+            _volume = asked.Level;
+            if (changes.Count == 0) return;
+            sync.VolumeTaken = changes.Max(c => c.Id);
+        }
+        _volumesToSet = true;
+        Wake();
+    }
+
+    /// <summary>A first score file with the volume asked for this table or for new ones; as the ROM made it when none is.</summary>
+    byte[] AtVolume(string rom, string nvPath, byte[] file)
+    {
+        var s = LocalState.Load();
+        int? level = s.VolumesToSet.TryGetValue(nvPath, out var once) ? once : s.Volume;
+        return level is { } l ? maps.Volume(rom)?.With(file, l) ?? file : file;
+    }
+
+    /// <summary>With no VPX open: sets the volumes asked for. What must wait (a competition, a file in use) is looked at again with the competition files.</summary>
+    void SetVolumes()
+    {
+        if (nvram is null || !_volumesToSet || !Quiet) return;
+        _volumesToSet = false;
+        var s = LocalState.Load();
+        if (s.VolumesToSet.Count == 0) return;
+        var settled = new List<KeyValuePair<string, int>>();
+        foreach (var asked in s.VolumesToSet)
+        {
+            if (_tables.FirstOrDefault(t => t.NvPath is not null && SamePath(t.NvPath, asked.Key)) is not { Rom: { } rom }) continue;
+            try { if (nvram.SetVolume(rom, asked.Key, asked.Value, s.Competitions)) settled.Add(asked); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[volume] {rom}: not set yet: {ex.Message}"); }
+        }
+        if (settled.Count == 0) return;
+        LocalState.Update(st => { foreach (var (path, level) in settled) if (st.VolumesToSet.TryGetValue(path, out var now) && now == level) st.VolumesToSet.Remove(path); });
+        Log.Good($"[volume] set for {Plural.Of(settled.Count, "table")}");
+    }
 
     /// <summary>
     /// While tables keep changing (the library places one after another), the table list goes to the server at most
@@ -838,6 +897,7 @@ public sealed partial class SessionWatcher(
         RefreshTables();
         PrepareRoms(ct);
         RefreshTables(); // those that just got their score file
+        SetVolumes();
         InventoryDue();
         await MaybeSyncAsync(now: false, ct);
         RemovePluginLeftovers();

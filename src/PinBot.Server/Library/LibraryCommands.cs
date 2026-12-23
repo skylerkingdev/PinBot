@@ -115,7 +115,7 @@ public static class LibraryCommands
                 var n = await library.FollowAsync(conn, userId, choice, now);
                 saved = n == 0 ? "Your VPin is the curator's: it is the library, so it has nothing to follow.\n"
                     : choice == "manual"
-                        ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables.\n"
+                        ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables. Set how loud your tables are with `/pinbot volume`.\n"
                         : "✅ Following. Your VPin gets the library's tables by itself when no table is running. A table you changed yourself is never replaced without asking.\n";
             }
             else if (choice == "stop")

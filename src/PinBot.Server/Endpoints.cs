@@ -84,7 +84,7 @@ public static class Endpoints
                 .Where(t => !string.IsNullOrWhiteSpace(t.Table) && !string.IsNullOrWhiteSpace(t.RomId) && t.Table.Length <= MaxTableName && t.RomId.Length <= MaxRomName)
                 .GroupBy(t => t.Table.Trim()).Select(g => g.First())
                 .Select(t => new { cabinet, table = t.Table.Trim(), rom = Competitions.NormalizeRom(t.RomId), t.Eligible,
-                                   Reason = t.Reason is { Length: > MaxReason } r ? r[..MaxReason] : t.Reason, now })
+                                   Reason = t.Reason is { Length: > MaxReason } r ? r[..MaxReason] : t.Reason, t.Volume, now })
                 .ToList();
             await using var conn = await db.OpenAsync();
             await using var tx = await conn.BeginTransactionAsync();
@@ -93,8 +93,8 @@ public static class Endpoints
             // sent when PinBot starts or its tables change, never mid-game: no table is running
             await conn.ExecuteAsync("UPDATE cabinet SET agent_version = @version, playing_since = NULL WHERE id = @cabinet", new { version, cabinet }, tx);
             await conn.ExecuteAsync("""
-                INSERT INTO installation (cabinet_id, table_name, rom_id, eligible, reason, reported_at_utc)
-                VALUES (@cabinet, @table, @rom, @Eligible, @Reason, @now)
+                INSERT INTO installation (cabinet_id, table_name, rom_id, eligible, reason, volume, reported_at_utc)
+                VALUES (@cabinet, @table, @rom, @Eligible, @Reason, @Volume, @now)
                 """, rows, tx);
             await tx.CommitAsync();
             // table files as they describe themselves (newer agents only), for table-update posts. Separate from the
@@ -132,7 +132,7 @@ public static class Endpoints
 
         // known=<version>&wait=<seconds>: hold the request until a competition starts or ends (at most 25 s), so a new
         // competition reaches every online cabinet within a second instead of at its next minute-by-minute sync
-        agent.MapGet("/competitions", async (long? known, int? wait, HttpContext ctx, Db db, ServerOptions options, CompetitionChanges changes,
+        agent.MapGet("/competitions", async (long? known, int? wait, long? volume, HttpContext ctx, Db db, ServerOptions options, CompetitionChanges changes,
             Library.LibraryService library) =>
         {
             if (known is { } k && wait is > 0)
@@ -146,7 +146,8 @@ public static class Endpoints
             var role = lib.RoleOf(ctx.CabinetId());
             return Results.Ok(new AgentCompetitionsResponse(now, await Competitions.ForCabinetAsync(conn, ctx.CabinetId(), now, options.UploadGrace), version,
                 AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now),
-                role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId())));
+                role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId()),
+                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), volume ?? 0, lib)));
         });
 
         // the Library (docs/LIBRARY.md): its own addresses, 404 while it is off

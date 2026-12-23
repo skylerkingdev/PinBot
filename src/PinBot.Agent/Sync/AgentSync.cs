@@ -92,8 +92,8 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         Discovery.Inventory.SharedByName(tables.Where(t => t.Rom != null))
             .Select(copies => copies
                 .Select(t => state != null && t.Eligible && RejectedRom.Applies(state, t.Rom, AutoUpdate.Version)
-                    ? new InventoryTable(t.Name, t.Rom!, false, RejectedRom.Reason)
-                    : new InventoryTable(t.Name, t.Rom!, t.Eligible, t.Eligible ? null : t.Problem))
+                    ? new InventoryTable(t.Name, t.Rom!, false, RejectedRom.Reason, copies.Any(c => c.Volume))
+                    : new InventoryTable(t.Name, t.Rom!, t.Eligible, t.Eligible ? null : t.Problem, copies.Any(c => c.Volume)))
                 .ToList())
             .Select(rows => rows.FirstOrDefault(r => r.Eligible) ?? rows[0])
             .ToList();
@@ -142,6 +142,12 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     public string? LibraryRole { get; private set; }
     public string? LibraryNote { get; private set; }
 
+    /// <summary>What the member asked for with /pinbot volume, as of the last answer (null: a server that doesn't say).</summary>
+    public VolumeSettings? Volume { get; private set; }
+
+    /// <summary>The highest <see cref="VolumeChange"/> noted here: the next request says so, and the server stops sending it.</summary>
+    public long VolumeTaken { get; set; }
+
     public async Task<List<SetupInstall>> GetSetupsAsync(CancellationToken ct = default) =>
         await http.GetFromJsonAsync<List<SetupInstall>>("api/v1/agent/setups", ct) ?? [];
 
@@ -157,11 +163,12 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
 
     public async Task<List<LocalCompetition>> PullCompetitionsAsync(IReadOnlyList<TableInfo> tables, CancellationToken ct = default)
     {
-        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>("api/v1/agent/competitions", ct)
+        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?volume={VolumeTaken}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
         LatestRelease = resp.LatestRelease;
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
+        Volume = resp.Volume;
         ServerOffset = resp.ServerTimeUtc - DateTime.UtcNow;
         return Map(resp.Competitions, tables);
     }
@@ -173,10 +180,11 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     public async Task<(List<LocalCompetition> Competitions, long Version, long LatestRelease)> WaitForCompetitionsAsync(
         IReadOnlyList<TableInfo> tables, long known, CancellationToken ct = default)
     {
-        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}", ct)
+        var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}&volume={VolumeTaken}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
+        Volume = resp.Volume;
         return (Map(resp.Competitions, tables), resp.Version, resp.LatestRelease);
     }
 

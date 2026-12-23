@@ -75,7 +75,21 @@ public sealed class MemoryMaps
     RomMap? TryLoadLocked(string rom, out string? reason)
     {
         reason = null;
-        if (_cache.TryGetValue(rom, out var cached)) return cached;
+        if (!_cache.TryGetValue(rom, out var map) && (map = ReadMap(rom, out reason)) is null) return null;
+        if (map.HighScores.Any(e => e.Section == "high_scores")) return map;
+        reason = "memory map has no main high-score table";
+        return null;
+    }
+
+    /// <summary>Where this exact ROM keeps its volume, or null when its map doesn't say for certain. For any mapped ROM, also one without a high-score table.</summary>
+    public VolumePlace? Volume(string rom)
+    {
+        lock (_cache) return (_cache.TryGetValue(rom, out var map) ? map : ReadMap(rom, out _))?.Volume;
+    }
+
+    RomMap? ReadMap(string rom, out string? reason)
+    {
+        reason = null;
         if (!_index.TryGetValue(rom, out var rel))
         {
             reason = "no memory map for this ROM revision";
@@ -83,14 +97,7 @@ public sealed class MemoryMaps
         }
         try
         {
-            var map = RomMap.Load(rom, _read, rel);
-            if (!map.HighScores.Any(e => e.Section == "high_scores"))
-            {
-                reason = "memory map has no main high-score table";
-                return null;
-            }
-            _cache[rom] = map;
-            return map;
+            return _cache[rom] = RomMap.Load(rom, _read, rel);
         }
         catch (Exception ex) when (ex is IOException or JsonException or FormatException or InvalidDataException or KeyNotFoundException or InvalidOperationException)
         {
@@ -156,6 +163,27 @@ public sealed record ChecksumRegion(string Label, int Start, int End, int Stored
 /// <summary>A region the ROM keeps more than one copy of (file offset of each copy, same length): writes go to all.</summary>
 public sealed record MirrorRegion(string Label, int[] Starts, int Length);
 
+/// <summary>
+/// The byte a ROM keeps its volume in (0 to Max), with a check value over that byte alone. Without a valid check value
+/// (a ROM that never finished its first start) there is no volume to read or change.
+/// </summary>
+public sealed record VolumePlace(int At, int Max, ChecksumRegion Check, bool LittleEndian)
+{
+    public int? Read(byte[] nv) =>
+        Math.Max(At, Check.StoredBytes.Max()) < nv.Length && nv[At] <= Max && Check.Ok(nv, LittleEndian) ? nv[At] : null;
+
+    /// <summary>A copy of the file with the volume at this percentage of its range; null when it is that already, or can't be read.</summary>
+    public byte[]? With(byte[] nv, int percent)
+    {
+        int level = (int)Math.Round(Max * Math.Clamp(percent, 0, 100) / 100m, MidpointRounding.AwayFromZero);
+        if (Read(nv) is not { } now || now == level) return null;
+        var copy = (byte[])nv.Clone();
+        copy[At] = (byte)level;
+        Check.Write(copy, LittleEndian);
+        return copy;
+    }
+}
+
 public sealed partial class RomMap
 {
     public required string Rom { get; init; }
@@ -171,6 +199,8 @@ public sealed partial class RomMap
     public required List<ChecksumRegion> Checksums { get; init; }
     /// <summary>Copies the map declares (validation.mirror, _fileformat 0.9); empty for older maps.</summary>
     public List<MirrorRegion> Mirrors { get; init; } = [];
+    /// <summary>Set only when the map gives the volume one byte of its own with exactly one check value over just that byte.</summary>
+    public VolumePlace? Volume { get; init; }
     public bool LittleEndian { get; init; }
 
     internal static RomMap Load(string rom, Func<string, byte[]?> read, string relativeMapPath)
@@ -320,9 +350,17 @@ public sealed partial class RomMap
                 }
             }
 
+        VolumePlace? volume = null;
+        if (m.TryGetProperty("game_state", out var state) && state.ValueKind == JsonValueKind.Object && state.TryGetProperty("volume", out var vol)
+            && vol.TryGetProperty("max", out var max) && ParseField(vol) is { Encoding: "int", FileOffsets: [var place], Nibble: Nibble.Both, Scale: 1, Offset: 0, Mask: null }
+            && checksums.Where(c => c.Start <= place && place <= c.End).ToList() is [{ Start: var cs, End: var ce } check] && cs == ce
+            && !mirrors.Any(x => x.Starts.Any(s => s <= place && place < s + x.Length)))
+            volume = new(place, (int)Num(max), check, little);
+
         return new RomMap
         {
             Rom = rom,
+            Volume = volume,
             MapFile = relativeMapPath,
             Platform = platformName,
             CharMap = charMap,
