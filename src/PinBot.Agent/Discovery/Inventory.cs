@@ -27,7 +27,8 @@ public sealed record TableInfo(
     string? NotStarted = null,
     Nvram.RomJob? Start = null,
     bool Competing = false,
-    bool Volume = false)
+    bool Volume = false,
+    string? Options = null)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
@@ -113,10 +114,11 @@ public static class Inventory
 
         // the table's view for this VPin's mode: a small .ini, read every time (not cached)
         var pov = Discovery.Pov.Read(vpxPath, inst.ViewMode);
+        var options = TableIni.Options(vpxPath);
         bool inSetup = inst.Setups.Any(s => s.Claims(vpxPath));
         if (rom == null)
             return new(vpxPath, null, romSource, scriptRoms, source, null, NvState.NoNvramFolder, [], false, null, facts.Meta, facts.Backglass, Pov: pov,
-                InVpxSetupFolder: inSetup);
+                InVpxSetupFolder: inSetup, Options: options);
 
         if (seen != null)
         {
@@ -143,7 +145,7 @@ public static class Inventory
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
             InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null,
             NotStarted: notStarted, Start: start, Competing: competing,
-            Volume: nvPath is not null && nvState is NvState.Resolved or NvState.NotCreatedYet && maps.Volume(rom) is not null);
+            Volume: nvPath is not null && nvState is NvState.Resolved or NvState.NotCreatedYet && maps.Volume(rom) is not null, Options: options);
     }
 
     /// <summary>The PinMAME of the VPX this table belongs to (one that lists it, else one that keeps its scores there, else any here), or null.</summary>

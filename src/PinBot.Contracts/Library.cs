@@ -11,7 +11,7 @@ public static class LibraryRoles
     public const string Table = "table";
     /// <summary>Next to the table, same base name: <c>.directb2s</c> or <c>.vbs</c>.</summary>
     public const string Sidecar = "sidecar";
-    /// <summary>The table's <c>.ini</c> (view and options): placed only when the follower has none.</summary>
+    /// <summary>The table's <c>.ini</c> (view and options): placed only when the follower has none (its settings travel apart, <see cref="LibraryTable.Settings"/>).</summary>
     public const string Ini = "ini";
     /// <summary>The ROM <c>.zip</c> the table uses. Its place is only its file name: each VPin puts it where its own PinMAME looks.</summary>
     public const string Rom = "rom";
@@ -46,9 +46,12 @@ public sealed record LibraryFile(string Role, string Place, long Size, string Sh
 
 /// <summary>One table of the library and the files that belong to it.</summary>
 /// <param name="Levels">how loud the curator has set this table; left out of the text when they set nothing</param>
+/// <param name="Settings">the curator's views and options for this table (<see cref="TableSettings"/>); left out when there are none, ignored by a PinBot from before this</param>
 public sealed record LibraryTable(string Name, IReadOnlyList<LibraryFile> Files,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    LibraryLevels? Levels = null);
+    LibraryLevels? Levels = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyDictionary<string, string>? Settings = null);
 
 /// <summary>
 /// A table's own volume settings in VPX (its <c>.ini</c>). Null: not set, so VPX plays that part at its full level.

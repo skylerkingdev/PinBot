@@ -61,8 +61,8 @@ that holds a file named `nosync`; that folder and everything under it stay out.
 |---|---|---|
 | table | the `.vpx` | the same path under the follower's library folder |
 | sidecars | next to it, same base name: `.directb2s`, `.vbs` | next to the table |
-| view and options | its `.ini` | placed **only if the follower has none**, and never changed afterwards except for the volume levels (VPX writes this file itself; it holds that cabinet's view and the table's difficulty options) |
-| volume levels | the curator's own volume settings in that `.ini` | written into the follower's `.ini`, unless the member set their own (see "Volume levels") |
+| view and options | its `.ini` | placed whole **only if the follower has none** (VPX writes this file itself). After that its settings travel one by one |
+| table settings | views, table options and volume levels in that `.ini` | written into the follower's `.ini`, unless the member set their own (see "Table settings") |
 | ROM | the ROM `.zip` the table uses, as the agent resolves it (script, aliases) | where the follower's PinMAME looks for that table's ROMs; never over a ROM the library didn't place |
 | colour | altcolor and serum files for that ROM | where the follower's PinMAME looks for them |
 
@@ -352,23 +352,28 @@ Built as designed, except:
   `library-backups` is no place in a list, and the curator's VPin does not list what is in one.
 - **At most 100 questions** are kept for one VPin.
 
-### Volume levels (2026-12-23)
+### Table settings (2026-12-23)
 
-Tables without a ROM, and most early ones with one, have no volume that `/pinbot volume` can set. VPX can turn such a
-table down in the table's own `.ini`. The curator does that once, and followers get the levels with the library.
+The curator sets a table up once: its view (POV), its options and its volume. Followers get each of these with the
+library, and keep what they change themselves.
 
-- **What travels:** three settings in the `[Player]` section, `AudioSource.PinMAME.Gain` (the ROM's sound), `SoundVolume`
-  (playfield) and `MusicVolume` (backglass). They are part of the signed list, next to the table's files. Nothing is
-  downloaded for them, and nothing else in the `.ini` is sent or changed.
-- **A level the member set is theirs.** The VPin remembers each level it placed. A level follows the curator only while
-  it is still that one, or while the member has none. One that already is the
-  same as the curator's counts as placed. When the member turns a table up again, it stays up.
-- **When the curator takes a level away**, it goes from the followers' tables too, under the same rule.
-- **A table the member changed** keeps its volume like everything else about it, until they take the library's version.
-  Undo brings their files back and leaves the volume. An `.ini` that is read-only is left alone.
-- **Automatic mode** sets levels by itself and only writes it in the VPin's log. **Manual mode** counts such a table as
-  one to update, so it comes with the member's next yes.
-- **An older PinBot** ignores the levels and installs the rest of the list as before.
+- **What travels:** numbers in `[TableOption]` and `[TableOverride]`, and three volume settings in `[Player]`:
+  `AudioSource.PinMAME.Gain` (the ROM's sound), `SoundVolume` (playfield) and `MusicVolume` (backglass). The view of each
+  view mode is one setting. They are part of the signed list, so nothing is downloaded for them. Nothing else in an
+  `.ini` the member already has is changed: screen size, player position and graphics belong to each VPin.
+- **A setting the member changed is theirs.** The VPin remembers each value it placed. A setting follows the curator only
+  while it is still that value, or while the member has none. One that already is the same as the curator's counts as
+  placed. A view or option set before this came is the member's own.
+- **Back to the curator's:** the member takes it from the curator's post in Discord ([SHARING.md](SHARING.md)). It is then
+  the same as the curator's, so it follows again.
+- **When the curator takes a setting away**, it goes from the followers' tables too, under the same rule.
+- **Competitions:** options can set how hard a table is, so they wait while a competition holds the table's ROM. Views and
+  volume don't.
+- **A table the member changed** keeps its settings like everything else about it, until they take the library's version.
+  Undo brings their files back and leaves the settings. An `.ini` that is read-only is left alone.
+- **Automatic mode** sets them by itself and only writes it in the VPin's log. **Manual mode** counts such a table as one
+  to update, so it comes with the member's next yes.
+- **An older PinBot** gets the volume levels and ignores the rest.
 
 ### The library folder on a VPin with several table folders
 

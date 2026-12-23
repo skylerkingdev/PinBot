@@ -24,11 +24,11 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
   table is backed up and verified, and the competition starts from a low score ladder. At the end your own table is put
   back exactly as it was. Details: [NVRAM-SAFETY.md](NVRAM-SAFETY.md).
 - It tells the server which tables you have: each table's name, version, ROM, backglass, the hash of its script, and
-  the view settings of the mode you play in. When a table's script changes and its version doesn't, it also sends the
+  the view settings of the mode you play in, its table options and volume levels. When a table's script changes and its version doesn't, it also sends the
   changed lines (never the whole script). This is how PinBot offers to share your setup ([SHARING.md](SHARING.md));
   only what you choose to share is posted.
-- When you press **Install** on a friend's shared POV or script fix, it installs it while Visual Pinball is closed,
-  after checking it again itself (see [Files it writes](#files-it-writes-for-a-shared-pov-or-fix)).
+- When you press **Install** on a friend's shared POV, settings or script fix, it installs it while Visual Pinball is closed,
+  after checking it again itself (see [Files it writes](#files-it-writes-for-a-shared-pov-settings-or-fix)).
 - It updates itself from the PinBot server: signed releases only, and only while Visual Pinball is closed.
 - If it crashes it restarts itself. After 3 crashes within 10 minutes it stops trying until you next log in to Windows,
   and **PinBot report** in the Start menu collects what happened.
@@ -45,6 +45,8 @@ Tables come with very different volumes. `/pinbot volume level:60` in Discord se
 
 Older tables and tables without a ROM have no such volume. If the curator turned one down in Visual Pinball, a VPin that follows the library gets that level too, also for tables it already has. If PinBot asks before it installs, the level comes with your next **Install**. A level you set yourself stays yours.
 
+A VPin that follows the library gets the curator's view (POV) and table options the same way, one by one. What you change yourself stays yours, and PinBot never replaces it. Your screen size, player position and graphics settings are never touched. Table options wait while a competition runs on that table, because some set how hard it is. To take the curator's setting after all, press the button under their post in Discord.
+
 When you move or rename your table folder, or give each table a folder of its own, PinBot keeps what it learned. It finds each table again by its file name and its ROM. A table on a drive that is unplugged is left alone. If you move a table to another drive while it is in a competition, PinBot cannot be certain the score file there is the one it prepared. It then changes nothing, keeps your own scores in `%LOCALAPPDATA%\PinBot\nvram-kept`, and leaves that one table out. `pinbot status` says so. To put it right, rename the table's `.nv` (so it is not lost) and copy the kept file to its name. The same goes for a copy of a table made during its competition and played on. Moving or renaming on the same drive is followed by itself. PinBot looks in the table folders VPX names and in a `Tables` folder next to VPX, up to three folders deep. A table anywhere else is known after its first game.
 
 PinBot puts nothing into VPX and changes none of its settings. It only watches the folders where PinMAME saves score files. When a table stops, PinMAME saves that table's score file, and PinBot reads it. So every game is read on its own, also when you play one table after another from VPX's own wheel without closing VPX.
@@ -53,7 +55,7 @@ If you leave VPX open on its own wheel, three things wait until you close it. Pi
 
 - A new competition's table is prepared, and a finished one is put back, when VPX is closed. A table you play in the meantime is handled right after that game. [NVRAM-SAFETY.md](NVRAM-SAFETY.md) says what that means for a game played in between.
 - PinBot updates itself.
-- Shared POVs, fixes and your community's library are installed.
+- Shared POVs, settings, fixes and your community's library are installed.
 
 Earlier releases added a small plugin to VPX 10.9 (`<VPX 10.9 folder>\plugins\pinbot`, and a `[Plugin.PinBot]` section in VPX's settings file). It is no longer used. PinBot removes both by itself the first time Visual Pinball is closed, and `pinbot uninstall` removes them too. A settings file PinBot can't change (a read-only one) is left as it is; the section does nothing without the plugin.
 
@@ -160,13 +162,15 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
 - `rom-start\`: there only while PinBot prepares new tables
 - `update\`, `crashes.txt`, `tables-cache.json`: PinBot's own bookkeeping
 
-### Files it writes for a shared POV or fix
+### Files it writes for a shared POV, settings or fix
 
 Only after you press **Install**, and only next to that one table:
 
 - **POV:** the table's `.ini` (VPX's table settings). Only the `View…` lines of your view mode under
   `[TableOverride]` are replaced; every other line stays. Every line installed must be a view setting with a number,
   or nothing is written.
+- **Settings:** the same `.ini`. Only the table options and volume levels in the post are changed, each a number.
+  Table options are not installed during a competition on that game.
 - **Script fix:** a `.vbs` with the table's name, which VPX runs instead of the script inside the `.vpx`. The `.vpx`
   is never changed. It is written only if your script is exactly the one the fix was made from and the result is
   exactly the shared script. A fix whose new lines start programs, open files, reach the network or change the

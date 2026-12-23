@@ -16,7 +16,7 @@ public static class TableUpdates
     public sealed record Change(TableFile File, string Kind, string? OldVersion)
     {
         public override string ToString() =>
-            $"{File.Name ?? File.Table} {Kind switch { "added" => $"added ({File.Version ?? "no version"})", "pov" => $"{File.PovMode} POV changed", "fix" => "script changed", _ => $"{OldVersion} -> {File.Version}" }}";
+            $"{File.Name ?? File.Table} {Kind switch { "added" => $"added ({File.Version ?? "no version"})", "pov" => $"{(File.Pov is null ? "" : $"{File.PovMode} POV, ")}{TableSettings.Parse(File.Options, out _).Count} settings changed", "fix" => "script changed", _ => $"{OldVersion} -> {File.Version}" }}";
     }
 
     /// <summary>
@@ -44,7 +44,7 @@ public static class TableUpdates
             else
             {
                 if (NewFix(old, f)) changes.Add(new(f, "fix", null));
-                if (NewPov(old, f)) changes.Add(new(f, "pov", null));
+                if (NewSettings(old, f) is { } changed) changes.Add(new(changed, "pov", null));
             }
         }
         return changes;
@@ -59,12 +59,28 @@ public static class TableUpdates
         && now.ScriptDiff is not null && now.ScriptBase == old.ScriptHash;
 
     /// <summary>
-    /// A view saved or changed for the same table version, in the same view mode (a VPin switching mode, or an agent
-    /// that just started sending views, is not a change).
+    /// The file with only the settings that changed for the same table version: its view (else null), and each option or
+    /// volume level by itself. Null when nothing did. What the library set there is not the member's own change.
     /// </summary>
-    static bool NewPov(TableFile old, TableFile now) =>
-        now.Pov is not null && now.PovMode is not null && string.Equals(old.PovMode, now.PovMode, StringComparison.Ordinal)
-        && !string.Equals(old.Pov, now.Pov, StringComparison.Ordinal);
+    static TableFile? NewSettings(TableFile old, TableFile now)
+    {
+        var placed = (now.Placed ?? "").Split('\n').ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // a VPin switching mode, or an agent that just started sending views or options, is not a change
+        bool view = now.Pov is not null && now.PovMode is not null && string.Equals(old.PovMode, now.PovMode, StringComparison.Ordinal)
+            && TableSettings.ViewOf(now.PovMode) is { } name && !placed.Contains(name)
+            && !TableSettings.Same(name, TableSettings.FromPov(old.PovMode, old.Pov), TableSettings.FromPov(now.PovMode, now.Pov));
+        var options = TableSettings.Map<string?>();
+        if (old.Options is not null && now.Options is not null)
+        {
+            var (before, after) = (TableSettings.Parse(old.Options, out _), TableSettings.Parse(now.Options, out _));
+            foreach (var s in before.Keys.Union(after.Keys, StringComparer.OrdinalIgnoreCase))
+                if (!placed.Contains(s) && !TableSettings.Same(s, before.GetValueOrDefault(s), after.GetValueOrDefault(s))) options[s] = after.GetValueOrDefault(s);
+        }
+        return With(now, view, options);
+    }
+
+    static TableFile? With(TableFile f, bool view, SortedDictionary<string, string?> options) =>
+        !view && options.Count == 0 ? null : f with { Pov = view ? f.Pov : null, Options = options.Count == 0 ? null : TableSettings.Text(options) };
 
     /// <summary>"Key = value" lines of View… keys for the mode, as the agent sends them; anything else is dropped.</summary>
     static readonly System.Text.RegularExpressions.Regex PovLine = new(@"^View(DT|Cab|FSS)[A-Za-z0-9]{1,33} = -?[0-9.]+(e[-+]?[0-9]+)?$",
@@ -128,6 +144,8 @@ public static class TableUpdates
         Pov = CleanPov(f.PovMode, f.Pov),
         ScriptBase = F(f.ScriptBase) is { Length: 64 } b && b.All(char.IsAsciiHexDigit) && f.ScriptDiff is { Length: > 0 and <= MaxDiff } d && d.StartsWith("@@ -")
             ? b.ToLowerInvariant() : null,
+        Options = f.Options is { Length: <= MaxDiff } o
+            ? TableSettings.Text(TableSettings.Parse(o, out _).Where(s => s.Value is not null && !TableSettings.IsView(s.Key))) : null,
         ScriptDiff = F(f.ScriptBase) is { Length: 64 } && f.ScriptDiff is { Length: > 0 and <= MaxDiff } d2 && d2.StartsWith("@@ -") ? d2 : null,
     };
 
@@ -150,12 +168,23 @@ public static class TableUpdates
         // a view this VPin just installed from another member's share (or put back) is not the member's own change
         if (changes.Any(c => c.Kind is "pov" or "fix"))
         {
-            var installed = (await conn.QueryAsync<(string Kind, string TableName, string What)>("""
-                SELECT kind, table_name, CASE kind WHEN 'fix' THEN COALESCE(CASE action WHEN 'undo' THEN previous ELSE target END, '') ELSE content END
+            var installed = (await conn.QueryAsync<(string Kind, string TableName, string? Mode, string What)>("""
+                SELECT kind, table_name, mode, CASE kind WHEN 'fix' THEN COALESCE(CASE action WHEN 'undo' THEN previous ELSE target END, '') ELSE content END
                 FROM setup_install WHERE cabinet_id = @cabinet AND state = 'installed' AND done_at_utc >= @since
-                """, new { cabinet, since = now - TimeSpan.FromDays(30) }, tx)).ToHashSet();
-            changes.RemoveAll(c => c.Kind == "pov" && installed.Contains(("pov", c.File.Table, c.File.Pov ?? ""))
-                                || c.Kind == "fix" && installed.Contains(("fix", c.File.Table, c.File.ScriptHash ?? "")));
+                """, new { cabinet, since = now - TimeSpan.FromDays(30) }, tx)).ToList();
+            changes.RemoveAll(c => c.Kind == "fix" && installed.Any(i => (i.Kind, i.TableName, i.What) == ("fix", c.File.Table, c.File.ScriptHash)));
+            var settings = installed.Where(i => i.Kind != "fix").Select(i => (Table: i.TableName, Set: i.Kind == "settings" ? TableSettings.Parse(i.What, out _)
+                : new SortedDictionary<string, string?> { [TableSettings.ViewOf(i.Mode) ?? ""] = TableSettings.FromPov(i.Mode, i.What) })).ToList();
+            changes = changes.Select(c =>
+            {
+                if (c.Kind != "pov") return c;
+                bool Installed(string? name, string? value) => name is not null
+                    && settings.Any(i => i.Table == c.File.Table && i.Set.TryGetValue(name, out var v) && TableSettings.Same(name, v, value));
+                var options = TableSettings.Parse(c.File.Options, out _);
+                foreach (var name in options.Keys.Where(n => Installed(n, options[n])).ToList()) options.Remove(name);
+                bool view = c.File.Pov is not null && !Installed(TableSettings.ViewOf(c.File.PovMode), TableSettings.FromPov(c.File.PovMode, c.File.Pov));
+                return With(c.File, view, options) is { } left ? c with { File = left } : null;
+            }).OfType<Change>().ToList();
         }
         // a file as the library placed it is not the member's own change: it becomes the table's known state, with no
         // question and no post (docs/LIBRARY.md). The member's own view of it is still theirs to share.
@@ -166,9 +195,9 @@ public static class TableUpdates
         await conn.ExecuteAsync("DELETE FROM table_file WHERE cabinet_id = @cabinet", new { cabinet }, tx);
         await conn.ExecuteAsync("""
             INSERT INTO table_file (cabinet_id, table_name, rom_id, name, version, authors, script_hash,
-                                    backglass_name, backglass_author, backglass_dmd, alt_color, alt_sound, pov_mode, pov)
+                                    backglass_name, backglass_author, backglass_dmd, alt_color, alt_sound, pov_mode, pov, options)
             VALUES (@cabinet, @Table, @RomId, @Name, @Version, @Authors, @ScriptHash,
-                    @BackglassName, @BackglassAuthor, @BackglassDmdType, @AltColor, @AltSound, @PovMode, @Pov)
+                    @BackglassName, @BackglassAuthor, @BackglassDmdType, @AltColor, @AltSound, @PovMode, @Pov, @Options)
             """, files.Select(f => Params(cabinet, f)), tx);
         await conn.ExecuteAsync("UPDATE cabinet SET files_reported_at_utc = @now WHERE id = @cabinet", new { cabinet, now }, tx);
 
@@ -204,6 +233,21 @@ public static class TableUpdates
                 """, new { cabinet, table = c.File.Table }, tx);
             if (replaced is { } r && (r.Kind == "added" || !string.Equals(r.OldVersion?.Trim(), c.File.Version?.Trim(), StringComparison.OrdinalIgnoreCase)))
                 c = c with { Kind = r.Kind, OldVersion = r.Kind == "added" ? null : r.OldVersion };
+            if (c.Kind == "pov")
+            {
+                // settings changed before the member answered about earlier ones: one question about all of them, as they are now
+                var f = files.First(f => f.Table == c.File.Table);
+                var (view, options, current) = (c.File.Pov is not null, TableSettings.Parse(c.File.Options, out _), TableSettings.Parse(f.Options, out _));
+                foreach (var (hadView, had) in await conn.QueryAsync<(bool, string?)>("""
+                    SELECT pov IS NOT NULL, options FROM table_update
+                    WHERE cabinet_id = @cabinet AND state IN ('pending', 'asked') AND table_name = @table AND kind = 'pov'
+                    """, new { cabinet, table = f.Table }, tx))
+                {
+                    view |= hadView && f.Pov is not null;
+                    foreach (var name in TableSettings.Parse(had, out _).Keys) options[name] = current.GetValueOrDefault(name);
+                }
+                c = c with { File = With(f, view, options)! };
+            }
             await conn.ExecuteAsync("""
                 UPDATE table_update SET state = 'superseded', decided_at_utc = @now
                 WHERE cabinet_id = @cabinet AND state IN ('pending', 'asked') AND table_name = @table AND (NOT @pov OR kind = @kind)
@@ -215,9 +259,9 @@ public static class TableUpdates
             await conn.ExecuteAsync("""
                 INSERT INTO table_update (cabinet_id, table_name, kind, old_version, rom_id, name, version, authors, script_hash,
                                           backglass_name, backglass_author, backglass_dmd, alt_color, alt_sound, detected_at_utc, owner_user_id,
-                                          pov_mode, pov, script_base, script_diff)
+                                          pov_mode, pov, script_base, script_diff, options)
                 SELECT @cabinet, @Table, @kind, @old, @RomId, @Name, @Version, @Authors, @ScriptHash,
-                       @BackglassName, @BackglassAuthor, @BackglassDmdType, @AltColor, @AltSound, @now, paired_by, @PovMode, @Pov, @ScriptBase, @ScriptDiff
+                       @BackglassName, @BackglassAuthor, @BackglassDmdType, @AltColor, @AltSound, @now, paired_by, @PovMode, @Pov, @ScriptBase, @ScriptDiff, @Options
                 FROM cabinet WHERE id = @cabinet
                 """, p, tx);
         }
@@ -255,9 +299,9 @@ public static class TableUpdates
     }
 
     sealed record FileRow(string CabinetId, string TableName, string? RomId, string? Name, string? Version, string? Authors, string? ScriptHash,
-        string? BackglassName, string? BackglassAuthor, int? BackglassDmd, bool AltColor, bool AltSound, string? PovMode, string? Pov)
+        string? BackglassName, string? BackglassAuthor, int? BackglassDmd, bool AltColor, bool AltSound, string? PovMode, string? Pov, string? Options)
     {
         public TableFile ToFile() => new(TableName, RomId, Name, Version, Authors, ScriptHash, BackglassName, BackglassAuthor, BackglassDmd, AltColor, AltSound,
-            PovMode, Pov);
+            PovMode, Pov, Options: Options);
     }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using PinBot.Contracts;
 
 namespace PinBot.Agent.Discovery;
 
@@ -10,7 +11,7 @@ public sealed record PovInfo(string Mode, string? Settings);
 
 /// <summary>
 /// VPX keeps a table's view in the table's own .ini (next to the .vpx), section [TableOverride], one set of View…
-/// keys per view mode. Only view keys with numbers are read: the file can hold the member's other table options too.
+/// keys per view mode. Only view keys with numbers are read here; the file's other settings: <see cref="TableIni"/>.
 /// Shared on table-update posts (docs/TABLE-UPDATES.md); never used for scoring.
 /// </summary>
 public static class Pov
@@ -73,75 +74,17 @@ public static class Pov
     }
 
     /// <summary>
-    /// The ini's lines with the mode's view replaced: every View… key of that mode under [TableOverride] removed (a
-    /// shared POV holds only what differed from the table's own view, so leftovers would change it), then the new
-    /// lines written right under the section header (or a new section at the end). Everything else stays as it was.
-    /// </summary>
-    internal static List<string> Replace(IReadOnlyList<string> lines, string mode, IReadOnlyList<string> view)
-    {
-        var prefix = Prefixes[mode];
-        var result = new List<string>(lines.Count + view.Count + 2);
-        bool inOverride = false, written = false;
-        foreach (var raw in lines)
-        {
-            var line = raw.Trim();
-            if (line.StartsWith('[') && line.EndsWith(']'))
-            {
-                inOverride = line[1..^1].Trim().Equals("TableOverride", StringComparison.OrdinalIgnoreCase);
-                result.Add(raw);
-                if (inOverride && !written) { result.AddRange(view); written = true; }
-                continue;
-            }
-            var eq = line.IndexOf('=');
-            if (inOverride && eq > 0 && line[..eq].Trim().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            result.Add(raw);
-        }
-        if (!written && view.Count > 0)
-        {
-            if (result.Count > 0 && result[^1].Trim().Length > 0) result.Add("");
-            result.Add("[TableOverride]");
-            result.AddRange(view);
-        }
-        return result;
-    }
-
-    /// <summary>Lines a VPin accepts for the mode: "View… = number" only, whatever the server sent.</summary>
-    internal static List<string>? Validate(string content, string mode)
-    {
-        if (!Prefixes.TryGetValue(mode, out var prefix)) return null;
-        var lines = content.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (lines.Length > MaxKeys) return null;
-        var view = new List<string>();
-        foreach (var l in lines)
-        {
-            var eq = l.IndexOf('=');
-            if (eq <= 0) return null;
-            var key = l[..eq].Trim();
-            var value = l[(eq + 1)..].Trim();
-            if (!key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || key.Length > 40 || !key.All(char.IsAsciiLetterOrDigit)) return null;
-            if (value.Length > 24 || !double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return null;
-            view.Add($"{key} = {value}");
-        }
-        return view;
-    }
-
-    /// <summary>
     /// Writes a shared view into the table's .ini (a copy of the old file is kept in PinBot's folder first). Returns
     /// the table's view before and after, or throws <see cref="InvalidDataException"/> with the reason it refused.
     /// </summary>
     public static (string? Previous, string? Now) Install(string vpxPath, string mode, string content, string backupDir)
     {
-        var view = Validate(content, mode) ?? throw new InvalidDataException("the shared view isn't a plain list of view settings");
-        var ini = PathFor(vpxPath);
-        var previous = Read(vpxPath, mode)?.Settings;
-        if (view.Count == 0 && !File.Exists(ini)) return (previous, previous); // the table's own view already: nothing to write
-        if (File.Exists(ini))
-        {
-            Directory.CreateDirectory(backupDir);
-            File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
-        }
-        Edit(ini, lines => Replace(lines, mode, view));
-        return (previous, Read(vpxPath, mode)?.Settings);
+        var view = TableSettings.FromPov(mode, content);
+        if (TableSettings.ViewOf(mode) is not { } name || view is null && content.Trim().Length > 0)
+            throw new InvalidDataException("the shared view isn't a plain list of view settings");
+        // the mode's whole view: a shared POV holds only what differed from the table's own, so leftovers would change it
+        var (before, after) = TableIni.Install(vpxPath, new Dictionary<string, string?> { [name] = view }, backupDir);
+        return (TableSettings.ToPov(name, before[name]), TableSettings.ToPov(name, after[name]));
     }
 
     /// <summary>Rewrites a table's .ini (or makes it), keeping its line breaks and byte order mark; swapped in whole.</summary>
@@ -175,7 +118,7 @@ public static class Pov
             var line = raw.Trim();
             if (line.Length == 0 || line[0] is ';' or '#') continue;
             if (line[0] == '[' && line.EndsWith(']')) { section = line[1..^1].Trim(); continue; }
-            var i = line.IndexOf('=');
+            var i = TableSettings.EqualsAt(line);
             if (i > 0) yield return (section, line[..i].Trim(), line[(i + 1)..]);
         }
     }

@@ -1,8 +1,8 @@
 # Table updates
 
 Status (2026-11-06): build steps 1–5 are implemented (see [Build order](#build-order)), and so are shared POVs and
-script fixes from the later phase, each tested between two real VPins. Settings sync is still design only. For
-players: [SHARING.md](SHARING.md).
+script fixes from the later phase, each tested between two real VPins. Table settings (options and volume levels) are
+shared with POVs since 2026-12-23. For players: [SHARING.md](SHARING.md).
 
 When a member installs or updates a table on their VPin, PinBot can tell the community: who updated what, to which
 version, with links to where the table, backglass and ROM come from. Agreed 2026-11-04.
@@ -245,7 +245,7 @@ script fixes come after, as a [later phase](#later-phase-shared-povs-settings-an
 
 ## Later phase: shared POVs, settings and script fixes
 
-Not part of steps 1–5. POVs and script fixes are built; settings sync is design only. Same goal: help everyone run the same setup.
+Not part of steps 1–5. POVs, script fixes and table settings are built. Same goal: help everyone run the same setup.
 It builds on step 4–5's exact identification of each member's table file. Everything shared here is posted in the setups
 channel (later perhaps a forum, one thread per game; see [Channels](#channels)).
 
@@ -256,7 +256,7 @@ is posted. Status: built, and tested on a real VPin (2026-11-04: X-Files, cabine
 
 - **What a POV is here:** VPX keeps a table's view in the table's own `.ini` (next to the `.vpx`), section
   `[TableOverride]`, one set of `View…` keys per view mode: desktop (`ViewDT…`), cabinet (`ViewCab…`) and full single
-  screen (`ViewFSS…`). The same file can also hold the member's other table options; only view keys are ever read.
+  screen (`ViewFSS…`). The same file can also hold the member's other table options; those travel as [table settings](#table-settings-options-and-volume-levels-built).
 - **Desktop vs cabinet:** a VPin runs in one mode (`BGSet` under `[Player]` in VPinballX.ini: 0 desktop, 1 cabinet,
   2 FSS). The agent reads only that mode's view keys, and the post says which mode the POV is for. A cabinet POV is
   never offered as a desktop one, and a VPin switching mode is not announced as a POV change.
@@ -307,10 +307,29 @@ Status: built, and tested between two real VPins (2026-11-05: a friend installed
 
 - **Generic by kind:** `setup_install.kind` is `pov` today; script fixes reuse the same queue, checks, report, DM and
   Undo (next section).
-- **Competitions:** camera settings only, so a POV is always fine during a competition. Other table options (which on
-  some tables set difficulty or ball count) are never read, shared or written.
+- **Competitions:** camera settings only, so a POV is always fine during a competition. Table options, which on
+  some tables set difficulty or ball count, are held during one.
 - **Not yet:** comparing the sharer's playfield screen with the member's for window-mode cabinet POVs; subscribing to
   a member's POVs; a legacy `.pov` file.
+
+### Table settings: options and volume levels (built)
+
+Status: built 2026-12-23. What a setting is, and what may be in one, is in one place: `TableSettings` in PinBot.Contracts.
+
+- **What travels:** numbers in `[TableOption]`; numbers in `[TableOverride]` other than views (such as `Difficulty`); and
+  three volume levels in `[Player]`. Each view mode's `View…` lines are one setting, because they only make sense
+  together. Everything else in `[Player]` (screen, player position, graphics) belongs to that VPin and is never read.
+- **Noticed:** the VPin sends them with its table list. A change is a `pov` update holding only what changed, so a
+  member gets one question about a table and one post. The first list from a PinBot that sends them asks nothing.
+  VPX writes six decimals with its own rounding, so values are compared with a tolerance.
+- **The library's own changes ask nothing.** The VPin names the settings that are as the library placed them, and the
+  server skips those.
+- **Posted** under the POV setting. Members who chose to always share POVs were asked once more, because their posts can
+  now hold more than a view.
+- **Installed** as kind `settings` in the same queue, with the same DM and Undo. The table and its version must match.
+  The view mode must match only when a view is in it. The VPin refuses the whole install if one line is not a setting a
+  table can have. Options are refused during a competition on that game. A VPin with an older PinBot says it can't
+  install settings yet.
 
 ### Script fixes (`.vbs`): shared like POVs, installed only on the member's accept (built)
 

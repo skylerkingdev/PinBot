@@ -1,4 +1,5 @@
 using PinBot.Agent.Discovery;
+using PinBot.Contracts;
 
 namespace PinBot.Agent.Tests;
 
@@ -45,21 +46,21 @@ public class PovTests
     {
         var lines = new[] { "; my notes", "[TableOverride]", "ViewCabFOV = 45", "Difficulty = 0.5", "viewcabOldKey = 3", "ViewDTFOV = 50", "", "[Other]", "X = 1" };
         Assert.Equal(["; my notes", "[TableOverride]", "ViewCabMode = 2", "ViewCabScaleX = 1.2", "Difficulty = 0.5", "ViewDTFOV = 50", "", "[Other]", "X = 1"],
-            Pov.Replace(lines, "cabinet", ["ViewCabMode = 2", "ViewCabScaleX = 1.2"]));
-        Assert.Equal(["[Player]", "BGSet = 1", "", "[TableOverride]", "ViewCabMode = 2"], Pov.Replace(["[Player]", "BGSet = 1"], "cabinet", ["ViewCabMode = 2"]));
+            Set(lines, "Mode=2 ScaleX=1.2"));
+        Assert.Equal(["[Player]", "BGSet = 1", "", "[TableOverride]", "ViewCabMode = 2"], Set(["[Player]", "BGSet = 1"], "Mode=2"));
         // undo to the table's own view: the mode's lines removed, nothing added
-        Assert.Equal(["[TableOverride]", "Difficulty = 0.5"], Pov.Replace(["[TableOverride]", "ViewCabFOV = 45", "Difficulty = 0.5"], "cabinet", []));
+        Assert.Equal(["[TableOverride]", "Difficulty = 0.5"], Set(["[TableOverride]", "ViewCabFOV = 45", "Difficulty = 0.5"], null));
+        static List<string> Set(string[] lines, string? view) => TableIni.Replace(lines, new Dictionary<string, string?> { ["TableOverride/ViewCab"] = view });
     }
 
     [Fact]
     public void A_vpin_writes_only_view_settings_of_its_own_mode()
     {
-        Assert.Equal(["ViewCabMode = 2"], Pov.Validate("ViewCabMode = 2\n", "cabinet"));
-        Assert.Empty(Pov.Validate("", "cabinet")!);
-        Assert.Null(Pov.Validate("ViewCabMode = 2\nDifficulty = 1", "cabinet")); // not a view setting: the whole install is refused
-        Assert.Null(Pov.Validate("ViewDTFOV = 50", "cabinet"));                 // another mode's
-        Assert.Null(Pov.Validate("ViewCabMode = 2; del C:", "cabinet"));         // not a number
-        Assert.Null(Pov.Validate("ViewCab Mode = 2", "cabinet"));
+        Assert.Equal("Mode=2", TableSettings.FromPov("cabinet", "ViewCabMode = 2\n"));
+        Assert.Null(TableSettings.FromPov("cabinet", "ViewCabMode = 2\nDifficulty = 1")); // not a view setting: the whole install is refused
+        Assert.Null(TableSettings.FromPov("cabinet", "ViewDTFOV = 50"));                 // another mode's
+        Assert.Null(TableSettings.FromPov("cabinet", "ViewCabMode = 2; del C:"));         // not a number
+        Assert.Null(TableSettings.FromPov("cabinet", "ViewCab Mode = 2"));
     }
 
     [Fact]

@@ -99,13 +99,39 @@ public sealed partial class SessionWatcher(
 
     volatile bool _setupsPending;
 
+    static readonly SetupInstallResult NotNow = new("refused", "a competition on this game is running on this VPin: try again after it ends");
+
+    static bool Competing(TableInfo table)
+    {
+        var now = DateTime.UtcNow;
+        return LocalState.Load().Competitions.Any(c => c.IsActive(now) && (c.Table.Equals(table.TablePath, StringComparison.OrdinalIgnoreCase)
+                                                                           || (table.Rom is not null && c.Rom.Equals(table.Rom, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    /// <summary>
+    /// Shared settings of a table (options, volume, a view), or taking them back. Everything in it must be a setting of
+    /// a table, and a view the one this VPin plays in. Options can set how hard a table is: never during a competition.
+    /// </summary>
+    internal static SetupInstallResult InstallSettings(TableInfo table, SetupInstall s, string? viewMode)
+    {
+        var settings = TableSettings.Parse(s.Content, out var bad);
+        if (bad || settings.Count == 0) return new("refused", "the shared settings aren't a plain list of table settings");
+        if (settings.Keys.Any(n => TableSettings.IsView(n) && !n.Equals(TableSettings.ViewOf(viewMode), StringComparison.OrdinalIgnoreCase)))
+            return new("refused", $"this VPin plays in {viewMode ?? "an unknown"} view mode, not {s.Mode}");
+        if (settings.Keys.Any(TableSettings.IsOption) && Competing(table)) return NotNow;
+        try
+        {
+            var (before, after) = TableIni.Install(table.TablePath, settings, Path.Combine(LocalState.Dir, "setup-backups"));
+            Log.Good($"[setups] {(s.UndoOf is null ? "installed" : "took back")} shared settings for {s.Table}");
+            return new("installed", null, TableSettings.Text(before), TableSettings.Text(after));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new("refused", ex.Message); }
+    }
+
     /// <summary>A script fix, or taking one back: never while a competition on that game is running here.</summary>
     static SetupInstallResult InstallFix(TableInfo table, SetupInstall s)
     {
-        var now = DateTime.UtcNow;
-        if (LocalState.Load().Competitions.Any(c => c.IsActive(now) && (c.Table.Equals(table.TablePath, StringComparison.OrdinalIgnoreCase)
-                                                                        || (table.Rom is not null && c.Rom.Equals(table.Rom, StringComparison.OrdinalIgnoreCase)))))
-            return new("refused", "a competition on this game is running on this VPin: try again after it ends");
+        if (Competing(table)) return NotNow;
         try
         {
             if (s.UndoOf is { } undo)
@@ -125,9 +151,9 @@ public sealed partial class SessionWatcher(
     }
 
     /// <summary>
-    /// With no VPX open: installs the shared POVs a member chose for this VPin (docs/TABLE-UPDATES.md), each only
-    /// into the table and view mode it was checked for, and tells the server what happened. The VPin checks everything
-    /// again itself: the server is never trusted to write anything but view settings.
+    /// With no VPX open: installs the shared POVs, settings and fixes a member chose for this VPin
+    /// (docs/TABLE-UPDATES.md), each only into the table and view mode it was checked for, and tells the server what
+    /// happened. The VPin checks everything again itself: the server is never trusted to write anything else.
     /// </summary>
     async Task MaybeInstallSetupsAsync(CancellationToken ct)
     {
@@ -145,9 +171,10 @@ public sealed partial class SessionWatcher(
             // the copy whose description the server has (the preferred one when several VPX installs have the table)
             var table = Inventory.SharedByName(_tables).FirstOrDefault(g => g[0].Name.Equals(s.Table, StringComparison.OrdinalIgnoreCase))?[0];
             SetupInstallResult result;
-            if (s.Kind is not ("pov" or "fix")) result = new("refused", $"this PinBot can't install a {s.Kind} yet");
+            if (s.Kind is not ("pov" or "fix" or "settings")) result = new("refused", $"this PinBot can't install a {s.Kind} yet");
             else if (table is null || !File.Exists(table.TablePath)) result = new("refused", "the table isn't on this VPin any more");
             else if (s.Kind == "fix") result = InstallFix(table, s);
+            else if (s.Kind == "settings") result = InstallSettings(table, s, inst.ViewMode);
             else if (inst.ViewMode is not { } mode || mode != s.Mode) result = new("refused", $"this VPin plays in {inst.ViewMode ?? "an unknown"} view mode, not {s.Mode}");
             else
             {

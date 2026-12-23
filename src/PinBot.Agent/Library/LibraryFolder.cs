@@ -199,6 +199,7 @@ public static class LibraryFolder
             }
             var files = new List<LibraryFile>();
             LibraryLevels? levels;
+            IReadOnlyDictionary<string, string>? settings;
             void Add(string role, string file, string? place = null)
             {
                 if (!File.Exists(file)) return;
@@ -221,7 +222,7 @@ public static class LibraryFolder
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".directb2s"));
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".vbs"));
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
-                levels = TableLevels.ForList(TableLevels.Read(Path.ChangeExtension(vpx, ".ini")));
+                (levels, settings) = TableSettings.ForList(Discovery.TableIni.Read(Path.ChangeExtension(vpx, ".ini")));
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");
@@ -234,7 +235,7 @@ public static class LibraryFolder
                 }
             }
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
-            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels));
+            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings));
         }
         // playlist files belong to no table; PinBot never reads what is in them
         var loose = new List<LibraryFile>();

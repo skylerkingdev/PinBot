@@ -70,7 +70,7 @@ About 45 minutes, once:
 | `/pinbot end` | End a challenge you started |
 | `/pinbot guest` | Let a friend without Discord score with their own initials for 24 hours |
 | `/pinbot pair` | Connect your VPin |
-| `/pinbot updates` | Whether PinBot shares the tables, views (POVs) and script fixes you change |
+| `/pinbot updates` | Whether PinBot shares the tables, views (POVs), settings and script fixes you change |
 | `/pinbot library` | Follow your community's table library, if it has one, and see whether your VPin is up to date |
 | `/pinbot volume` | Set how loud your tables are, all at once or one by one |
 | `/pinbot help` | How PinBot works |

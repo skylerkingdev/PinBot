@@ -28,7 +28,12 @@ public sealed record TableFile(
     // the script changed and the version didn't: the script hash it changed from, and the changed lines (unified diff)
     string? ScriptBase = null, string? ScriptDiff = null,
     // the file is as the library placed it (docs/LIBRARY.md): the server starts no question and no post for it
-    bool FromLibrary = false);
+    bool FromLibrary = false,
+    // the table's options and volume levels (TableSettings.Text without the view); null: a PinBot that doesn't say, or
+    // could not read them now
+    string? Options = null,
+    // the names of the settings (the view's too) that are as the library set them: not changes of the member's own
+    string? Placed = null);
 
 /// <summary>
 /// Replaces the cabinet's whole inventory. <see cref="Files"/> (newer agents) lists every table file, including tables
@@ -72,12 +77,13 @@ public static class LibraryVPin
 
 /// <summary>Something a member chose to install on this VPin from another member's share. Kind "pov": <paramref name="Content"/>
 /// is the view keys for <paramref name="Mode"/> ("" puts the table's own view back).
+/// Kind "settings": <paramref name="Content"/> is <see cref="TableSettings"/> text, options and volume levels, and the view for <paramref name="Mode"/> if any.
 /// Kind "fix": <paramref name="Content"/> is a unified diff from script <paramref name="Base"/> to <paramref name="Target"/>.
 /// An undo names the install it takes back (<paramref name="UndoOf"/>).</summary>
 public sealed record SetupInstall(long Id, string Kind, string Table, string? Mode, string Content, string? Base = null, string? Target = null,
     long? UndoOf = null);
 
-/// <summary>What the VPin did: "installed" or "refused" (with why), and the table's view before and after.</summary>
+/// <summary>What the VPin did: "installed" or "refused" (with why), and the table's view, settings or script before and after.</summary>
 public sealed record SetupInstallResult(string State, string? Detail = null, string? Previous = null, string? Now = null);
 
 /// <summary>A table started (the cabinet is busy, not offline) or no table runs any more.</summary>

@@ -117,7 +117,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         return Discovery.Inventory.SharedByName(tables).Select(copies => copies[0]).Select(t => new TableFile(
                 Path.GetFileNameWithoutExtension(t.TablePath), t.Rom, t.Meta?.Name, t.Meta?.Version, t.Meta?.Authors, t.Meta?.ScriptHash,
                 t.Backglass?.Name, t.Backglass?.Author, t.Backglass?.DmdType, t.AltColor, t.AltSound, t.Pov?.Mode, t.Pov?.Settings, t.Change?.Base, t.Change?.Diff,
-                FromLibrary: placed?.FromLibrary(t.TablePath) == true))
+                FromLibrary: placed?.FromLibrary(t.TablePath) == true, Options: t.Options, Placed: placed?.PlacedSettings(t)))
             .ToList();
     }
 

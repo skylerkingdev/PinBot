@@ -337,7 +337,7 @@ ALTER TABLE table_update ADD CONSTRAINT table_update_kind_check CHECK (kind IN (
 ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS base text;
 ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS target text;
 ALTER TABLE setup_install DROP CONSTRAINT IF EXISTS setup_install_kind_check;
-ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix'));
+ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix', 'settings')); -- 'settings': v31
 ALTER TABLE member_pref ADD COLUMN IF NOT EXISTS share_fixes text NOT NULL DEFAULT 'ask' CHECK (share_fixes IN ('ask', 'always', 'never'));
 
 -- v25: Library, step 1 (docs/LIBRARY.md). Off until a manager picks the curator's VPin (setting library_curator).
@@ -432,3 +432,15 @@ CREATE INDEX IF NOT EXISTS volume_change_cabinet ON volume_change (cabinet_id);
 -- put back from a backup, a new change is still above what was noted before.
 ALTER TABLE volume_change ALTER COLUMN id SET DEFAULT setval('volume_change_id_seq',
     greatest(nextval('volume_change_id_seq'), (extract(epoch FROM clock_timestamp()) * 1000000)::bigint));
+
+-- v31: table settings (docs/TABLE-UPDATES.md): each table file's options and volume levels (NULL: its VPin never said).
+-- A change of them is a 'pov' update like a changed view; the update holds only what changed (pov NULL: not the view).
+-- A member who chose to always share POVs chose that for views alone, so they are asked again, once.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema() AND table_name = 'table_file' AND column_name = 'options') THEN
+        UPDATE member_pref SET share_povs = 'ask' WHERE share_povs = 'always';
+    END IF;
+END $$;
+ALTER TABLE table_file ADD COLUMN IF NOT EXISTS options text;
+ALTER TABLE table_update ADD COLUMN IF NOT EXISTS options text;

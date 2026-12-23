@@ -136,7 +136,7 @@ public class TableMetadataTests
         var files = AgentSync.Files(tables).OrderBy(f => f.Table).ToList();
         Assert.Equal(2, files.Count);
         Assert.Equal(new TableFile("24", "twenty4_150", "24", "2.4.1", "RobbyKingPin", TableMetadata.HashScript("Const cGameName = \"twenty4_150\""),
-            "24", "HauntFreaks", 3, AltColor: true, AltSound: false), files[0]);
+            "24", "HauntFreaks", 3, AltColor: true, AltSound: false, Options: ""), files[0]); // "": it has none, which is not the same as not knowing
         Assert.Equal("Old EM", files[1].Table);
         Assert.Null(files[1].RomId);
         Assert.Null(files[1].Version);
