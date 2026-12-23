@@ -146,10 +146,11 @@ public static class Endpoints
             // the library's part comes from memory (no query): off, or a VPin with no part in it, gets 0 and no role
             var lib = library.Current;
             var role = lib.RoleOf(ctx.CabinetId());
-            return Results.Ok(new AgentCompetitionsResponse(now, await Competitions.ForCabinetAsync(conn, ctx.CabinetId(), now, options.UploadGrace), version,
+            var (current, ended) = await Competitions.ForCabinetAsync(conn, ctx.CabinetId(), now, options.UploadGrace);
+            return Results.Ok(new AgentCompetitionsResponse(now, current, version,
                 AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now),
                 role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId()),
-                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), lib)));
+                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), lib), ended));
         });
 
         // the Library (docs/LIBRARY.md): its own addresses, 404 while it is off

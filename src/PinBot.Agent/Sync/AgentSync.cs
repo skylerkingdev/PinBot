@@ -138,7 +138,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     /// <summary>How many shared setups (POVs) wait to be installed here, as of the last answer from the server.</summary>
     public int PendingSetups { get; private set; }
 
-    /// <summary>The competitions of the last answer, as the server sent them.</summary>
+    /// <summary>The competitions of the last answer, as the server sent them, with the ones that ended lately: only to show.</summary>
     public IReadOnlyList<AgentCompetition> Offered { get; private set; } = [];
 
     /// <summary>The library's current list number and this VPin's part in it (null: none), as of the last answer from the server.</summary>
@@ -177,7 +177,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
         Volume = resp.Volume;
         ServerOffset = resp.ServerTimeUtc - DateTime.UtcNow;
-        Offered = resp.Competitions;
+        Offered = [.. resp.Competitions, .. resp.Ended ?? []];
         return Map(resp.Competitions, tables);
     }
 
@@ -193,7 +193,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
         Volume = resp.Volume;
-        Offered = resp.Competitions;
+        Offered = [.. resp.Competitions, .. resp.Ended ?? []];
         return (Map(resp.Competitions, tables), resp.Version, resp.LatestRelease);
     }
 

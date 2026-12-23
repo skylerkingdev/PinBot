@@ -8,6 +8,7 @@ namespace PinBot.Agent.Tests;
 /// VPX with its own PinMAME plugin and settings file, next to a registered VPinMAME (the plugin turned off): each table's
 /// NVRAM folder and table come from the settings file that VPX runs with, never from one global folder.
 /// </summary>
+[Collection(PinBotHomeCollection.Name)]
 public class VpxSetupTests
 {
     static readonly Version V109 = new(10, 9, 0), Older = new(10, 8, 1);

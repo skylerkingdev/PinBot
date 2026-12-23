@@ -81,8 +81,9 @@ public sealed record ChallengeAnswer(bool Ok, string Message, bool Ask = false);
 /// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
 /// <param name="LibraryNote">changes when this cabinet should look at the library again (its mode, an answer given in Discord)</param>
 /// <param name="Volume">what its member asked for with /pinbot volume</param>
+/// <param name="Ended">over since less than a day, with final standings: only to show. Apart from the others, so nothing prepares or restores a file for them</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
-    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null);
+    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null, IReadOnlyList<AgentCompetition>? Ended = null);
 
 /// <param name="Level">the volume (0-100) for score files PinBot makes from now on; null: the ROM's own</param>
 /// <param name="Changes">tables to set once, oldest first, sent until the VPin asks with volume=&lt;the highest id it has taken&gt;</param>

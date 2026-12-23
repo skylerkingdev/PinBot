@@ -6,7 +6,7 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Sync;
 
 /// <summary>
-/// competitions.json in PinBot's folder: what runs on this VPin's tables and how it stands, for another program on this
+/// competitions.json in PinBot's folder: what runs on this VPin's tables (or ended there within a day) and how it stands, for another program on this
 /// PC to show (a frontend). PinBot writes it and never reads anything back: a program that wants to start or end a
 /// challenge runs <c>pinbot challenge</c> (docs/VPIN.md). Nothing here is needed for PinBot itself to work.
 /// </summary>

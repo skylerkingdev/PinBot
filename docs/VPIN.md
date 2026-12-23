@@ -170,6 +170,7 @@ PinBot works without any frontend, and it does not know which one you use. A fro
 
 - It reads `%LOCALAPPDATA%\PinBot\competitions.json`. The file names the running competitions, their tables on this
   VPin, when they end, the best five scores and your own place. It also lists the tables a challenge can be started on.
+  A competition that has ended stays in the file for a day with its final standings: `endsUtc` is in the past then.
   PinBot replaces the file when something changes. It holds names as Discord shows them, and no Discord ids.
 - To start or end a challenge it runs `pinbot challenge` and reads the one line of JSON it prints: `ok`, `message`, and
   `ask` when the message is a question. Yes is the same command with `--anyway`.
