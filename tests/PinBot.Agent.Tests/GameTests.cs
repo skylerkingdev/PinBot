@@ -11,7 +11,7 @@ namespace PinBot.Agent.Tests;
 /// competition journal and PinBot's own folder, with VPX processes and PinMAME's saves played by the test.
 /// </summary>
 [Collection(PinBotHomeCollection.Name)]
-public sealed class GameTests : IDisposable
+public sealed partial class GameTests : IDisposable
 {
     readonly string? _homeBefore = Environment.GetEnvironmentVariable("PINBOT_HOME");
 
@@ -40,7 +40,12 @@ public sealed class GameTests : IDisposable
         readonly DateTime _t0 = DateTime.UtcNow;
         public DateTime Now => _t0 + Skew;
 
-        public Rig(bool withScoreFile = true, int tables = 1)
+        /// <summary>One start of a ROM, in place of PinMAME: gets the folder to leave the score file in, and says whether it ran.</summary>
+        public Func<string, CancellationToken, Task<bool>> StartRom = (_, _) => throw new InvalidOperationException("no ROM is to be started here");
+        public string RomZip => Path.Combine(Root, "PinMAME", "roms", "afm_113b.zip");
+
+        /// <param name="rom">the ROM is installed, and a VPX 10.9 with its PinMAME</param>
+        public Rig(bool withScoreFile = true, int tables = 1, bool rom = false)
         {
             NvDir = Directory.CreateDirectory(Path.Combine(Root, "PinMAME", "nvram")).FullName;
             NvPath = Path.Combine(NvDir, "afm_113b.nv");
@@ -51,6 +56,17 @@ public sealed class GameTests : IDisposable
             }
             var tableDir = Directory.CreateDirectory(Path.Combine(Root, "Tables")).FullName;
             Inst = new Installations([], [tableDir], [NvDir], []);
+            if (rom)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(RomZip)!);
+                File.WriteAllText(RomZip, "a ROM");
+                var vpxDir = Path.Combine(Root, "vpx");
+                Directory.CreateDirectory(Path.Combine(vpxDir, "plugins", "pinmame"));
+                File.WriteAllText(Path.Combine(vpxDir, "plugins", "pinmame", "pinmame64.dll"), "");
+                var ini = Path.Combine(vpxDir, "VPinballX.ini");
+                File.WriteAllText(ini, $"[Frontend]\nTableFolders = {tableDir}\n[Plugin.PinMAME]\nPinMAMEPath = {Path.Combine(Root, "PinMAME")}\n");
+                Inst = Inst with { SetupList = [VpxSetups.Resolve(new VpxLaunch(Path.Combine(vpxDir, "VPinballX64.exe"), Ini: ini), new Version(10, 9), new PinMameRegistration(null), "")] };
+            }
             Table = Path.Combine(tableDir, "Attack from Mars.vpx");
             for (int i = 0; i < tables; i++)
             {
@@ -75,6 +91,7 @@ public sealed class GameTests : IDisposable
                 Now = () => Now,
                 SettleStep = TimeSpan.FromMilliseconds(5),
                 AppData = Path.Combine(Root, "AppData"),
+                StartRom = (_, folder, ct) => StartRom(folder, ct),
             };
             Watcher.Attach();
             Nvram.Recover();

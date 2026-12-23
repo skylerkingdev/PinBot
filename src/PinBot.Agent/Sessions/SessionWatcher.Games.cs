@@ -337,8 +337,9 @@ public sealed partial class SessionWatcher
         if (_changed.IsEmpty) return 0;
         var reported = _changed.ToArray();
         foreach (var kv in reported) _changed.TryRemove(kv.Key, out _);
-        // no VPX was seen open: not a game (a file put there by hand, or by PinBot itself)
-        if (_before is not { } before) return 0;
+        // no VPX was seen open: not a game (a file put there by hand, or by PinBot itself), but a competition may have
+        // waited for it
+        if (_before is not { } before) { _tickSoon = true; return 0; }
         var saves = reported.Where(kv => before.Differs(kv.Key) && Path.GetDirectoryName(kv.Key) is { } dir && before.Dirs.Contains(dir, StringComparer.OrdinalIgnoreCase))
             .OrderBy(kv => kv.Value).ToList();
         if (saves.Count == 0) return 0;
@@ -358,7 +359,6 @@ public sealed partial class SessionWatcher
         // when it was saved: the file's own time, unless that is later than the moment PinBot noticed (a share whose clock is ahead)
         var saved = stamp.LastWriteUtc < seenUtc ? stamp.LastWriteUtc : seenUtc;
         var game = new Game("g-" + Guid.NewGuid().ToString("N")[..8], o.Rom, path, saved, _vpx.Count);
-        bool first = !before.Stamps.ContainsKey(path);
 
         var problems = new List<string>();
         if (!whole) problems.Add("the score file kept changing for 30 s after it was saved");
@@ -377,13 +377,6 @@ public sealed partial class SessionWatcher
         if (overwritten is null && o.Diff?.SuspectedReset == true) DetectRejection(game, o, before.Bytes.GetValueOrDefault(path));
         Learn(game);
         Print(game, o, problems, verdict);
-        // the first time a table was open here, during its competition: PinMAME wrote its score file only now, so nothing
-        // played until now could count. Said plainly, so nobody waits for a score that can't come.
-        if (first && LocalState.Load().Competitions.FirstOrDefault(c => SamePath(c.NvPath, path) && c.IsActive(ServerTime(saved))) is { } firstGame)
-        {
-            Log.Warn($"[{game.Id}] {firstGame.Table} was new on this VPin, so these games did not count. From now on your games on it count.");
-            _readinessChanged = true;
-        }
         QueueResults(game, o, problems, verdict);
 
         // from here on this is what the file held before the next game

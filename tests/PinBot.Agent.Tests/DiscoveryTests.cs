@@ -208,13 +208,13 @@ public class NvramLocationTests
         Assert.True(t.Supported);
         Assert.Equal(NvState.NotCreatedYet, t.NvState);
         Assert.False(t.Eligible);
-        Assert.Contains("start it once", t.Problem);
+        Assert.Equal("no score file yet, and its ROM was not found: start the table once", t.Problem);
     }
 
     [Theory]
     [InlineData("afm_113b.zip")]
     [InlineData("afm.zip")] // a merged set: the family's zip holds every revision
-    public void A_table_never_played_here_is_eligible_when_its_ROM_is_installed_and_its_one_folder_is_certain(string zip)
+    public void A_table_without_a_score_file_is_eligible_when_its_ROM_can_be_started_and_its_one_folder_is_certain(string zip)
     {
         var (vpx, _) = Table();
         File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Const cGameName = \"afm_113b\"");
@@ -222,14 +222,23 @@ public class NvramLocationTests
         var nvram = Directory.CreateDirectory(Path.Combine(pinmame, "nvram")).FullName;
         Directory.CreateDirectory(Path.Combine(pinmame, "roms"));
         File.WriteAllBytes(Path.Combine(pinmame, "roms", zip), [0x50, 0x4B]);
-        var t = Inventory.Describe(vpx, Inst(nvram), TestData.Maps, new LocalState());
+        var without = Inventory.Describe(vpx, Inst(nvram), TestData.Maps, new LocalState());
+        Assert.False(without.Eligible); // no VPX found, so no PinMAME to start it with
+        Assert.Contains("start the table once", without.Problem);
+
+        var exe = Path.Combine(TestData.TempDir(), "VPinballX64.exe");
+        var dll = Path.Combine(Path.GetDirectoryName(exe)!, "plugins", "pinmame", "pinmame64.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+        File.WriteAllText(dll, "");
+        var inst = Inst(nvram) with { SetupList = [new VpxSetup(new VpxLaunch(exe), new System.Version(10, 9), null, true, nvram, "test", [], null)] };
+        var t = Inventory.Describe(vpx, inst, TestData.Maps, new LocalState());
         Assert.Equal(NvState.NotCreatedYet, t.NvState);
-        Assert.True(t.NeverPlayed);
+        Assert.Equal(new Nvram.RomJob("afm_113b", Path.Combine(pinmame, "roms"), dll), t.Start);
         Assert.True(t.Eligible);
         Assert.Equal(Path.Combine(nvram, "afm_113b.nv"), t.NvPath);
         Assert.Equal("", t.Problem);
 
-        // its competition waits for the file: nothing is prepared, and nothing is written, until a game has made one
+        // its competition waits for the file: nothing is prepared, and nothing is written, until there is one
         var now = new DateTime(2026, 10, 12, 12, 0, 0, DateTimeKind.Utc);
         var journal = TestData.TempDir();
         var coordinator = new Nvram.NvramCoordinator(journal, TestData.Maps, _ => true, () => now);
@@ -238,7 +247,7 @@ public class NvramLocationTests
         Assert.Empty(coordinator.LoadEntries());
         Assert.False(File.Exists(t.NvPath));
 
-        // the first game made the file: from here it is a competition table like any other, and that file comes back at the end
+        // the file is there (made by PinBot, or by a game): from here it is a competition table like any other, and that file comes back at the end
         var fresh = TestData.Nv("afm_113b");
         File.WriteAllBytes(t.NvPath!, fresh);
         coordinator.Tick([comp]);

@@ -247,6 +247,7 @@ public sealed partial class SessionWatcher(
         // file, and only a file that was saved a moment ago is touched then
         if (nvram is null || (_vpx.Count == 0 && now - _lastExit < QuietPeriod) || (!_tickSoon && now < _nextTick)) return;
         _tickSoon = false;
+        _romsToStart = true; // what an unfinished competition held back may go on now
         var comps = LocalState.Load().Competitions;
         nvram.Tick(comps);
         _readinessChanged = true;
@@ -337,10 +338,7 @@ public sealed partial class SessionWatcher(
         });
         if (!changed) return;
         foreach (var c in applied.Where(c => !before.Contains(c.Id)))
-        {
             Log.Info($"[sync] competition {c.Id}: {c.Table} ({c.Rom}) until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}");
-            if (!File.Exists(c.NvPath)) Log.Warn($"[sync] competition {c.Id}: {c.Table} has not been played on this VPin yet. {TableInfo.StartOnce}");
-        }
         _tickSoon = true;
         _readinessChanged = true;
         Wake();
@@ -410,8 +408,6 @@ public sealed partial class SessionWatcher(
                 // shown on the leaderboard card to everyone: what it means for them; the technical reason stays in this PC's log
                 Nvram.CompState.Refused => (CompetitionStates.Refused, "this table's ROM can't be used for competitions yet"),
                 Nvram.CompState.NeedsRecovery => (CompetitionStates.Refused, "needs a check on that VPin (pinbot status)"),
-                // the card names this VPin with what to do: PinMAME writes the score file when the table is closed
-                null when !File.Exists(c.NvPath) => (CompetitionStates.Waiting, CompetitionStates.NeverPlayed),
                 _ => (CompetitionStates.Waiting, NoVpx() ? "preparing" : "waiting for Visual Pinball to be closed there"),
             };
             // a cabinet with several revisions of the game is ready once one of them is
@@ -638,8 +634,60 @@ public sealed partial class SessionWatcher(
         }
         scriptCache?.Save();
         _tables = list;
+        _romsToStart = true;
         if (changed) _inventorySent = _inventoryAsked = false; // goes to the server at the next step that may send it (InventoryDue)
     }
+
+    /// <summary>Starts a ROM once, in a folder of its own (a test's own instead of PinMAME).</summary>
+    internal Func<Nvram.RomJob, string, CancellationToken, Task<bool>> StartRom { get; init; } = Nvram.RomStart.InOwnProcessAsync;
+
+    Nvram.RomPreparer Roms => field ??= new(StartRom, NoVpx);
+    internal Task RomsStarting => Roms.Work;
+
+    /// <summary>A table without a score file may be here: looked at while no VPX is open, until there is none left to start.</summary>
+    volatile bool _romsToStart = true;
+
+    /// <summary>
+    /// With no VPX open: puts the first score files that are finished in place, then has the ROMs of the other tables
+    /// without one started in the background. From then on such a table is like any other: its file is there before
+    /// its first game, so nothing in it is ever read as played, and a competition prepares it as usual.
+    /// </summary>
+    void PrepareRoms(CancellationToken ct)
+    {
+        if (nvram is null || !Quiet) return;
+        foreach (var (job, file) in Roms.Done.ToArray())
+        {
+            Roms.Done.TryRemove(job, out _);
+            if (file is null)
+            {
+                Log.Warn($"[roms] {job.Rom} could not be started to make its score file (is its ROM complete?): start its table once");
+                LocalState.Update(s => { s.RomsNotStarted[job.Rom] = job.Files(); });
+            }
+            foreach (var t in _tables.Where(t => t.Start == job))
+            {
+                _tablesToRead[t.TablePath] = 0;
+                try { if (file is not null && nvram.Create(job.Rom, t.NvPath!, file)) Log.Good($"[roms] {t.Name}: score file prepared ({job.Rom})"); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warn($"[roms] {t.Name}: its score file could not be put in place: {ex.Message}");
+                    _notPlaced.Add(t.NvPath!);
+                }
+            }
+            _tickSoon = true; // a competition may be waiting for it
+        }
+        if (!_romsToStart || !Roms.Work.IsCompleted || Roms.Broken || !_tablesToRead.IsEmpty) return;
+        var jobs = _tables.Where(t => t.Start is not null && t.NeedsVpx is null && !_notPlaced.Contains(t.NvPath!) && nvram.Lacks(t.Rom!, t.NvPath!))
+            .Select(t => t.Start!).ToHashSet();
+        if (jobs.Count == 0) _romsToStart = false;
+        else if (NoVpx())
+        {
+            Log.Info($"[roms] preparing the score file of {Plural.Of(jobs.Count, "ROM")} in the background");
+            Roms.Begin(jobs, Wake, ct);
+        }
+    }
+
+    /// <summary>Score files that could not be written: not tried again until PinBot is started again.</summary>
+    readonly HashSet<string> _notPlaced = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// While tables keep changing (the library places one after another), the table list goes to the server at most
@@ -760,6 +808,7 @@ public sealed partial class SessionWatcher(
             }
         }
         await watching;
+        await Roms.Work; // the ROMs being started are ended with it
     }
 
     /// <summary>What is done each time the loop wakes. Returns how many games ended.</summary>
@@ -787,6 +836,8 @@ public sealed partial class SessionWatcher(
         CheckRoots();
         Rediscover();
         RefreshTables();
+        PrepareRoms(ct);
+        RefreshTables(); // those that just got their score file
         InventoryDue();
         await MaybeSyncAsync(now: false, ct);
         RemovePluginLeftovers();

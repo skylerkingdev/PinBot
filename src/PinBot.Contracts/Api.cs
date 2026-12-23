@@ -81,12 +81,6 @@ public static class CompetitionStates
     public const string Ready = "ready", Waiting = "waiting", Refused = "refused";
 
     /// <summary>
-    /// Detail of a waiting cabinet whose table has no score file yet, at the one place it can be. The card names such
-    /// cabinets on one line that says what to do, and drops each once its file is there.
-    /// </summary>
-    public const string NeverPlayed = "never played";
-
-    /// <summary>
     /// Inventory reason for a ROM that reset its high scores on a competition file on that cabinet: the card shows the
     /// cabinet as unable to run the game there, rather than leaving it out silently.
     /// </summary>

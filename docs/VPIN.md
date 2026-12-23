@@ -39,7 +39,7 @@ PinBot works with several VPX installs side by side. For each VPX it reads the s
 
 PinBot does not depend on one layout. For each table it lists every folder its high scores could be in: the table's own `pinmame` folder, the folder in VPX's settings, and the folder of an installed VPinMAME. Whatever is not there is simply left out. When several are left, the first game you play shows which one it is, and PinBot remembers that. A competition only ever touches a file PinBot is sure about. If it is not sure about one table, only that table waits, never the others.
 
-A table you have never played can still be in a competition when its ROM is installed and its high scores have one certain place. Its score file is created when you close the table, not when a game ends. So nothing you play the first time the table is open counts. Start it once, wait until it shows its attract mode, then quit. Every game after that counts. PinBot says this in its window, and the competition card names your VPin until it is done.
+A new table is ready for your first game. PinMAME gives a table its score file only once its ROM has run, and many ROMs need two starts before they work. PinBot does that for you: while Visual Pinball is closed, it starts the ROM twice in the background, without a window or sound, and puts the finished score file in place. It takes under a minute for a table, and longer when many are new. It stops the moment you open Visual Pinball and carries on later. A score file that is already there is never replaced. If a ROM can't be started, for example because its zip is incomplete, `pinbot scan` says so: start that table once yourself.
 
 When you move or rename your table folder, or give each table a folder of its own, PinBot keeps what it learned. It finds each table again by its file name and its ROM. A table on a drive that is unplugged is left alone. If you move a table to another drive while it is in a competition, PinBot cannot be certain the score file there is the one it prepared. It then changes nothing, keeps your own scores in `%LOCALAPPDATA%\PinBot\nvram-kept`, and leaves that one table out. `pinbot status` says so. To put it right, rename the table's `.nv` (so it is not lost) and copy the kept file to its name. The same goes for a copy of a table made during its competition and played on. Moving or renaming on the same drive is followed by itself. PinBot looks in the table folders VPX names and in a `Tables` folder next to VPX, up to three folders deep. A table anywhere else is known after its first game.
 
@@ -153,6 +153,7 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
   dropped after 30 days)
 - `setup-backups\`: the `.ini` or `.vbs` each install replaced, so Undo can put it back
 - `fixes.json`: the script fixes installed on this VPin
+- `rom-start\`: there only while PinBot prepares new tables
 - `update\`, `crashes.txt`, `tables-cache.json`: PinBot's own bookkeeping
 
 ### Files it writes for a shared POV or fix
