@@ -135,6 +135,18 @@ public static class Pov
         var ini = PathFor(vpxPath);
         var previous = Read(vpxPath, mode)?.Settings;
         if (view.Count == 0 && !File.Exists(ini)) return (previous, previous); // the table's own view already: nothing to write
+        if (File.Exists(ini))
+        {
+            Directory.CreateDirectory(backupDir);
+            File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
+        }
+        Edit(ini, lines => Replace(lines, mode, view));
+        return (previous, Read(vpxPath, mode)?.Settings);
+    }
+
+    /// <summary>Rewrites a table's .ini (or makes it), keeping its line breaks and byte order mark; swapped in whole.</summary>
+    internal static void Edit(string ini, Func<IReadOnlyList<string>, List<string>> change)
+    {
         string[] lines = [];
         var bom = false;
         var newline = "\r\n";
@@ -146,17 +158,14 @@ public static class Pov
             if (!text.Contains("\r\n") && text.Contains('\n')) newline = "\n";
             lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
             if (lines is [.., ""]) lines = lines[..^1]; // the final line break
-            Directory.CreateDirectory(backupDir);
-            File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
         }
-        var output = string.Join(newline, Replace(lines, mode, view)) + newline;
+        var output = string.Join(newline, change(lines)) + newline;
         var tmp = ini + ".pinbot-tmp";
         File.WriteAllText(tmp, output, new System.Text.UTF8Encoding(bom));
         File.Move(tmp, ini, overwrite: true);
-        return (previous, Read(vpxPath, mode)?.Settings);
     }
 
-    static IEnumerable<(string Section, string Key, string Value)> Entries(IEnumerable<string> lines)
+    internal static IEnumerable<(string Section, string Key, string Value)> Entries(IEnumerable<string> lines)
     {
         var section = "";
         foreach (var raw in lines)

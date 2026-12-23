@@ -45,7 +45,22 @@ public static class LibraryRoles
 public sealed record LibraryFile(string Role, string Place, long Size, string Sha256);
 
 /// <summary>One table of the library and the files that belong to it.</summary>
-public sealed record LibraryTable(string Name, IReadOnlyList<LibraryFile> Files);
+/// <param name="Levels">how loud the curator has set this table; left out of the text when they set nothing</param>
+public sealed record LibraryTable(string Name, IReadOnlyList<LibraryFile> Files,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    LibraryLevels? Levels = null);
+
+/// <summary>
+/// A table's own volume settings in VPX (its <c>.ini</c>). Null: not set, so VPX plays that part at its full level.
+/// A PinBot from before this ignores them.
+/// </summary>
+/// <param name="Rom">the ROM's sound, 1 = as it is (0 to 2)</param>
+/// <param name="Playfield">sounds from the playfield, in percent</param>
+/// <param name="Backglass">sounds from the backglass, in percent</param>
+public sealed record LibraryLevels(
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? Rom = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? Playfield = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] double? Backglass = null);
 
 /// <summary>Everything in the library, as the curator's VPin found it.</summary>
 /// <param name="Files">files that belong to no table (playlists); left out of the text when there are none</param>
