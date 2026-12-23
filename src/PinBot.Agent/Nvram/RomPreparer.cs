@@ -10,9 +10,9 @@ namespace PinBot.Agent.Nvram;
 ///
 /// Only while no VPX is open: when one opens, what is running ends within a second and is thrown away.
 /// </summary>
-sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> start, Func<bool> noVpx)
+sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> start, Func<bool> noVpx, Scoring.MemoryMaps maps)
 {
-    const int GoodStarts = 2, MostStarts = 4; // a start that failed is tried again, twice at most
+    const int GoodStarts = 2, MostStarts = 4; // a start that failed, or left an unfinished file, is followed by another
     static readonly int AtOnce = Math.Clamp(Environment.ProcessorCount / 2, 1, 3);
     static string Folder => Path.Combine(LocalState.Dir, "rom-start");
 
@@ -22,8 +22,8 @@ sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> sta
     /// <summary>The ROMs being started; completed when none is.</summary>
     public Task Work { get; private set; } = Task.CompletedTask;
 
-    /// <summary>PinBot's own folder could not be written (a full disk): not tried again until PinBot is started again.</summary>
-    public bool Broken { get; private set; }
+    /// <summary>PinBot's own folder could not be written (a full disk): the watch loop says when to try again.</summary>
+    public bool Broken { get; set; }
 
     /// <summary>Starts these ROMs. <paramref name="finished"/> is called after each. What a VPX cut short is not in <see cref="Done"/>: ask again.</summary>
     public void Begin(IReadOnlyCollection<RomJob> jobs, Action finished, CancellationToken ct) =>
@@ -57,7 +57,7 @@ sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> sta
         Directory.CreateDirectory(Path.Combine(dir, "nvram"));
         Directory.CreateDirectory(Path.Combine(dir, "cfg"));
         for (int tries = 0, good = 0; tries < MostStarts; tries++)
-            if (await start(job, dir, ct) && File.Exists(nv) && ++good == GoodStarts) return await File.ReadAllBytesAsync(nv, ct);
+            if (await start(job, dir, ct) && File.Exists(nv) && ++good >= GoodStarts && await File.ReadAllBytesAsync(nv, ct) is var file && Scoring.HighScoreReader.Finished(maps, job.Rom, file)) return file;
         return null;
     }
 

@@ -410,7 +410,7 @@ public sealed partial class SessionWatcher(
                 // shown on the leaderboard card to everyone: what it means for them; the technical reason stays in this PC's log
                 Nvram.CompState.Refused => (CompetitionStates.Refused, "this table's ROM can't be used for competitions yet"),
                 Nvram.CompState.NeedsRecovery => (CompetitionStates.Refused, "needs a check on that VPin (pinbot status)"),
-                _ => (CompetitionStates.Waiting, NoVpx() ? "preparing" : "waiting for Visual Pinball to be closed there"),
+                _ => (CompetitionStates.Waiting, !NoVpx() ? "waiting for Visual Pinball to be closed there" : HasScoreFile(c.NvPath) ? "preparing" : "no score file yet: start the table once"),
             };
             // a cabinet with several revisions of the game is ready once one of them is
             if (!states.TryGetValue(id, out var have) || state.Item1 == CompetitionStates.Ready || have.State != CompetitionStates.Ready && state.Item1 == CompetitionStates.Waiting)
@@ -643,7 +643,7 @@ public sealed partial class SessionWatcher(
     /// <summary>Starts a ROM once, in a folder of its own (a test's own instead of PinMAME).</summary>
     internal Func<Nvram.RomJob, string, CancellationToken, Task<bool>> StartRom { get; init; } = Nvram.RomStart.InOwnProcessAsync;
 
-    Nvram.RomPreparer Roms => field ??= new(StartRom, NoVpx);
+    Nvram.RomPreparer Roms => field ??= new(StartRom, NoVpx, maps);
     internal Task RomsStarting => Roms.Work;
 
     /// <summary>A table without a score file may be here: looked at while no VPX is open, until there is none left to start.</summary>
@@ -657,30 +657,41 @@ public sealed partial class SessionWatcher(
     void PrepareRoms(CancellationToken ct)
     {
         if (nvram is null || !Quiet) return;
+        _romsAgain ??= Now() + RomsAgain;
+        if (Now() >= _romsAgain)
+        {
+            // what could not be started or found: a ROM that was repaired or added since says so in no other way
+            _romsAgain = Now() + RomsAgain;
+            foreach (var t in _tables.Where(t => t.NvState == NvState.NotCreatedYet && t.Start is null)) _tablesToRead[t.TablePath] = 0;
+            _notNow.Clear();
+            Roms.Broken = false;
+            _romsToStart = true;
+        }
         foreach (var (job, file) in Roms.Done.ToArray())
         {
             Roms.Done.TryRemove(job, out _);
             if (file is null)
             {
                 Log.Warn($"[roms] {job.Rom} could not be started to make its score file (is its ROM complete?): start its table once");
-                LocalState.Update(s => { s.RomsNotStarted[job.Rom] = job.Files(); });
+                try { LocalState.Update(s => { s.RomsNotStarted[job.Key] = job.Files(); }); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[roms] {ex.Message}"); }
             }
             foreach (var t in _tables.Where(t => t.Start == job))
             {
                 _tablesToRead[t.TablePath] = 0;
+                if (file is null) _notNow.Add(t.NvPath!);
                 try { if (file is not null && nvram.Create(job.Rom, t.NvPath!, AtVolume(job.Rom, t.NvPath!, file))) Log.Good($"[roms] {t.Name}: score file prepared ({job.Rom})"); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     Log.Warn($"[roms] {t.Name}: its score file could not be put in place: {ex.Message}");
-                    _notPlaced.Add(t.NvPath!);
+                    _notNow.Add(t.NvPath!);
                 }
             }
             _tickSoon = true; // a competition may be waiting for it
         }
-        if (!_romsToStart || !Roms.Work.IsCompleted || Roms.Broken || !_tablesToRead.IsEmpty) return;
-        var jobs = _tables.Where(t => t.Start is not null && t.NeedsVpx is null && !_notPlaced.Contains(t.NvPath!) && nvram.Lacks(t.Rom!, t.NvPath!))
-            .Select(t => t.Start!).ToHashSet();
-        if (jobs.Count == 0) _romsToStart = false;
+        if (!_romsToStart || !Roms.Work.IsCompleted || !_tablesToRead.IsEmpty) return;
+        var jobs = _tables.Where(ToPrepare).Select(t => t.Start!).ToHashSet();
+        if (jobs.Count == 0 || Roms.Broken) (_romsToStart, _readinessChanged) = (false, true);
         else if (NoVpx())
         {
             Log.Info($"[roms] preparing the score file of {Plural.Of(jobs.Count, "ROM")} in the background");
@@ -688,8 +699,17 @@ public sealed partial class SessionWatcher(
         }
     }
 
-    /// <summary>Score files that could not be written: not tried again until PinBot is started again.</summary>
-    readonly HashSet<string> _notPlaced = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>How long what failed is left: a full disk, a folder that can't be written, a ROM that did not start.</summary>
+    static readonly TimeSpan RomsAgain = TimeSpan.FromHours(1);
+    DateTime? _romsAgain;
+
+    /// <summary>Score files that could not be made: not tried again before <see cref="_romsAgain"/>.</summary>
+    readonly HashSet<string> _notNow = new(StringComparer.OrdinalIgnoreCase);
+
+    bool ToPrepare(TableInfo t) => t.Start is not null && t.NeedsVpx is null && !_notNow.Contains(t.NvPath!) && nvram!.Lacks(t.Rom!, t.NvPath!);
+
+    /// <summary>Whether a table's score file is there, or PinBot is about to make it.</summary>
+    bool HasScoreFile(string nvPath) => File.Exists(nvPath) || _romsToStart && _tables.Any(t => t.NvPath is not null && SamePath(t.NvPath, nvPath) && ToPrepare(t));
 
     volatile bool _volumesToSet = true;
     DateTime _volumesAgain = DateTime.MaxValue;
@@ -734,6 +754,7 @@ public sealed partial class SessionWatcher(
         _volumesToSet = true;
         Wake();
     }
+
     /// <summary>A first score file with the volume asked for this table or for new ones; as the ROM made it when none is.</summary>
     byte[] AtVolume(string rom, string nvPath, byte[] file)
     {
@@ -790,6 +811,7 @@ public sealed partial class SessionWatcher(
 
     /// <summary>Score files whose volume may not be changed (read-only): not tried again until PinBot is started again.</summary>
     readonly HashSet<string> _volumeDenied = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// While tables keep changing (the library places one after another), the table list goes to the server at most
     /// this often. A change after a quiet stretch still goes at once, and so does the list after a game.

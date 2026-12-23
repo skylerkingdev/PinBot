@@ -629,10 +629,10 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (!Lacks(rom, nvPath) || !mayTouch(nvPath)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(nvPath)!);
             var tmp = nvPath + TempSuffix;
-            WriteDurable(tmp, file, atomic: false);
-            Fault("create.tmp-written");
             try
             {
+                WriteDurable(tmp, file, atomic: false);
+                Fault("create.tmp-written");
                 if (!mayTouch(nvPath)) return; // a VPX started
                 File.Move(tmp, nvPath, overwrite: false); // fails when a file has appeared
                 created = true;

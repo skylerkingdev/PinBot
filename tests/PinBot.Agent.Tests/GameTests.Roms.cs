@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using PinBot.Agent.Discovery;
 using PinBot.Agent.Nvram;
+using PinBot.Agent.Scoring;
 using PinBot.Agent.Sessions;
 
 namespace PinBot.Agent.Tests;
@@ -53,6 +54,75 @@ public sealed partial class GameTests
         await r.Step();
         Assert.Equal(r.Original, r.Live); // and the prepared file comes back at the end
         Assert.Equal(2, starts);
+    }
+
+    [Theory]
+    [InlineData(2, true)]  // a slow PC: two starts ran, and neither came further than the factory settings
+    [InlineData(4, false)] // it never gets further
+    public async Task A_file_the_ROM_has_not_finished_is_never_put_in_place(int blank, bool made)
+    {
+        var r = new Rig(withScoreFile: false, rom: true);
+        int starts = 0;
+        r.StartRom = (folder, _) => { Leave(folder, ++starts <= blank ? new byte[8238] : r.Original); return Task.FromResult(true); };
+        await r.Step();
+        await r.Watcher.RomsStarting;
+        await r.Step();
+        Assert.Equal(made ? 3 : 4, starts);
+        Assert.Equal(made, File.Exists(r.NvPath));
+        if (made) Assert.Equal(r.Original, r.Live);
+        Assert.Equal(made, r.Watcher.Tables[0].Eligible);
+    }
+
+    [Fact]
+    public void A_file_is_finished_when_its_factory_scores_are_there()
+    {
+        var file = TestData.Nv("afm_113b");
+        Assert.True(HighScoreReader.Finished(TestData.Maps, "afm_113b", file));
+        Assert.False(HighScoreReader.Finished(TestData.Maps, "afm_113b", new byte[file.Length]));
+        Assert.True(HighScoreReader.Finished(TestData.Maps, "a_rom_without_a_map", new byte[100]));
+        Assert.True(HighScoreReader.Finished(TestData.Maps, "centaur", new byte[file.Length])); // no initials: its factory table is empty
+        // System 3, blank: it decodes, and only the missing backup copies tell
+        Assert.False(HighScoreReader.Finished(TestData.Maps, "clas1812", new byte[8192]));
+    }
+
+    [Fact]
+    public async Task What_could_not_be_put_in_place_says_so_and_is_tried_again_after_a_while()
+    {
+        var r = new Rig(withScoreFile: false, rom: true);
+        var server = new StatesServer();
+        r.Sync = new Sync.AgentSync(new HttpClient(server) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
+        r.Restart();
+        r.Compete();
+        int starts = 0;
+        r.StartRom = (folder, _) => { starts++; Leave(folder, r.Original); return Task.FromResult(true); };
+        // a folder with the name of the file PinBot writes first
+        var blocked = Directory.CreateDirectory(r.NvPath + ".pinbot-tmp").FullName;
+        async Task Steps() { for (int i = 0; i < 4; i++) { await r.Step(); await r.Watcher.RomsStarting; } }
+        await Steps();
+        Assert.Equal(2, starts);
+        Assert.False(File.Exists(r.NvPath));
+        Assert.Contains("preparing", server.States[0]);
+        Assert.Contains("start the table once", server.States[^1]);
+        Directory.Delete(blocked);
+        await Steps();
+        Assert.Equal(2, starts);
+        r.Skew += TimeSpan.FromMinutes(61);
+        await Steps();
+        Assert.Equal(4, starts);
+        Assert.True(r.HoldsCompetitionFile || File.Exists(r.NvPath));
+    }
+
+    /// <summary>Remembers what was said about competitions; nothing else is asked of it.</summary>
+    sealed class StatesServer : HttpMessageHandler
+    {
+        public readonly List<string> States = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Content is not null && await request.Content.ReadAsStringAsync(ct) is var sent && sent.Contains("\"detail\"")) States.Add(sent);
+            // the competitions stay as the test made them
+            return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
+        }
     }
 
     [Fact]
@@ -151,10 +221,76 @@ public sealed partial class GameTests
 
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(r.RomZip)!, "afm_11.zip"), "the parent it lacked");
         r.StartRom = (folder, _) => { Leave(folder, r.Original); return Task.FromResult(true); };
-        Again();
-        Assert.True(r.Watcher.Tables[0].Eligible);
+        await Steps();
+        Assert.False(File.Exists(r.NvPath));
+        r.Skew += TimeSpan.FromMinutes(61); // nothing reports a repaired ROM: it is looked for now and then
         await Steps();
         Assert.Equal(r.Original, r.Live);
+    }
+
+    [Fact]
+    public void A_failed_start_is_remembered_for_its_ROM_folder_PinMAME_and_release()
+    {
+        var r = new Rig(withScoreFile: false, rom: true);
+        var job = r.Tables[0].Start!;
+        var other = job with { PinMame = Path.Combine(r.Root, "other", "pinmame64.dll") };
+        Assert.NotEqual(job.Key, other.Key);
+        Assert.StartsWith($"{Sync.AutoUpdate.Version} ", job.Files());
+        TableInfo Read(string key, string files)
+        {
+            var s = new LocalState();
+            s.RomsNotStarted[key] = files;
+            return Inventory.Describe(r.Table, r.Inst, TestData.Maps, s);
+        }
+        Assert.Null(Read(job.Key, job.Files()).Start);
+        Assert.NotNull(Read(other.Key, job.Files()).Start);
+        Assert.NotNull(Read(job.Key, "1" + job.Files()).Start); // another release
+
+        // without VPX's PinMAME nothing was tried
+        File.Delete(job.PinMame);
+        Assert.Equal("no score file yet: start the table once", Read(job.Key, "").Problem);
+        // a folder with the ROM's own zip comes before one with only its family's
+        File.Move(r.RomZip, Path.Combine(Path.GetDirectoryName(r.RomZip)!, "afm.zip"));
+        File.WriteAllText(job.PinMame, "");
+        var own = Directory.CreateDirectory(Path.Combine(r.Root, "registered", "roms")).FullName;
+        File.WriteAllText(Path.Combine(own, "afm_113b.zip"), "its own");
+        var inst = r.Inst with { SetupList = [.. r.Inst.Setups, r.Inst.Setups[0] with { RomsDir = own }] };
+        Assert.Equal(own, Inventory.Describe(r.Table, inst, TestData.Maps, new()).Start!.RomDir);
+    }
+
+    [Fact]
+    public async Task A_table_stays_in_its_competition_when_its_score_file_and_its_ROM_are_gone()
+    {
+        var r = new Rig(rom: true);
+        r.Compete();
+        await r.Step();
+        Assert.True(r.HoldsCompetitionFile);
+        File.Delete(r.RomZip);
+        File.Delete(r.NvPath);
+        r.Watcher.TableFileChanged(r.Table);
+        await r.Step();
+        var t = r.Watcher.Tables[0];
+        Assert.Null(t.Start);
+        Assert.True(t.Eligible);
+        var now = DateTime.UtcNow;
+        Assert.Single(Sync.AgentSync.Map([new(7, "afm_113b", "Attack from Mars", ["afm_113b"], now, now.AddHours(1), "active")], r.Watcher.Tables));
+
+        LocalState.Update(s => { s.Competitions = []; });
+        r.Watcher.TableFileChanged(r.Table);
+        await r.Step();
+        Assert.False(r.Watcher.Tables[0].Eligible);
+    }
+
+    [Fact]
+    public async Task A_table_is_read_again_when_its_score_file_appears_without_a_VPX()
+    {
+        var r = new Rig(withScoreFile: false);
+        Assert.False(r.Tables[0].Eligible);
+        await r.Step();
+        File.WriteAllBytes(r.NvPath, r.Original);
+        r.Watcher.ScoreFileChanged(r.NvPath);
+        await r.Step();
+        Assert.True(r.Watcher.Tables[0].Eligible, r.Watcher.Tables[0].Problem);
     }
 
     /// <summary>Real processes that end badly, never end, or are cut short: each is gone when the call returns.</summary>
@@ -167,9 +303,13 @@ public sealed partial class GameTests
         Assert.False(await RomStart.RunAsync(Cmd("exit -1073741819"), limit, default)); // 0xC0000005
         var hangs = new ProcessStartInfo("ping.exe", "-n 60 127.0.0.1");
         var clock = Stopwatch.StartNew();
+        var before = Pings();
+        static HashSet<int> Pings() => [.. Process.GetProcessesByName("ping").Select(p => p.Id)];
         Assert.False(await RomStart.RunAsync(hangs, TimeSpan.FromMilliseconds(300), default));
+        Assert.Empty(Pings().Except(before));
         using var vpx = new CancellationTokenSource(300);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RomStart.RunAsync(hangs, limit, vpx.Token));
+        Assert.Empty(Pings().Except(before));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20));
     }
 
