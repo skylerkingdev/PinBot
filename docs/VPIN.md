@@ -77,7 +77,7 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |
 | `pinbot read FILE.nv` | Decode a ROM's high scores |
 | `pinbot diff BEFORE.nv AFTER.nv` | Compare two NVRAM files |
-| `pinbot challenge start TABLE.vpx HOURS` | Start a challenge on a table, as the member who paired this VPin. `pinbot challenge end ID` ends one they started. Made for other programs: see [For a frontend](#for-a-frontend) |
+| `pinbot challenge start TABLE.vpx HOURS` | Start a challenge on a table, as this VPin's owner. `pinbot challenge end ID` ends one they started. Made for other programs: see [For a frontend](#for-a-frontend) |
 | `pinbot uninstall` | Put back your own high scores, unpair, and stop starting with Windows (also **Remove PinBot** in the Start menu) |
 | `pinbot help` | All commands |
 

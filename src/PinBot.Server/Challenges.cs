@@ -59,16 +59,16 @@ public sealed class Challenges(LeaderboardPublisher publisher, CompetitionChange
 
     static async Task<(string? UserId, string Name)> MemberAsync(NpgsqlConnection conn, string cabinet)
     {
-        var (id, name) = await conn.QuerySingleAsync<(string?, string?)>("""
-            SELECT paired_by, COALESCE((SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = paired_by LIMIT 1), paired_by_name)
-            FROM cabinet WHERE id = @cabinet
+        var (id, name) = await conn.QuerySingleAsync<(string?, string?)>($"""
+            SELECT o.id, COALESCE((SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = o.id LIMIT 1), c.paired_by_name)
+            FROM cabinet c CROSS JOIN LATERAL (SELECT {Players.OwnerOf("c")} AS id) o WHERE c.id = @cabinet
             """, new { cabinet });
         return (id, name ?? id ?? "");
     }
 
     static readonly ChallengeAnswer Nobody = new(false, "PinBot doesn't know whose VPin this is. Pair it again with /pinbot pair in Discord.");
 
-    /// <summary>The member who paired the VPin starts a challenge there. Never as a manager: the VPin can't tell who is standing at it.</summary>
+    /// <summary>The VPin's owner (Players.OwnerOf) starts a challenge there. Never as a manager: the VPin can't tell who is standing at it.</summary>
     public async Task<ChallengeAnswer> StartFromAsync(NpgsqlConnection conn, string cabinet, ChallengeRequest req, DateTime now)
     {
         if (!ChallengeRequest.Lengths.Contains(req.Hours)) return new(false, "A challenge can't have that length.");

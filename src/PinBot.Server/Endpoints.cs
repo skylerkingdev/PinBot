@@ -199,7 +199,7 @@ public static class Endpoints
             return Results.NoContent();
         });
 
-        // a challenge started or ended at the VPin itself, as the member who paired it
+        // a challenge started or ended at the VPin itself, as its owner
         agent.MapPost("/challenges", async (ChallengeRequest req, HttpContext ctx, Db db, Challenges challenges) =>
         {
             await using var conn = await db.OpenAsync();

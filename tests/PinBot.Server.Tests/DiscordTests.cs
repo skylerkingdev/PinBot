@@ -108,6 +108,15 @@ public class DiscordInteractionTests
         Assert.True((await End(me, id)).Ok);
         Assert.Contains("not running", (await End(me, id)).Message);
         Assert.NotEqual("active", (await Running(me)).Single(c => c.Id == id).Status);
+
+        // paired before pairing went through Discord: the owner is the member with the most scores there, as elsewhere
+        await using (var conn = await s.Service<Db>().OpenAsync())
+            await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE cabinet SET paired_by = NULL, paired_by_name = NULL WHERE id = @mine", new { mine });
+        Assert.True((await Start(me, "tz_94h")).Ok);
+        var tzHere = (await Running(me)).Single(c => c.Title.StartsWith("Twilight"));
+        Assert.True(tzHere.Standings!.Mine);
+        Assert.False((await End(friend, tzHere.Id)).Ok);
+        Assert.True((await End(me, tzHere.Id)).Ok);
     }
 
     /// <summary>10 minutes before the deadline: one reminder that games must be finished by then, without mentions.</summary>
