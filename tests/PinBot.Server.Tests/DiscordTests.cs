@@ -107,6 +107,8 @@ public class DiscordInteractionTests
         Assert.Contains("Only the member who started it", (await End(friend, id)).Message);
         Assert.True((await End(me, id)).Ok);
         Assert.Contains("not running", (await End(me, id)).Message);
+        Assert.StartsWith("⏹ **Avery** ended **Attack from Mars (Bally 1995)** early. Games already finished still count;",
+            Assert.Single(s.Discord.Notices, n => n.StartsWith("⏹"))); // the channel is told once, as after /pinbot end
         Assert.NotEqual("active", (await Running(me)).Single(c => c.Id == id).Status);
 
         // paired before pairing went through Discord: the owner is the member with the most scores there, as elsewhere

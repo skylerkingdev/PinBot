@@ -114,6 +114,26 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         };
     }
 
+    /// <summary>Said in the channel when somebody ends a competition: as the answer to /pinbot end, or posted when it was ended at a VPin.</summary>
+    public static string EndedEarly(CompetitionRow c, string by, TimeSpan grace) =>
+        $"⏹ **{Interactions.Md(Players.StripTag(by))}** ended **{Interactions.Md(c.Title)}** early. " +
+        $"Games already finished still count; final standings {Interactions.Ts(c.EffectiveEndUtc + grace, "R")}.";
+
+    /// <summary>Best effort: the card and the final standings follow in any case.</summary>
+    public async Task PostEndedEarlyAsync(CompetitionRow c, string by)
+    {
+        if ((c.DiscordChannelId ?? discord.ChannelFor(c.Kind)) is not { } channel) return;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5)); // the VPin waits for its answer
+        try
+        {
+            await api.PostMessageAsync(channel, new JsonObject { ["content"] = EndedEarly(c, by, options.UploadGrace) + CardLink(c), ["allowed_mentions"] = DiscordMessages.NoPings() }, limit.Token);
+        }
+        catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
+        {
+            log.LogWarning("the early end of competition {Id} not posted: {Message}", c.Id, ex.Message);
+        }
+    }
+
     /// <summary>
     /// Once per competition: the final podium, mentioning the top three (who all played it). Posted when the standings
     /// are final: a few minutes after the deadline, once results of games finished in time have had time to arrive.
