@@ -8,6 +8,7 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Tests;
 
 /// <summary>competitions.json and <c>pinbot challenge</c>: what another program on the PC (a frontend) gets from PinBot.</summary>
+[Collection(PinBotHomeCollection.Name)]
 public class CabinetStatusTests
 {
     [Fact]
