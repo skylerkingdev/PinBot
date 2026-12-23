@@ -61,40 +61,17 @@ public class ReadinessTests
         Assert.DoesNotContain("Ready on", await Card());
     }
 
-    /// <summary>
-    /// A VPin whose table has no score file yet is named on one line that says what to do. No line when every VPin
-    /// has the file, and a name is gone as soon as that VPin's file is there.
-    /// </summary>
+    /// <summary>An older PinBot says "never played" of a table without a score file: that VPin is listed as getting ready, like any other.</summary>
     [Fact]
-    public async Task The_card_names_the_VPins_where_the_table_is_new()
+    public async Task A_VPin_with_an_older_PinBot_and_a_table_never_played_is_getting_ready()
     {
         await using var s = await TestServer.StartWithDiscordAsync();
         var (_, vpin, _) = await s.PairCabinetAsync("VPin", TestServer.Table("afm_113b", "Attack from Mars"));
-        var (_, garage, _) = await s.PairCabinetAsync("Garage", TestServer.Table("afm_113b", "Attack from Mars"));
         await AskAsync(s, Command("start", [Opt("game", "afm_113b")]));
-        var publisher = s.Service<LeaderboardPublisher>();
-        async Task<string> Card() { await publisher.RunOnceAsync(); return FakeDiscord.Body(Assert.Single(s.Discord!.Cards)); }
-        async Task Report(HttpClient cab, string state, string? detail = null) =>
-            (await cab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/competition-states", new CompetitionStatesRequest([new(1, state, detail)]))).EnsureSuccessStatusCode();
-        const string what = ": start the table once, wait for its attract mode, then quit. Every game after that counts.";
-
-        await Report(vpin, CompetitionStates.Ready);
-        await Report(garage, CompetitionStates.Waiting, "preparing");
-        Assert.DoesNotContain("New on", await Card()); // every VPin has the file: no line
-
-        await Report(vpin, CompetitionStates.Waiting, CompetitionStates.NeverPlayed);
-        await Report(garage, CompetitionStates.Waiting, CompetitionStates.NeverPlayed);
-        var card = await Card();
-        Assert.Contains("🆕 New on Garage, VPin" + what, card);
-        Assert.DoesNotContain("Getting ready", card); // named once, not twice
-
-        await Report(garage, CompetitionStates.Waiting, "preparing"); // its file is there now
-        card = await Card();
-        Assert.Contains("🆕 New on VPin" + what, card);
-        Assert.Contains("⏳ Getting ready: Garage (preparing)", card);
-
-        await Report(vpin, CompetitionStates.Ready);
-        Assert.DoesNotContain("New on", await Card());
+        (await vpin.PutAsJsonAsync($"{ApiV1.Prefix}/agent/competition-states",
+            new CompetitionStatesRequest([new(1, CompetitionStates.Waiting, "never played")]))).EnsureSuccessStatusCode();
+        await s.Service<LeaderboardPublisher>().RunOnceAsync();
+        Assert.Contains("⏳ Getting ready: VPin (never played)", FakeDiscord.Body(Assert.Single(s.Discord!.Cards)));
     }
 
     /// <summary>/pinbot status lists each cabinet's PinBot: current, catching up by itself, or unable to update itself.</summary>

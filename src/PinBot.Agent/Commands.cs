@@ -61,7 +61,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         {
             var name = Path.GetFileNameWithoutExtension(t.TablePath);
             if (name.Length > 43) name = name[..40] + "...";
-            var status = t.Eligible ? (t.NeverPlayed ? $"eligible ({TableInfo.NeverPlayedNote})" : t.RomSource == RomSource.Observed ? "eligible" : "eligible (script + existing .nv)") : t.Problem;
+            var status = t.Eligible ? (t.Start is not null ? "eligible (its score file is prepared while VPX is closed)" : t.RomSource == RomSource.Observed ? "eligible" : "eligible (script + existing .nv)") : t.Problem;
             Log.Out($"{name,-44} {t.Rom ?? "-",-12} {t.RomSource,-9} {(t.Rom is null ? "-" : t.NvState.ToString()),-13} {status}");
         }
         int eligible = tables.Count(t => t.Eligible);
@@ -161,7 +161,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             var timing = c.IsActive(now) ? $"running until {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                        : now < c.StartsUtc ? "scheduled" : $"ended {c.EffectiveEndUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
             var nv = e is null
-                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : File.Exists(c.NvPath) ? "waiting for an idle moment" : TableInfo.NeverPlayedNote)
+                ? (!c.IsActive(now) ? "never prepared: nothing to restore" : "waiting for an idle moment")
                 : e.State switch
                 {
                     PinBot.Agent.Nvram.CompState.Ready => "competition NVRAM in place",

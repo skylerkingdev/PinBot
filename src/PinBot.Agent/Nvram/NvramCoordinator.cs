@@ -604,6 +604,40 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         return found;
     }
 
+    // ---------------- a table without a score file ----------------
+
+    /// <summary>
+    /// Whether a first score file may be put at <paramref name="nvPath"/>: there is none, and no unfinished entry waits
+    /// for one. An entry whose own file is gone from its place may still get the player's scores put back there, and
+    /// looks for its file among this ROM's others: a new file would stand in the way of both.
+    /// </summary>
+    public bool Lacks(string rom, string nvPath) =>
+        !File.Exists(nvPath) && !LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
+
+    /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file that is there.</summary>
+    public bool Create(string rom, string nvPath, byte[] file)
+    {
+        bool created = false;
+        Exclusive(() =>
+        {
+            if (!Lacks(rom, nvPath) || !mayTouch(nvPath)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(nvPath)!);
+            var tmp = nvPath + TempSuffix;
+            try
+            {
+                WriteDurable(tmp, file, atomic: false);
+                Fault("create.tmp-written");
+                if (!mayTouch(nvPath)) return; // a VPX started
+                File.Move(tmp, nvPath, overwrite: false); // fails when a file has appeared
+                created = true;
+            }
+            catch (IOException) when (File.Exists(nvPath)) { }
+            finally { File.Delete(tmp); }
+            if (created) Replaced?.Invoke(nvPath);
+        });
+        return created;
+    }
+
     // ---------------- prepare ----------------
 
     void Prepare(LocalCompetition comp)
@@ -612,7 +646,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         var (original, status, detail) = HighScoreReader.ReadShared(comp.NvPath);
         if (original is null)
         {
-            // absent original: nothing to protect, but also no verified base for a competition file - play once first
+            // absent original: nothing to protect, but also no verified base for a competition file (see Create)
             if (status != ExtractStatus.NoFile) Log.Warn($"[nvram] {comp.Id} {comp.Rom}: deferred, {status} {detail}");
             return;
         }

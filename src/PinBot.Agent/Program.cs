@@ -25,6 +25,7 @@ const string Usage = """
     --maps DIR overrides the built-in memory maps (Pinball Memory Maps, ODbL 1.0 / DbCL 1.0; see 'pinbot notice').
     Program, logs, state and NVRAM backups: %LOCALAPPDATA%\PinBot (override with PINBOT_HOME).
     NVRAM is only changed for a competition: original backed up and verified first, restored byte-for-byte after.
+    A table without a score file gets one, made by its own ROM. A file that is there is never replaced by it.
     """;
 
 if (args.Length > 0 && args[0] is "-h" or "--help" or "help")
@@ -32,6 +33,8 @@ if (args.Length > 0 && args[0] is "-h" or "--help" or "help")
     Console.WriteLine(Usage);
     return 0;
 }
+
+if (args.Length > 0 && args[0] == PinBot.Agent.Nvram.RomStart.Command) return PinBot.Agent.Nvram.RomStart.Run(args); // PinBot starts itself with this
 
 Log.Init();
 Console.Title = "PinBot";
