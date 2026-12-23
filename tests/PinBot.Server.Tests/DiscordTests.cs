@@ -57,6 +57,59 @@ public class DiscordInteractionTests
         Assert.Contains("already has competition", clash["content"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task A_challenge_started_at_the_VPin_is_its_members_own_and_the_VPin_gets_the_standings()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        InventoryTable afm = TestServer.Table("afm_113b", "Attack from Mars (Bally 1995)"), tz = TestServer.Table("tz_94h", "Twilight Zone (Bally 1993)");
+        var (mine, me, _) = await s.PairCabinetAsync("Den", afm, tz, TestServer.Table("mm_109c", "Medieval Madness (Williams 1997)"));
+        var (theirs, friend, _) = await s.PairCabinetAsync("Attic", afm, tz);
+        async Task<ChallengeAnswer> Start(HttpClient who, string rom, int hours = 24, bool anyway = false) =>
+            (await (await who.PostAsJsonAsync($"{ApiV1.Prefix}/agent/challenges", new ChallengeRequest(rom, hours, anyway))).Content.ReadFromJsonAsync<ChallengeAnswer>())!;
+        async Task<ChallengeAnswer> End(HttpClient who, long id) =>
+            (await (await who.PostAsJsonAsync($"{ApiV1.Prefix}/agent/challenges/{id}/end", new { })).Content.ReadFromJsonAsync<ChallengeAnswer>())!;
+        async Task<List<AgentCompetition>> Running(HttpClient who) =>
+            (await who.GetFromJsonAsync<AgentCompetitionsResponse>($"{ApiV1.Prefix}/agent/competitions"))!.Competitions.ToList();
+
+        // a VPin paired without Discord belongs to nobody the challenge could be from
+        Assert.Contains("Pair it again", (await Start(me, "afm_113b")).Message);
+        await using (var conn = await s.Service<Db>().OpenAsync())
+            await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE cabinet SET paired_by = CASE id WHEN @mine THEN 'u1' ELSE 'u2' END, paired_by_name = CASE id WHEN @mine THEN 'Avery | [AVK]' ELSE 'Bob [BOB]' END", new { mine });
+        await s.SetMembersAsync(("u1", "Avery | [AVK]"), ("u2", "Bob [BOB]"));
+
+        Assert.False((await Start(me, "afm_113b", hours: 5)).Ok);
+        Assert.False((await Start(friend, "mm_109c")).Ok); // not on that VPin
+        var ask = await Start(me, "mm_109c");
+        Assert.Equal((false, true, "Only [AVK] has Medieval Madness (Williams 1997), so nobody else can play it. Start anyway?"), (ask.Ok, ask.Ask, ask.Message));
+        Assert.True((await Start(me, "AFM_113b")).Ok);
+        Assert.Contains("already has a competition running", (await Start(friend, "afm_113b")).Message);
+        Assert.True((await Start(me, "mm_109c", anyway: true)).Ok);
+        Assert.Contains("already have 2", (await Start(me, "tz_94h")).Message);
+
+        var publisher = s.Service<LeaderboardPublisher>();
+        await publisher.RunOnceAsync();
+        Assert.Equal(2, s.Discord!.Messages.Count); // the same card as one started in Discord
+
+        var id = (await Running(me)).Single(c => c.Title.StartsWith("Attack")).Id;
+        s.Clock.Advance(TimeSpan.FromMinutes(5));
+        await TestServer.SubmitAsync(friend, s.Event(id, "BOB", 900));
+        await TestServer.SubmitAsync(me, s.Event(id, "AVK", 500));
+        var here = (await Running(me)).Single(c => c.Id == id).Standings!;
+        Assert.Equal((false, true, 2, new Standing(2, "Avery", 500)), (here.Weekly, here.Mine, here.Players, here.Me));
+        Assert.Equal([new Standing(1, "Bob", 900), new Standing(2, "Avery", 500)], here.Top);
+        var there = Assert.Single(await Running(friend)).Standings!;
+        Assert.Equal((false, new Standing(1, "Bob", 900)), (there.Mine, there.Me));
+
+        // someone whose name PinBot no longer knows goes by their initials, never by their Discord id
+        await s.SetMembersAsync(("u1", "Avery | [AVK]"));
+        Assert.Equal(new Standing(1, "BOB", 900), (await Running(me)).Single(c => c.Id == id).Standings!.Top[0]);
+
+        Assert.Contains("Only the member who started it", (await End(friend, id)).Message);
+        Assert.True((await End(me, id)).Ok);
+        Assert.Contains("not running", (await End(me, id)).Message);
+        Assert.NotEqual("active", (await Running(me)).Single(c => c.Id == id).Status);
+    }
+
     /// <summary>10 minutes before the deadline: one reminder that games must be finished by then, without mentions.</summary>
     [Fact]
     public async Task A_last_call_is_posted_once_ten_minutes_before_the_end()

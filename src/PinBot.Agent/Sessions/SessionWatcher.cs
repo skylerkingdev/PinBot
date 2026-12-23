@@ -58,6 +58,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {Plural.Of(tables.Count(t => t.Eligible), "eligible table")}");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
+            Sync.CabinetStatus.Write(sync.Offered, _tables);
             NoteVolume(sync.Volume);
             NoteClock(sync.ServerOffset);
             library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
@@ -84,6 +85,7 @@ public sealed partial class SessionWatcher(
                 _nextSync = DateTime.UtcNow + MaxSyncBackoff;
                 if (!_refusedTold) Log.Error(Setup.NotPairedAnyMore);
                 _refusedTold = true;
+                Sync.CabinetStatus.Remove(); // back with the next good answer
                 if (!_refused) { _refused = true; try { LocalState.Update(s => { s.ServerRefusedUtc ??= DateTime.UtcNow; }); } catch (IOException) { } }
                 return;
             }
@@ -399,6 +401,7 @@ public sealed partial class SessionWatcher(
                 _liveConnection = true;
                 library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote); // the library works in its own task; this only tells it
                 if (version != known) ApplyCompetitions(comps);
+                Sync.CabinetStatus.Write(sync.Offered, _tables); // with every answer: scores of others don't change the version
                 NoteVolume(sync.Volume);
                 known = version;
                 if (release > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) { _updatePending = true; Wake(); }

@@ -73,9 +73,10 @@ they share one memory map. The list is generated from the pinned maps (`tools/Pi
 |---|---|
 | `POST /api/v1/pair/redeem` | `{code, cabinetName}` → `{cabinetId, credential}`; single-use code, rate-limited per client |
 | `PUT /api/v1/agent/inventory` | full table list; replaces the previous one |
-| `GET /api/v1/agent/competitions` | competitions this VPin can take part in, up to the end of their delivery window. With `known=<version>&wait=<seconds>` (at most 25) the server holds the request until competitions change. Also carries the volume its member asked for with `/pinbot volume`; `volume=<id>` says which of those changes the VPin has noted, and the server lets go of them before it waits |
+| `GET /api/v1/agent/competitions` | competitions this VPin can take part in, up to the end of their delivery window, each with its standings (the best five, and the place of the VPin's member). With `known=<version>&wait=<seconds>` (at most 25) the server holds the request until competitions change. Also carries the volume its member asked for with `/pinbot volume`; `volume=<id>` says which of those changes the VPin has noted, and the server lets go of them before it waits |
 | `PUT /api/v1/agent/activity` | a VPX opened, or none is open any more (busy, not offline) |
 | `PUT /api/v1/agent/competition-states` | which competitions this VPin is ready for (shown on the leaderboard card) |
+| `POST /api/v1/agent/challenges`, `POST …/challenges/{id}/end` | a challenge started or ended at the VPin, as the member who paired it. The same rules as `/pinbot start` and `/pinbot end`, never with a manager's rights. The answer says in plain text what happened |
 | `POST /api/v1/agent/results` | batch of result events → final outcome per event |
 | `GET /api/v1/agent/library/list` | the Library's signed list and the curator's public key. All library addresses answer 404 while the Library is off and 403 to a VPin that neither follows nor is the curator's |
 | `POST /api/v1/agent/library/upload` | curator's VPin only: the signed list it is about to publish → the files the server still needs and how much of each it has; 507 with the reason when they would not fit |

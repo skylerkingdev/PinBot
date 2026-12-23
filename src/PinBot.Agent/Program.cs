@@ -18,6 +18,8 @@ const string Usage = """
       pinbot pair  LINE | URL CODE [--name NAME]   pair with a PinBot server (competitions come from it)
       pinbot read  FILE.nv [--rom ROM]             decode one NVRAM file
       pinbot diff  BEFORE.nv AFTER.nv [--rom ROM]  compare two NVRAM files of the same ROM
+      pinbot challenge start TABLE.vpx HOURS       start a challenge on a table, as the member who paired this VPin
+      pinbot challenge end ID                      end one they started (both for other programs: they answer in JSON)
       pinbot notice                                third-party licences
 
     --library DIR (with scan) chooses the table folder a community's library uses, when this VPin has several and
@@ -35,6 +37,14 @@ if (args.Length > 0 && args[0] is "-h" or "--help" or "help")
 }
 
 if (args.Length > 0 && args[0] == PinBot.Agent.Nvram.RomStart.Command) return PinBot.Agent.Nvram.RomStart.Run(args); // PinBot starts itself with this
+
+if (args.Length > 0 && args[0] == PinBot.Agent.Sync.CabinetStatus.Command) // for another program: one line of JSON, nothing else
+{
+    Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+    var answer = Console.Out;
+    Console.SetOut(Console.Error); // a warning in the log's words must not come between
+    return await PinBot.Agent.Sync.CabinetStatus.RunAsync(args, answer);
+}
 
 Log.Init();
 Console.Title = "PinBot";
@@ -137,7 +147,8 @@ try
                 var worker = library = new PinBot.Agent.Library.LibraryWorker(libraryHttp, inst, () => running?.Tables ?? tables);
                 libraryTask = Task.Run(() => worker.RunAsync(cts.Token));
             }
-            else Log.Info("not paired with a server: high scores are read, competitions start once paired (run pinbot)");
+            else PinBot.Agent.Sync.CabinetStatus.Remove();
+            if (sync is null) Log.Info("not paired with a server: high scores are read, competitions start once paired (run pinbot)");
             Log.Info(PinBot.Agent.Sync.AutoUpdate.Enabled
                 ? $"release {PinBot.Agent.Sync.AutoUpdate.Version}; installs newer signed releases from the server by itself"
                 : "development build: does not update itself");

@@ -161,12 +161,21 @@ public static class Competitions
             FROM installation i LEFT JOIN rom_alias a ON a.rom_id = i.rom_id
             WHERE i.cabinet_id = @cabinetId AND i.eligible
             """, new { cabinetId })).ToList();
-        return comps
+        var here = comps
             .Select(c => (c, roms: roms.Where(r => r.Game == c.CanonicalGameId).Select(r => r.Rom).Order().ToList()))
-            .Where(x => x.roms.Count > 0)
-            .Select(x => new AgentCompetition(x.c.Id, x.c.CanonicalGameId, x.c.Title, x.roms,
-                x.c.StartsAtUtc, x.c.EffectiveEndUtc, x.c.Status(now, grace)))
-            .ToList();
+            .Where(x => x.roms.Count > 0).ToList();
+        if (here.Count == 0) return [];
+        var (pairedBy, owner) = await conn.QuerySingleAsync<(string?, string?)>($"SELECT c.paired_by, {Players.OwnerOf("c")} FROM cabinet c WHERE c.id = @cabinetId", new { cabinetId });
+        var list = new List<AgentCompetition>();
+        foreach (var (c, its) in here)
+        {
+            var rows = await LeaderboardAsync(conn, c.Id);
+            Standing Row(LeaderboardRow r) => new(r.Rank, r.DisplayName == r.DiscordUserId ? r.Initials : Players.StripTag(r.DisplayName), r.Score); // no name known: never the id
+            var me = rows.FirstOrDefault(r => r.DiscordUserId == owner);
+            list.Add(new AgentCompetition(c.Id, c.CanonicalGameId, c.Title, its, c.StartsAtUtc, c.EffectiveEndUtc, c.Status(now, grace),
+                new Standings(c.Kind == "weekly", Challenges.IsStarter(c, pairedBy), rows.Count, rows.Take(5).Select(Row).ToList(), me is null ? null : Row(me))));
+        }
+        return list;
     }
 
     /// <summary>
