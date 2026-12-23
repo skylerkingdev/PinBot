@@ -85,6 +85,7 @@ public sealed partial class SessionWatcher(
                 _nextSync = DateTime.UtcNow + MaxSyncBackoff;
                 if (!_refusedTold) Log.Error(Setup.NotPairedAnyMore);
                 _refusedTold = true;
+                Sync.CabinetStatus.Remove(); // back with the next good answer
                 if (!_refused) { _refused = true; try { LocalState.Update(s => { s.ServerRefusedUtc ??= DateTime.UtcNow; }); } catch (IOException) { } }
                 return;
             }

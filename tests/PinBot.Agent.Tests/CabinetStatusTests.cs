@@ -90,6 +90,7 @@ public class CabinetStatusTests
             Assert.Contains("not paired any more", (await Run("end|7", HttpStatusCode.Unauthorized)).Answer.Message);
             Assert.Contains("can't be reached", (await Run("end|7", HttpStatusCode.BadGateway)).Answer.Message);
             Assert.Contains("can't be reached", (await Run("end|7", answer: "<html>")).Answer.Message);
+            Assert.False((await Run("start||24")).Answer.Ok);
             Assert.Contains("Use:", (await Run("end|x")).Answer.Message);
         });
     }

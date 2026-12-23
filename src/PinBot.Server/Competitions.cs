@@ -170,7 +170,7 @@ public static class Competitions
         foreach (var (c, its) in here)
         {
             var rows = await LeaderboardAsync(conn, c.Id);
-            Standing Row(LeaderboardRow r) => new(r.Rank, Players.StripTag(r.DisplayName), r.Score);
+            Standing Row(LeaderboardRow r) => new(r.Rank, r.DisplayName == r.DiscordUserId ? r.Initials : Players.StripTag(r.DisplayName), r.Score); // no name known: never the id
             var me = rows.FirstOrDefault(r => r.DiscordUserId == owner);
             list.Add(new AgentCompetition(c.Id, c.CanonicalGameId, c.Title, its, c.StartsAtUtc, c.EffectiveEndUtc, c.Status(now, grace),
                 new Standings(c.Kind == "weekly", Challenges.IsStarter(c, pairedBy), rows.Count, rows.Take(5).Select(Row).ToList(), me is null ? null : Row(me))));

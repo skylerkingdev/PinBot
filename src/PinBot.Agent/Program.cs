@@ -41,7 +41,9 @@ if (args.Length > 0 && args[0] == PinBot.Agent.Nvram.RomStart.Command) return Pi
 if (args.Length > 0 && args[0] == PinBot.Agent.Sync.CabinetStatus.Command) // for another program: one line of JSON, nothing else
 {
     Console.OutputEncoding = new System.Text.UTF8Encoding(false);
-    return await PinBot.Agent.Sync.CabinetStatus.RunAsync(args, Console.Out);
+    var answer = Console.Out;
+    Console.SetOut(Console.Error); // a warning in the log's words must not come between
+    return await PinBot.Agent.Sync.CabinetStatus.RunAsync(args, answer);
 }
 
 Log.Init();

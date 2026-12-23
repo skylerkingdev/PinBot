@@ -17,10 +17,9 @@ public static class CabinetStatus
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     /// <param name="Format">1; higher only when a reader of 1 would get it wrong</param>
-    /// <param name="Program">what to run for <c>challenge</c></param>
     /// <param name="Hours">the lengths a challenge can have</param>
     /// <param name="Tables">the tables a challenge can be started on, by .vpx, each with its ROM</param>
-    public sealed record Status(int Format, string Program, IReadOnlyList<int> Hours, IReadOnlyList<Competition> Competitions, IReadOnlyDictionary<string, string> Tables);
+    public sealed record Status(int Format, IReadOnlyList<int> Hours, IReadOnlyList<Competition> Competitions, IReadOnlyDictionary<string, string> Tables);
 
     /// <param name="Tables">the .vpx files here it is played on</param>
     public sealed record Competition(long Id, string Title, bool Weekly, bool Mine, DateTime StartsUtc, DateTime EndsUtc, int Players,
@@ -31,7 +30,7 @@ public static class CabinetStatus
         var usable = tables.Where(t => t is { Eligible: true, Rom: not null } && !RejectedRom.Applies(state, t.Rom, AutoUpdate.Version)).ToList();
         var byTable = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in usable) byTable[t.TablePath] = t.Rom!;
-        return new Status(1, Setup.InstalledExe, ChallengeRequest.Lengths,
+        return new Status(1, ChallengeRequest.Lengths,
             offered.Where(c => c.Standings is not null) // a server from before standings: nothing to show
                 .Select(c => new Competition(c.Id, c.Title, c.Standings!.Weekly, c.Standings.Mine, c.StartsAtUtc, c.EndsAtUtc, c.Standings.Players, c.Standings.Top, c.Standings.Me,
                     byTable.Where(t => c.RomIds.Contains(t.Value, StringComparer.OrdinalIgnoreCase)).Select(t => t.Key).ToList()))
@@ -88,9 +87,10 @@ public static class CabinetStatus
         ChallengeAnswer answer;
         try { answer = await AskAsync(args, client); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException or UnauthorizedAccessException
-                                   or System.Security.Cryptography.CryptographicException)
+                                   or System.Security.Cryptography.CryptographicException or ArgumentException or FormatException)
         {
-            answer = new(false, Setup.NoLongerPaired(ex) ? "This VPin is not paired any more. Run /pinbot pair in Discord."
+            answer = new(false, ex is ArgumentException or FormatException ? "PinBot can't do this: open 'PinBot report' in the Start menu if it keeps happening."
+                : Setup.NoLongerPaired(ex) ? "This VPin is not paired any more. Run /pinbot pair in Discord."
                 : ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } ? "The PinBot server can't do this yet."
                 : "The PinBot server can't be reached right now. Try again in a moment.");
         }

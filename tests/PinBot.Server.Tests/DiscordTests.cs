@@ -91,6 +91,7 @@ public class DiscordInteractionTests
         Assert.Equal(2, s.Discord!.Messages.Count); // the same card as one started in Discord
 
         var id = (await Running(me)).Single(c => c.Title.StartsWith("Attack")).Id;
+        s.Clock.Advance(TimeSpan.FromMinutes(5));
         await TestServer.SubmitAsync(friend, s.Event(id, "BOB", 900));
         await TestServer.SubmitAsync(me, s.Event(id, "AVK", 500));
         var here = (await Running(me)).Single(c => c.Id == id).Standings!;
@@ -98,6 +99,10 @@ public class DiscordInteractionTests
         Assert.Equal([new Standing(1, "Bob", 900), new Standing(2, "Avery", 500)], here.Top);
         var there = Assert.Single(await Running(friend)).Standings!;
         Assert.Equal((false, new Standing(1, "Bob", 900)), (there.Mine, there.Me));
+
+        // someone whose name PinBot no longer knows goes by their initials, never by their Discord id
+        await s.SetMembersAsync(("u1", "Avery | [AVK]"));
+        Assert.Equal(new Standing(1, "BOB", 900), (await Running(me)).Single(c => c.Id == id).Standings!.Top[0]);
 
         Assert.Contains("Only the member who started it", (await End(friend, id)).Message);
         Assert.True((await End(me, id)).Ok);

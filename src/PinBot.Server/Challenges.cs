@@ -59,7 +59,10 @@ public sealed class Challenges(LeaderboardPublisher publisher, CompetitionChange
 
     static async Task<(string? UserId, string Name)> MemberAsync(NpgsqlConnection conn, string cabinet)
     {
-        var (id, name) = await conn.QuerySingleAsync<(string?, string?)>("SELECT paired_by, paired_by_name FROM cabinet WHERE id = @cabinet", new { cabinet });
+        var (id, name) = await conn.QuerySingleAsync<(string?, string?)>("""
+            SELECT paired_by, COALESCE((SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = paired_by LIMIT 1), paired_by_name)
+            FROM cabinet WHERE id = @cabinet
+            """, new { cabinet });
         return (id, name ?? id ?? "");
     }
 
