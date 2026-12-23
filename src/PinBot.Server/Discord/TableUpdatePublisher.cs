@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Dapper;
 using Npgsql;
+using PinBot.Contracts;
 
 namespace PinBot.Server.Discord;
 
@@ -10,7 +11,8 @@ public sealed record TableUpdateRow(long Id, string CabinetId, string TableName,
     string? Name, string? Version, string? Authors, string? BackglassName, string? BackglassAuthor, int? BackglassDmd,
     bool AltColor, bool AltSound, DateTime DetectedAtUtc, string State, string? OwnerUserId, string? DmChannelId, string? DmMessageId,
     string? VpsTableId = null, string? VpsB2sId = null, string? PostChannelId = null, string? PostMessageId = null,
-    string? PovMode = null, string? Pov = null, string? ScriptHash = null, string? ScriptBase = null, string? ScriptDiff = null);
+    string? PovMode = null, string? Pov = null, string? ScriptHash = null, string? ScriptBase = null, string? ScriptDiff = null,
+    string? Options = null);
 
 /// <summary>
 /// Table updates (docs/TABLE-UPDATES.md): asks the member who paired the cabinet whether to share each new table or
@@ -55,7 +57,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         u.id, u.cabinet_id, u.table_name, u.kind, u.old_version, u.rom_id, u.name, u.version, u.authors, u.backglass_name,
         u.backglass_author, u.backglass_dmd, u.alt_color, u.alt_sound, u.detected_at_utc, u.state, u.owner_user_id,
         u.dm_channel_id, u.dm_message_id, u.vps_table_id, u.vps_b2s_id, u.post_channel_id, u.post_message_id,
-        u.pov_mode, u.pov, u.script_hash, u.script_base, u.script_diff
+        u.pov_mode, u.pov, u.script_hash, u.script_base, u.script_diff, u.options
         """;
 
     public async Task RunOnceAsync(CancellationToken ct)
@@ -297,7 +299,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
             """, new { ids }) ?? "table";
         var channel = cls != "table" ? (await ChannelsAsync(conn)).Setups : await Settings.GetAsync(conn, Settings.UpdatesChannel);
         var where = channel is null ? "the updates channel" : $"<#{channel}>";
-        var setting = cls switch { "pov" => "POVs are", "fix" => "script fixes are", _ => "table updates are" };
+        var setting = cls switch { "pov" => "POVs and table settings are", "fix" => "script fixes are", _ => "table updates are" };
         switch (customId)
         {
             case Share:
@@ -450,7 +452,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         foreach (var u in posts)
             options.Add(new JsonObject
             {
-                ["label"] = Trim($"{u.Kind switch { "pov" => "POV · ", "fix" => "Fix · ", _ => "" }}{u.Name ?? u.TableName}{(u.Version is { } v ? $" · v{v}" : "")}", 100),
+                ["label"] = Trim($"{u.Kind switch { "pov" => u.Pov is null ? "Settings · " : "POV · ", "fix" => "Fix · ", _ => "" }}{u.Name ?? u.TableName}{(u.Version is { } v ? $" · v{v}" : "")}", 100),
                 ["description"] = $"shared {DateTime.SpecifyKind(u.DetectedAtUtc, DateTimeKind.Utc):d MMM yyyy}",
                 ["value"] = u.Id.ToString(),
             });
@@ -552,16 +554,29 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
     /// <summary>"a table change", "3 table changes", "a POV change"…</summary>
     static string Noticed(IReadOnlyList<TableUpdateRow> rows)
     {
-        var what = rows.All(IsPov) ? "POV" : rows.All(r => r.Kind == "fix") ? "script" : "table";
+        var what = rows.All(IsPov) ? rows.All(r => r.Options is null) ? "POV" : rows.All(r => r.Pov is null) ? "settings" : "POV or settings" : rows.All(r => r.Kind == "fix") ? "script" : "table";
         return rows.Count == 1 ? $"a {what} change" : $"{rows.Count} {what} changes";
     }
 
     internal static string KindText(TableUpdateRow u) => u.Kind switch
     {
         "added" => "new",
-        "pov" => $"{ModeName(u.PovMode)} POV changed",
+        "pov" => string.Join(" and ", new[] { u.Pov is null ? null : $"{ModeName(u.PovMode)} POV", Named(u.Options) }.OfType<string>()) + " changed",
         "fix" => $"script changed ({Lines(u.ScriptDiff)})",
         _ => "updated",
+    };
+
+    /// <summary>"Ball Roll Volume", "Outlane Difficulty, Side Blades" or "5 settings": short, a question can be about many tables. Null: none.</summary>
+    static string? Named(string? options)
+    {
+        var names = TableSettings.Parse(options, out _).Keys.Select(SettingName).ToList();
+        return names.Count == 0 ? null : names.Count > 2 ? $"{names.Count} settings" : Interactions.Md(string.Join(", ", names.Select(n => Trim(n, 50))));
+    }
+
+    static string SettingName(string setting) => setting switch
+    {
+        TableSettings.Rom => "ROM volume", TableSettings.Playfield => "playfield volume", TableSettings.Backglass => "backglass volume",
+        _ => setting[(setting.IndexOf('/') + 1)..].Replace("\\=", "="),
     };
 
     static string ModeName(string? mode) => mode switch { "cabinet" => "cabinet", "fss" => "FSS (full single screen)", "desktop" => "desktop", _ => "" };
@@ -737,13 +752,14 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
             ["allowed_mentions"] = DiscordMessages.NoPings(),
             ["embeds"] = new JsonArray(embed),
         };
-        if (whole) post["components"] = new JsonArray(SetupInstalls.UseButtonRow(u.Id, "fix"));
+        if (whole) post["components"] = new JsonArray(SetupInstalls.UseButtonRow(u.Id, "Use this fix", "fix"));
         return post;
     }
 
     /// <summary>
-    /// A shared POV: who, which table entry and version (linked as in update posts), for which view mode, and its view
-    /// settings to paste into the table's .ini. Only View… keys with numbers (checked when stored) are ever in it.
+    /// A shared POV, or changed options and volume levels, or both: who, which table entry and version (linked as in
+    /// update posts), and the lines to paste into the table's .ini. Only settings with numbers (checked when stored)
+    /// are ever in it.
     /// </summary>
     public static JsonObject PovPost(TableUpdateRow u, Vps.VpsMatch? m = null)
     {
@@ -753,15 +769,20 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         var table = m?.Table is { } t
             ? $"🎰 Table: {LinkOr($"{version}{By(t.Authors)}", t.Url ?? m.Game.TablePageUrl(t))} · VPS `{Code(t.Id)}`"
             : $"🎰 Table: {version} · file `{Code(u.TableName)}`{(m is null ? "" : " · not identified on VPS")}";
+        var settings = TableSettings.Parse(u.Options, out _);
+        var what = (u.Pov is not null, settings.Count) switch
+        {
+            (true, 0) => $"a **{mode}** POV", (true, _) => $"a **{mode}** POV and **settings**", _ => "**settings**",
+        };
+        var use = u.Pov is null ? "To use them by hand: in the table's `.ini` (next to the `.vpx`, same name), put each line in its section, in place of the one there."
+            : $"To use it on a VPin in {mode} mode: in the table's `.ini` (next to the `.vpx`, same name), under " +
+              $"`[TableOverride]`, delete any `{Prefix(u.PovMode)}…` lines, then paste these. VPX saves only what " +
+              "differs from the table's own view, so leftover lines would change it.";
         var embed = new JsonObject
         {
             ["title"] = Trim(m?.Game.Title ?? u.Name ?? u.TableName, 256),
             // the code block after the explanation (a message's text would show above the embed); ≤ 1900 + ~700 of 4096
-            ["description"] = Trim($"{who} shared a **{mode}** POV for this table\n{table}\n" +
-                                   $"To use it on a VPin in {mode} mode: in the table's `.ini` (next to the `.vpx`, same name), under " +
-                                   $"`[TableOverride]`, delete any `{Prefix(u.PovMode)}…` lines, then paste these. VPX saves only what " +
-                                   "differs from the table's own view, so leftover lines would change it.", 2000) +
-                               "\n" + PovBlock(u.Pov),
+            ["description"] = Trim($"{who} shared {what} for this table\n{table}\n{use}", 2000) + "\n" + SettingsBlock(u.Pov, settings),
             ["color"] = 0x3498DB,
         };
         if (m is not null)
@@ -773,18 +794,25 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         {
             ["allowed_mentions"] = DiscordMessages.NoPings(), // shows the member's name, never pings
             ["embeds"] = new JsonArray(embed),
-            ["components"] = new JsonArray(SetupInstalls.UseButtonRow(u.Id)), // installs it on another member's VPin
+            ["components"] = new JsonArray(SetupInstalls.UseButtonRow(u.Id, u.Pov is null ? "Use these settings" : settings.Count > 0 ? "Use POV and settings" : "Use this POV")), // installs it on another member's VPin
         };
     }
 
     static string Prefix(string? mode) => mode switch { "cabinet" => "ViewCab", "fss" => "ViewFSS", _ => "ViewDT" };
 
-    /// <summary>The view settings as an ini code block that fits a Discord message: whole lines only, never a cut-off block.</summary>
-    static string PovBlock(string? pov)
+    /// <summary>The settings as an ini code block that fits a Discord message: whole lines only, never a cut-off block.</summary>
+    static string SettingsBlock(string? pov, IReadOnlyDictionary<string, string?> settings)
     {
-        var lines = (pov ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
-        string Block() => $"```ini\n[TableOverride]\n{string.Join("\n", lines)}\n```";
-        while (lines.Count > 0 && Block().Length > 1900) lines.RemoveAt(lines.Count - 1);
+        var sections = new List<(string Section, string Line)>();
+        sections.AddRange((pov ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => ("TableOverride", l)));
+        sections.AddRange(settings.Select(s => (s.Key[..s.Key.IndexOf('/')], s.Value is { } v ? $"{s.Key[(s.Key.IndexOf('/') + 1)..]} = {v}"
+            : $"; {SettingName(s.Key)}: taken out, the table's own applies")));
+        // a code block can't be ended early by an option's own name
+        var lines = sections.GroupBy(s => s.Section, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(g => g.Select(l => l.Line.Replace("```", "'''")).Prepend($"[{g.Key}]")).ToList();
+        int all = lines.Count;
+        string Block() => $"```ini\n{string.Join("\n", lines)}\n```{(lines.Count < all ? $"\n…and {all - lines.Count} more lines" : "")}";
+        while (lines.Count > 1 && Block().Length > 1900) lines.RemoveAt(lines.Count - 1);
         return Block();
     }
 

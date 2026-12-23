@@ -23,8 +23,8 @@ public sealed class LibraryRecords
     public List<string> BackupDirs { get; set; } = [];
     /// <summary>Downloads under way (<c>*.pinbot-tmp</c>): removed when their table is no longer wanted.</summary>
     public List<string> Tmp { get; set; } = [];
-    /// <summary>The volume levels the library placed, by table .ini: a level that is another by now is the member's own (<see cref="TableLevels"/>).</summary>
-    public Dictionary<string, LibraryLevels> Levels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The settings (view, options, volume) the library placed, by table .ini: one that is another by now is the member's own (<see cref="Discovery.TableIni.Follow"/>).</summary>
+    public Dictionary<string, SortedDictionary<string, string>> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>For the last installs the member said yes to in Discord (by the server's id): what Undo puts back.</summary>
     public Dictionary<long, List<UndoFile>> Undo { get; set; } = [];
 
@@ -56,7 +56,8 @@ public sealed class LibraryRecords
         {
             var r = JsonSerializer.Deserialize<LibraryRecords>(text, Json) ?? new();
             r.Files = new(r.Files, StringComparer.OrdinalIgnoreCase);
-            r.Levels = new(r.Levels ?? [], StringComparer.OrdinalIgnoreCase);
+            r.Settings = new((r.Settings ?? []).Select(s => KeyValuePair.Create(s.Key, new SortedDictionary<string, string>(s.Value, StringComparer.OrdinalIgnoreCase))),
+                StringComparer.OrdinalIgnoreCase);
             return r;
         }
         catch (JsonException) { return new(); } // written whole by rename, so this is damage: files are adopted again
@@ -82,6 +83,16 @@ public sealed class LibraryRecords
         if (!Files.TryGetValue(path, out var rec)) return false;
         var info = new FileInfo(path);
         return info.Exists && info.Length == rec.Size && info.LastWriteTimeUtc.Ticks == rec.Modified;
+    }
+
+    /// <summary>The names of a table's settings that are as the library placed them: the server asks nothing about those either.</summary>
+    public string? PlacedSettings(Discovery.TableInfo t)
+    {
+        if (!Settings.TryGetValue(Discovery.Pov.PathFor(t.TablePath), out var placed)) return null;
+        var here = TableSettings.Parse(t.Options, out _);
+        if (TableSettings.ViewOf(t.Pov?.Mode) is { } view) here[view] = TableSettings.FromPov(t.Pov!.Mode, t.Pov.Settings);
+        var same = placed.Where(p => TableSettings.Same(p.Key, p.Value, here.GetValueOrDefault(p.Key))).Select(p => p.Key).ToList();
+        return same.Count == 0 ? null : string.Join('\n', same);
     }
 
     /// <summary>
@@ -143,10 +154,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public bool AskBeforeMuch { get; init; }
     public const int MuchAtLeast = 5;
     /// <summary>
-    /// Whether a table of which only the volume was set counts as updated: when the member said yes to it, they are told.
+    /// Whether a table of which only settings changed counts as updated: when the member said yes to it, they are told.
     /// In automatic mode it is only in the log, so nobody is sent a message about a volume.
     /// </summary>
-    public bool TellLevels { get; init; }
+    public bool TellSettings { get; init; }
+    /// <summary>Whether a competition on this VPin uses the table (its .vpx): its options can set how hard it is, so they wait.</summary>
+    public Func<string, bool>? InCompetition { get; init; }
     /// <summary>Free space left on a drive after a table's files are written, at least.</summary>
     public long KeepFreeBytes { get; init; } = 512L << 20;
 
@@ -317,8 +330,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             if (p.Found != Found.Same) plan.Place.Add(new Item(p.File, p.Dest, p.Found != Found.Missing));
             else if (!records.Untouched(p.Dest)) records.Set(p.Dest, p.File, tableFile.Place, adopted: !records.Files.ContainsKey(p.Dest));
         }
-        // the view and options: only when this VPin has none, and never changed afterwards
-        if (t.Files.FirstOrDefault(f => f.Role == LibraryRoles.Ini) is { } ini && LibraryFolder.FileAt(_root, ini.Place) is var iniDest && !File.Exists(iniDest))
+        // the whole .ini only when this VPin has none, and not in a competition: it holds the options too. What changes in
+        // it afterwards comes setting by setting (Settings)
+        if (t.Files.FirstOrDefault(f => f.Role == LibraryRoles.Ini) is { } ini && LibraryFolder.FileAt(_root, ini.Place) is var iniDest
+            && !File.Exists(iniDest) && InCompetition?.Invoke(plan.Vpx) != true)
             plan.Place.Add(new Item(ini, iniDest, false));
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
         var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
@@ -352,19 +367,31 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     }
 
     /// <summary>
-    /// The curator's volume levels for a table that is the library's: whether they would change something here, and with
-    /// <paramref name="write"/> set, that change made. Looked at again after a table's files are placed: its first .ini
-    /// brings them along.
+    /// The curator's settings (view, options, volume) for a table that is the library's: whether they would change
+    /// something here, and with <paramref name="write"/> set, that change made. Looked at again after a table's files
+    /// are placed: its first .ini brings them along.
     /// </summary>
-    bool Levels(Plan plan, bool write)
+    bool Settings(Plan plan, bool write)
     {
         var ini = Path.ChangeExtension(plan.Vpx, ".ini");
-        var placed = records.Levels.GetValueOrDefault(ini);
-        if (plan.Table.Levels is null && placed is null) return false;
-        var here = TableLevels.Read(ini);
-        // an .ini that is still the one the library placed: every level in it is the library's, also a full one
+        var placed = records.Settings.GetValueOrDefault(ini);
+        var curator = TableSettings.Of(plan.Table);
+        if (curator.Count == 0 && placed is null) return false;
+        var here = Discovery.TableIni.Read(ini);
+        // an .ini that is still the one the library placed: every setting in it is the library's, also a full volume
         if (records.Untouched(ini)) placed = here;
-        var (change, remember) = TableLevels.Follow(here, placed, plan.Table.Levels);
+        placed ??= TableSettings.Map<string>();
+        var (change, remember) = Discovery.TableIni.Follow(here, placed, curator);
+        if (change.Keys.Where(TableSettings.IsOption).ToList() is { Count: > 0 } options && InCompetition?.Invoke(plan.Vpx) == true)
+        {
+            foreach (var name in options)
+            {
+                change.Remove(name);
+                if (placed.TryGetValue(name, out var before)) remember[name] = before; else remember.Remove(name);
+            }
+            SettingsLater++;
+            _later = true;
+        }
         bool changes = change.Count > 0;
         if (changes && File.Exists(ini) && File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) return false; // the member keeps it as it is
         if (changes && !write) return true;
@@ -372,11 +399,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         {
             // an .ini that is still the one the library placed stays the library's, so it leaves with its table
             var rec = records.Untouched(ini) ? records.Files[ini] : null;
-            TableLevels.Write(ini, change);
+            Discovery.TableIni.Write(ini, change);
             if (rec is not null && cache.Get(ini, () => true) is var (size, sha))
                 records.Files[ini] = rec with { Sha256 = sha, Size = size, Modified = File.GetLastWriteTimeUtc(ini).Ticks };
         }
-        if (remember is null) records.Levels.Remove(ini); else records.Levels[ini] = remember;
+        if (remember.Count == 0) records.Settings.Remove(ini); else records.Settings[ini] = remember;
+        if (changes) records.Save(); // at once: the watch loop sees the new .ini, and must not take it for the member's own change
         return changes;
     }
 
@@ -394,10 +422,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     /// <summary>The time this pass spent downloading.</summary>
     public TimeSpan Fetching => _fetching.Elapsed;
     readonly System.Diagnostics.Stopwatch _fetching = new();
-    /// <summary>After a pass: tables whose volume was set to the curator's.</summary>
-    public int LevelsSet { get; private set; }
-    /// <summary>After a pass: tables whose volume could not be written this time (the .ini is in use).</summary>
-    public int LevelsLater { get; private set; }
+    /// <summary>After a pass: tables whose settings were set to the curator's.</summary>
+    public int SettingsSet { get; private set; }
+    /// <summary>After a pass: above 0 when settings could not be written this time (the .ini is in use, or a competition runs on the table).</summary>
+    public int SettingsLater { get; private set; }
     int _placed, _toPlace;
     long _toFetch;
     /// <summary>What the pass expected to place and download, as its progress lines say it.</summary>
@@ -448,7 +476,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public async Task<InstallOutcome> RunAsync(LibraryList list, bool install, IReadOnlySet<string>? forced = null, CancellationToken ct = default)
     {
         _later = false;
-        (RomMissing, RomKept, OwnFolders, LevelsSet, LevelsLater) = (0, 0, 0, 0, 0);
+        (RomMissing, RomKept, OwnFolders, SettingsSet, SettingsLater) = (0, 0, 0, 0, 0);
         _backupBytes.Clear();
         string? problem = null;
         string? held = install && AskBeforeMuch ? LosesMuch(list) : null;
@@ -477,13 +505,13 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     own.Add(new LibraryOwn(plan.Place0, t.Name, t.Files.First(f => f.Role == LibraryRoles.Table).Sha256));
                     continue;
                 }
-                bool files = plan.Place.Count > 0 || plan.Retire.Count > 0, levels;
-                try { levels = Levels(plan, write: false); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { levels = false; _later = true; } // its .ini is in use
-                if (!files && !levels) { same++; continue; }
+                bool files = plan.Place.Count > 0 || plan.Retire.Count > 0, settings;
+                try { settings = Settings(plan, write: false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { settings = false; _later = true; } // its .ini is in use
+                if (!files && !settings) { same++; continue; }
                 if (!install && !force)
                 {
-                    if (plan.Kind == Kind.Same && !levels) same++; // only an extra (a ROM, a first .ini) is missing
+                    if (plan.Kind == Kind.Same && !settings) same++; // only an extra (a ROM, a first .ini) is missing
                     else { waiting++; if (plan.Kind == Kind.Get) toGet++; else differ++; }
                     continue;
                 }
@@ -494,16 +522,16 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     // a table's first .ini may have brought them along already: then this only remembers them
                     try
                     {
-                        bool wrote = Levels(plan, write: true);
-                        if (moved) levels = wrote; // its .ini moved with it, level and all
+                        bool wrote = Settings(plan, write: true);
+                        if (moved) settings = wrote; // its .ini moved with it, settings and all
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { levels = false; LevelsLater++; _later = true; } // the table is in place, its .ini is in use
-                    if (levels) LevelsSet++;
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { settings = false; SettingsLater++; _later = true; } // the table is in place, its .ini is in use
+                    if (settings) SettingsSet++;
                     // a table's own files were placed (not only a ROM or a first .ini that was missing): one line for it
                     if (plan.Kind != Kind.Same)
                         Log.Info("[library] " + LibraryProgress.Line(++_placed, _toPlace, t.Name, moved, Downloaded - before, Downloaded, _toFetch, _fetching.Elapsed));
                     if (plan.Kind == Kind.Get && !moved) { added++; Added.Add(plan.Place0); }
-                    else if (plan.Kind == Kind.Update || levels && TellLevels) { updated++; Updated.Add(plan.Place0); }
+                    else if (plan.Kind == Kind.Update || settings && TellSettings) { updated++; Updated.Add(plan.Place0); }
                     same++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
@@ -566,9 +594,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 }
             }
 
-            // the levels of a table that is neither listed nor the library's any more: there is nothing left to follow
-            foreach (var ini in records.Levels.Keys.ToList())
-                if (Path.ChangeExtension(ini, ".vpx") is var vpx && !wanted.Contains(vpx) && !records.Files.ContainsKey(vpx)) records.Levels.Remove(ini);
+            // the settings of a table that is neither listed nor the library's any more: there is nothing left to follow
+            foreach (var ini in records.Settings.Keys.ToList())
+                if (Path.ChangeExtension(ini, ".vpx") is var vpx && !wanted.Contains(vpx) && !records.Files.ContainsKey(vpx)) records.Settings.Remove(ini);
 
             // downloads of tables that are no longer wanted
             foreach (var tmp in records.Tmp.Where(t => !tmpKept.Contains(t)).ToList())
@@ -703,7 +731,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     records.Files.Remove(oldIni);
                     if (rec is not null && File.Exists(newIni)) records.Files[newIni] = rec with { Table = tablePlace };
                 }
-                if (records.Levels.Remove(oldIni, out var level)) records.Levels[newIni] = level;
+                if (records.Settings.Remove(oldIni, out var settings)) records.Settings[newIni] = settings;
                 TableChanged?.Invoke(from, item.Dest);
             }
             else if (item.Replace) TableChanged?.Invoke(item.Dest, null);

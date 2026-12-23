@@ -413,7 +413,7 @@ public class TableUpdateFlowTests
         Assert.Contains("**24 (Stern 2009)**: cabinet POV changed, version **2.0**", dm["content"]!.GetValue<string>());
         Assert.Contains("Share it in <#chanS>", dm["content"]!.GetValue<string>());
 
-        Assert.Contains("POVs are shared automatically", await PressAsync(s, DmPress(TableUpdatePublisher.Always, dmId)));
+        Assert.Contains("POVs and table settings are shared automatically", await PressAsync(s, DmPress(TableUpdatePublisher.Always, dmId)));
         Assert.Equal(1, await s.CountAsync($"SELECT count(*) FROM member_pref WHERE discord_user_id = '{Owner}' AND share_povs = 'always' AND share_updates = 'ask'"));
         await publisher.RunOnceAsync(default);
         var post = Assert.Single(In(s, "chanS")).Message;
@@ -425,7 +425,7 @@ public class TableUpdateFlowTests
         Assert.Empty(In(s, "chanU"));
 
         var settings = (await AskAsync(s, Command("updates", userId: Owner)))["content"]!.GetValue<string>();
-        Assert.Contains("Your POVs are **always shared**", settings);
+        Assert.Contains("Your POVs and table settings are **always shared**", settings);
         Assert.Contains("cabinet POV changed", settings);
     }
 
@@ -495,6 +495,106 @@ public class TableUpdateFlowTests
             new SetupInstallResult("installed", null, install.Content, "ViewCabFOV = 60"))).EnsureSuccessStatusCode();
         await publisher.RunOnceAsync(default);
         Assert.Contains(s.Discord!.DirectMessages(Friend), m => m.Contains("Your own view of **24 (Stern 2009)** is back on **Den**"));
+    }
+
+    [Fact]
+    public async Task Changed_settings_are_shared_as_what_changed_and_a_friend_takes_them_and_can_undo()
+    {
+        const string Friend = "444555666";
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var publisher = s.Service<TableUpdatePublisher>();
+        var (friendCabId, friendCab, _) = await s.PairCabinetAsync("Den");
+        await ExecAsync(s, $"UPDATE cabinet SET paired_by = '{Friend}' WHERE id = '{friendCabId}'");
+        TableFile Mine(string options, string? pov = "ViewCabFOV = 45") => WithPov(File24("2.0"), pov) with { Options = options };
+        TableFile Theirs(string options, string? pov = "ViewCabFOV = 60", string? placed = null) => WithPov(File24("2.0"), pov) with { Options = options, Placed = placed };
+        await ReportAsync(friendCab, Theirs("Player/SoundVolume = 80\nTableOption/Side Blades = 1"));
+
+        // a PinBot that now says its options: nothing to ask. VPX's rounding, and lines that are no table's settings: neither
+        await ReportAsync(cab, WithPov(File24("2.0"), "ViewCabFOV = 45"));
+        await ReportAsync(cab, Mine("Player/SoundVolume = 100\nTableOption/Side Blades = 1\nTableOption/Rails = 1"));
+        await ReportAsync(cab, Mine("Player/ScreenWidth = 5\nPlayer/SoundVolume = 100\nTableOption/Side Blades = 1.00001\nTableOption/Rails = 1", "ViewCabFOV = 45.000001"));
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM table_update"));
+
+        // two changes before the answer are one question, with both, as they are now
+        await ReportAsync(cab, Mine("Player/SoundVolume = 60\nTableOption/Side Blades = 1"));
+        await ReportAsync(cab, Mine("Player/SoundVolume = 51\nTableOption/Side Blades = 2"));
+        s.Clock.Advance(TimeSpan.FromMinutes(3));
+        await publisher.RunOnceAsync(default);
+        var (dmId, dm) = Assert.Single(In(s, "dm-" + Owner));
+        Assert.Contains("a settings change", dm["content"]!.GetValue<string>());
+        Assert.Contains("**24 (Stern 2009)**: 3 settings changed", dm["content"]!.GetValue<string>());
+        await PressAsync(s, DmPress(TableUpdatePublisher.Share, dmId));
+        await publisher.RunOnceAsync(default);
+        var (postId, post) = Assert.Single(In(s, "chanU"));
+        var description = post["embeds"]![0]!["description"]!.GetValue<string>();
+        Assert.StartsWith($"<@{Owner}> shared **settings** for this table", description);
+        Assert.EndsWith("```ini\n[Player]\nSoundVolume = 51\n[TableOption]\n; Rails: taken out, the table's own applies\nSide Blades = 2\n```", description);
+        var use = post["components"]![0]!["components"]![0]!;
+        Assert.Equal("Use these settings", use["label"]!.GetValue<string>());
+
+        async Task<JsonObject> Click(string id, string user, string message)
+        {
+            var r = await SendAsync(s, DmPress(id, message, user));
+            r.EnsureSuccessStatusCode();
+            return (await r.Content.ReadFromJsonAsync<JsonObject>())!["data"]!.AsObject();
+        }
+        Assert.Contains("already has these settings", (await Click(use["custom_id"]!.GetValue<string>(), Owner, postId))["content"]!.GetValue<string>());
+        var offer = await Click(use["custom_id"]!.GetValue<string>(), Friend, postId);
+        Assert.Contains("changes only the settings in the post (everything else stays)", offer["content"]!.GetValue<string>());
+        await Click(offer["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>(), Friend, postId);
+        var install = Assert.Single((await friendCab.GetFromJsonAsync<List<SetupInstall>>($"{ApiV1.Prefix}/agent/setups"))!);
+        Assert.Equal(new SetupInstall(install.Id, "settings", "24", null, "Player/SoundVolume = 51\nTableOption/Rails =\nTableOption/Side Blades = 2"), install);
+        (await friendCab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/setups/{install.Id}",
+            new SetupInstallResult("installed", null, "Player/SoundVolume = 80\nTableOption/Rails =\nTableOption/Side Blades = 1", install.Content))).EnsureSuccessStatusCode();
+        await ReportAsync(friendCab, Theirs("Player/SoundVolume = 51.000001\nTableOption/Side Blades = 2"));
+        Assert.Equal(0, await s.CountAsync($"SELECT count(*) FROM table_update WHERE cabinet_id = '{friendCabId}'")); // not "their" change
+
+        await publisher.RunOnceAsync(default);
+        var (doneId, done) = Assert.Single(In(s, "dm-" + Friend));
+        Assert.Contains($"Installed <@{Owner}>'s settings for **24 (Stern 2009)** v2.0 on **Den**. Undo puts your own settings back.", done["content"]!.GetValue<string>());
+        await Click(done["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>(), Friend, doneId);
+        var back = Assert.Single((await friendCab.GetFromJsonAsync<List<SetupInstall>>($"{ApiV1.Prefix}/agent/setups"))!);
+        Assert.Equal(("settings", "Player/SoundVolume = 80\nTableOption/Rails =\nTableOption/Side Blades = 1"), (back.Kind, back.Content));
+
+        // what the library set on the friend's VPin is not their change; what they set beside it is
+        await ReportAsync(friendCab, Theirs("Player/SoundVolume = 9\nTableOption/Side Blades = 3", "ViewCabFOV = 30", "Player/SoundVolume\nTableOverride/ViewCab"));
+        Assert.Equal(1, await s.CountAsync($"SELECT count(*) FROM table_update WHERE cabinet_id = '{friendCabId}' AND pov IS NULL AND options = 'TableOption/Side Blades = 3'"));
+        await s.Service<Db>().MigrateAsync(); // the schema runs again at every start, over these rows
+    }
+
+    [Fact]
+    public async Task A_view_and_settings_changed_together_are_one_post_and_one_install()
+    {
+        const string Friend = "444555666";
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var publisher = s.Service<TableUpdatePublisher>();
+        var (friendCabId, friendCab, _) = await s.PairCabinetAsync("Den");
+        await ExecAsync(s, $"UPDATE cabinet SET paired_by = '{Friend}' WHERE id = '{friendCabId}'");
+        await ReportAsync(friendCab, WithPov(File24("2.0"), "ViewCabFOV = 60") with { Options = "" });
+        await AskAsync(s, Command("updates", [Opt("povs", "always")], userId: Owner));
+        await ReportAsync(cab, WithPov(File24("2.0"), null) with { Options = "" });
+        await ReportAsync(cab, WithPov(File24("2.0"), "ViewCabMode = 2\nViewCabFOV = 45") with { Options = "TableOption/A `x` = 1" });
+        s.Clock.Advance(TimeSpan.FromMinutes(3));
+        await publisher.RunOnceAsync(default);
+        var (postId, post) = Assert.Single(In(s, "chanU"));
+        Assert.Contains("shared a **cabinet** POV and **settings**", post["embeds"]![0]!["description"]!.GetValue<string>());
+        Assert.EndsWith("```ini\n[TableOverride]\nViewCabMode = 2\nViewCabFOV = 45\n[TableOption]\nA `x` = 1\n```", post["embeds"]![0]!["description"]!.GetValue<string>());
+        async Task<JsonObject> Click(string id)
+        {
+            var r = await SendAsync(s, DmPress(id, postId, Friend));
+            r.EnsureSuccessStatusCode();
+            return (await r.Content.ReadFromJsonAsync<JsonObject>())!["data"]!.AsObject();
+        }
+        var offer = await Click(post["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>());
+        await Click(offer["components"]![0]!["components"]![0]!["custom_id"]!.GetValue<string>());
+        var install = Assert.Single((await friendCab.GetFromJsonAsync<List<SetupInstall>>($"{ApiV1.Prefix}/agent/setups"))!);
+        Assert.Equal(("settings", "cabinet", "TableOption/A `x` = 1\nTableOverride/ViewCab = FOV=45 Mode=2"), (install.Kind, install.Mode, install.Content));
+        (await friendCab.PutAsJsonAsync($"{ApiV1.Prefix}/agent/setups/{install.Id}",
+            new SetupInstallResult("installed", null, "TableOption/A `x` =\nTableOverride/ViewCab = FOV=60", install.Content))).EnsureSuccessStatusCode();
+        await ReportAsync(friendCab, WithPov(File24("2.0"), "ViewCabFOV = 45.000000\nViewCabMode = 2") with { Options = "TableOption/A `x` = 1" });
+        Assert.Equal(0, await s.CountAsync($"SELECT count(*) FROM table_update WHERE cabinet_id = '{friendCabId}'"));
     }
 
     static readonly string ScriptA = new('a', 64), ScriptB = new('b', 64), ScriptC = new('c', 64);

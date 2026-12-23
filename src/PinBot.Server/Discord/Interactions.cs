@@ -50,12 +50,12 @@ public static class Interactions
             { "type": 1, "name": "end", "description": "End a competition early (one you started; managers: any)",
               "options": [ { "type": 4, "name": "competition", "description": "Which competition to end", "required": true, "autocomplete": true } ] },
             { "type": 1, "name": "pair", "description": "Connect your VPin: get pinbot.exe and a one-time pairing line" },
-            { "type": 1, "name": "updates", "description": "Whether PinBot shares the tables, POVs and script fixes you change (leave empty to see)",
+            { "type": 1, "name": "updates", "description": "Whether PinBot shares the tables, POVs, settings and script fixes you change (leave empty to see)",
               "options": [
                 { "type": 3, "name": "share", "description": "When to share tables you install or update", "required": false,
                   "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
                                { "name": "Never share, don't ask", "value": "never" } ] },
-                { "type": 3, "name": "povs", "description": "When to share a table's view (POV) you change", "required": false,
+                { "type": 3, "name": "povs", "description": "When to share a table's view (POV), options and volume you change", "required": false,
                   "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
                                { "name": "Never share, don't ask", "value": "never" } ] },
                 { "type": 3, "name": "fixes", "description": "When to share a table's script you change (a fix)", "required": false,
@@ -83,7 +83,7 @@ public static class Interactions
                 { "type": 7, "name": "weekly", "description": "Channel for weekly competition leaderboards", "required": false, "channel_types": [0] },
                 { "type": 7, "name": "info", "description": "Channel for the guide, new VPins and update news", "required": false, "channel_types": [0] },
                 { "type": 7, "name": "updates", "description": "Channel for members' table updates (off until set)", "required": false, "channel_types": [0] },
-                { "type": 7, "name": "setups", "description": "Channel for shared POVs and script fixes (default: the updates channel)", "required": false, "channel_types": [0] } ] },
+                { "type": 7, "name": "setups", "description": "Channel for shared POVs, settings and script fixes (default: the updates channel)", "required": false, "channel_types": [0] } ] },
             { "type": 1, "name": "weekly", "description": "Automatic weekly competition: on/off and when it starts",
               "options": [
                 { "type": 5, "name": "enabled", "description": "On or off", "required": true },
@@ -602,15 +602,15 @@ public static class Interactions
         };
         var povState = povPref switch
         {
-            "always" => "**always shared** when you change a table's view.",
+            "always" => "**always shared** when you change a table's view, options or volume.",
             "never" => "**never shared**.",
-            _ => "**asked each time** you change a table's view.",
+            _ => "**asked each time** you change a table's view, options or volume.",
         };
         var where = channel is null
             ? "\n(Table updates are off on this server until a manager picks a channel with `/pinbot-admin channels updates:`.)"
             : $" Posts go to <#{channel}>.";
         var povWhere = setups is null || setups == channel ? "" : $" Posts go to <#{setups}>.";
-        var text = $"{(saved ? "✅ Saved. " : "")}Your table updates are {state}{where}\nYour POVs are {povState}{povWhere}\nYour script fixes are {fixState}\n" +
+        var text = $"{(saved ? "✅ Saved. " : "")}Your table updates are {state}{where}\nYour POVs and table settings are {povState}{povWhere}\nYour script fixes are {fixState}\n" +
                    await TableUpdatePublisher.RecentAsync(conn, caller.UserId);
         var fix = await TableUpdatePublisher.FixMenuAsync(conn, caller.UserId);
         return Reply(Trim(text, 1990),

@@ -6,8 +6,8 @@ using PinBot.Contracts;
 namespace PinBot.Server.Discord;
 
 /// <summary>
-/// Installing what a member shared on another member's VPin (docs/TABLE-UPDATES.md): "Use this POV" / "Use this fix" on
-/// a post checks the clicker's VPins privately, an accept queues an install, the VPin applies it when no table is
+/// Installing what a member shared on another member's VPin (docs/TABLE-UPDATES.md): "Use this POV", "Use these
+/// settings" or "Use this fix" on a post checks the clicker's VPins privately, an accept queues an install, the VPin applies it when no table is
 /// running (checking everything again itself) and reports back, and the member gets a DM with an Undo button.
 /// </summary>
 public static class SetupInstalls
@@ -17,34 +17,38 @@ public static class SetupInstalls
     public static readonly TimeSpan Within = TimeSpan.FromDays(7);
     const int MaxDetail = 300;
 
-    public static JsonObject UseButtonRow(long updateId, string kind = "pov") => new()
+    public static JsonObject UseButtonRow(long updateId, string label = "Use this POV", string kind = "pov") => new()
     {
         ["type"] = 1,
         ["components"] = new JsonArray(new JsonObject
         {
-            ["type"] = 2, ["style"] = 1, ["label"] = kind == "fix" ? "Use this fix" : "Use this POV",
+            ["type"] = 2, ["style"] = 1, ["label"] = label,
             ["custom_id"] = $"{(kind == "fix" ? UseFix : Use)}:{updateId}",
         }),
     };
 
     sealed record Shared(long Id, string Kind, string CabinetId, string TableName, string? Name, string? RomId, string? Version, string? PovMode,
-        string? Pov, string? ScriptHash, string? ScriptBase, string? ScriptDiff, string? OwnerUserId);
+        string? Pov, string? ScriptHash, string? ScriptBase, string? ScriptDiff, string? OwnerUserId, string? Options)
+    {
+        /// <summary>The shared options and volume levels (null: back to the table's own); empty for a fix or a view alone.</summary>
+        public SortedDictionary<string, string?> Settings { get; } = TableSettings.Parse(Kind == "pov" ? Options : null, out _);
+    }
 
     sealed record Candidate(string CabinetId, string CabinetName, string TableName, string? Name, string? RomId, string? Version, string? PovMode,
-        string? Pov, string? ScriptHash);
+        string? Pov, string? ScriptHash, string? Options);
 
     static Task<Shared?> SharedAsync(NpgsqlConnection conn, long updateId, string kind) =>
         conn.QuerySingleOrDefaultAsync<Shared?>("""
-            SELECT id, kind, cabinet_id, table_name, name, rom_id, version, pov_mode, pov, script_hash, script_base, script_diff, owner_user_id
+            SELECT id, kind, cabinet_id, table_name, name, rom_id, version, pov_mode, pov, script_hash, script_base, script_diff, owner_user_id, options
             FROM table_update
             WHERE id = @updateId AND kind = @kind AND state = 'shared'
-              AND (CASE kind WHEN 'pov' THEN pov IS NOT NULL ELSE script_diff IS NOT NULL AND script_base IS NOT NULL AND script_hash IS NOT NULL END)
+              AND (CASE kind WHEN 'pov' THEN pov IS NOT NULL OR options IS NOT NULL ELSE script_diff IS NOT NULL AND script_base IS NOT NULL AND script_hash IS NOT NULL END)
             """, new { updateId, kind });
 
     /// <summary>The clicker's VPins' files of the same game (same table name inside the file, or the same ROM).</summary>
     static async Task<List<Candidate>> CandidatesAsync(NpgsqlConnection conn, Shared s, string userId) =>
         (await conn.QueryAsync<Candidate>($"""
-            SELECT c.id AS cabinet_id, c.name AS cabinet_name, f.table_name, f.name, f.rom_id, f.version, f.pov_mode, f.pov, f.script_hash
+            SELECT c.id AS cabinet_id, c.name AS cabinet_name, f.table_name, f.name, f.rom_id, f.version, f.pov_mode, f.pov, f.script_hash, f.options
             FROM cabinet c JOIN table_file f ON f.cabinet_id = c.id
             WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId
               AND ((f.name IS NOT NULL AND lower(f.name) = lower(@Name)) OR (f.rom_id IS NOT NULL AND f.rom_id = @RomId))
@@ -54,14 +58,28 @@ public static class SetupInstalls
     static bool SameVersion(string? a, string? b) => a is not null && b is not null && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     static bool Fits(Shared s, Candidate c) => SameVersion(c.Version, s.Version) &&
-        (s.Kind == "fix" ? c.ScriptHash == s.ScriptBase : c.PovMode == s.PovMode);
+        (s.Kind == "fix" ? c.ScriptHash == s.ScriptBase : s.Pov is null || c.PovMode == s.PovMode);
 
     static bool AlreadyHas(Shared s, Candidate c) => SameVersion(c.Version, s.Version) &&
-        (s.Kind == "fix" ? c.ScriptHash == s.ScriptHash : c.PovMode == s.PovMode && c.Pov == s.Pov);
+        (s.Kind == "fix" ? c.ScriptHash == s.ScriptHash : HasView(s, c) && HasSettings(s, c));
+
+    static bool HasView(Shared s, Candidate c) => s.Pov is null || c.PovMode == s.PovMode && TableSettings.ViewOf(s.PovMode) is { } view
+        && TableSettings.Same(view, TableSettings.FromPov(s.PovMode, s.Pov), TableSettings.FromPov(c.PovMode, c.Pov));
+
+    static bool HasSettings(Shared s, Candidate c)
+    {
+        if (s.Settings.Count == 0) return true;
+        if (c.Options is null) return false; // its PinBot doesn't say
+        var here = TableSettings.Parse(c.Options, out _);
+        return s.Settings.All(o => TableSettings.Same(o.Key, o.Value, here.GetValueOrDefault(o.Key)));
+    }
 
     static string Title(Shared s) => Interactions.Md(s.Name ?? s.TableName);
 
-    static string What(Shared s) => s.Kind == "fix" ? "script fix" : $"{Mode(s.PovMode)} POV";
+    static string What(Shared s) => s.Kind == "fix" ? "script fix" : What(s.Pov is not null, s.Settings.Count > 0, Mode(s.PovMode));
+
+    /// <summary>"cabinet POV", "cabinet POV with settings" or "set of settings".</summary>
+    internal static string What(bool view, bool settings, string mode) => !view ? "set of settings" : settings ? $"{mode} POV with settings" : $"{mode} POV";
 
     /// <summary>"Use this POV/fix": which of the clicker's VPins it fits, privately, with an install button for each.</summary>
     public static async Task<JsonObject> UseAsync(NpgsqlConnection conn, long updateId, string userId, string kind = "pov")
@@ -76,13 +94,13 @@ public static class SetupInstalls
         foreach (var c in candidates)
         {
             var cab = Interactions.Md(c.CabinetName);
-            if (AlreadyHas(s, c)) lines.Add($"Nothing to install: **{cab}** already has this {(s.Kind == "fix" ? "fix" : "view")}.");
+            if (AlreadyHas(s, c)) lines.Add($"Nothing to install: **{cab}** already has {(s.Kind == "fix" ? "this fix" : s.Settings.Count == 0 ? "this view" : "these settings")}.");
             else if (!SameVersion(c.Version, s.Version))
                 lines.Add($"**{cab}** has v{Interactions.Md(c.Version ?? "?")}: this {What(s)} was made for v{Interactions.Md(s.Version ?? "?")}, and it only fits the same version.");
             else if (!Fits(s, c))
                 lines.Add(s.Kind == "fix"
                     ? $"**{cab}** has a different script for this table (changed on that VPin, or another fix): a fix only installs on exactly the script it was made from."
-                    : $"**{cab}** plays in {Mode(c.PovMode)} mode: this is a {Mode(s.PovMode)} POV.");
+                    : $"**{cab}** plays in {Mode(c.PovMode)} mode: this is a {What(s)}.");
             else if (buttons.Count < 5)
                 buttons.Add(new JsonObject
                 {
@@ -94,7 +112,8 @@ public static class SetupInstalls
         if (candidates.Count == 0) lines.Add($"None of your VPins has **{Title(s)}**.");
         var effect = s.Kind == "fix"
             ? "Installing it writes the fixed script next to the table as a `.vbs` (the `.vpx` isn't touched)"
-            : $"Installing it replaces your {Mode(s.PovMode)} view of this table (your other settings stay)";
+            : s.Settings.Count == 0 ? $"Installing it replaces your {Mode(s.PovMode)} view of this table (your other settings stay)"
+            : $"Installing it changes only the settings in the post{(s.Pov is null ? "" : $", and your {Mode(s.PovMode)} view of this table")} (everything else stays)";
         var text = buttons.Count > 0
             ? $"This {What(s)} for **{Title(s)}** v{Interactions.Md(s.Version ?? "?")} fits your VPin. {effect}, and you can undo it afterwards." +
               (lines.Count > 0 ? "\n" + string.Join("\n", lines) : "")
@@ -118,11 +137,18 @@ public static class SetupInstalls
         await conn.ExecuteAsync("""
             INSERT INTO setup_install (kind, action, update_id, cabinet_id, table_name, mode, content, base, target, requested_by, requested_at_utc)
             VALUES (@Kind, 'install', @Id, @cabinetId, @TableName, @mode, @content, @scriptBase, @scriptTarget, @userId, @now)
-            """, new { s.Kind, s.Id, cabinetId, target.TableName, mode = s.Kind == "pov" ? s.PovMode : null,
-                       content = s.Kind == "fix" ? s.ScriptDiff : s.Pov,
+            """, new { Kind = s.Settings.Count > 0 ? "settings" : s.Kind, s.Id, cabinetId, target.TableName, mode = s.Pov is not null ? s.PovMode : null,
+                       content = s.Kind == "fix" ? s.ScriptDiff : s.Settings.Count > 0 ? Content(s) : s.Pov,
                        scriptBase = s.Kind == "fix" ? s.ScriptBase : null, scriptTarget = s.Kind == "fix" ? s.ScriptHash : null, userId, now });
         changes.Notify(); // wakes the VPin's waiting connection
         return $"⏳ Queued for **{Interactions.Md(target.CabinetName)}**: it's installed the next time no table is running there, and PinBot DMs you when it's done.";
+    }
+
+    static string Content(Shared s)
+    {
+        var all = new SortedDictionary<string, string?>(s.Settings, StringComparer.OrdinalIgnoreCase);
+        if (s.Pov is not null && TableSettings.ViewOf(s.PovMode) is { } view) all[view] = TableSettings.FromPov(s.PovMode, s.Pov);
+        return TableSettings.Text(all);
     }
 
     /// <summary>"Undo" on an install's DM: queues taking it back on the VPin. Returns the reply text.</summary>
@@ -138,11 +164,11 @@ public static class SetupInstalls
         await conn.ExecuteAsync("""
             INSERT INTO setup_install (kind, action, undo_of, update_id, cabinet_id, table_name, mode, content, target, requested_by, requested_at_utc)
             VALUES (@Kind, 'undo', @Id, @UpdateId, @CabinetId, @TableName, @Mode, @content, @Target, @userId, @now)
-            """, new { r.Kind, r.Id, r.UpdateId, r.CabinetId, r.TableName, r.Mode, content = r.Kind == "pov" ? r.Previous ?? "" : "", r.Target, userId, now });
+            """, new { r.Kind, r.Id, r.UpdateId, r.CabinetId, r.TableName, r.Mode, content = r.Kind == "fix" ? "" : r.Previous ?? "", r.Target, userId, now });
         changes.Notify();
         return r.Kind == "fix"
             ? "⏳ Taking the fix back: done the next time no table is running on that VPin, and PinBot DMs you."
-            : "⏳ Putting your own view back: done the next time no table is running on that VPin, and PinBot DMs you.";
+            : $"⏳ Putting your own {(r.Kind == "pov" ? "view" : "settings")} back: done the next time no table is running on that VPin, and PinBot DMs you.";
     }
 
     // ---------------- the VPin's side ----------------
@@ -173,7 +199,12 @@ public static class SetupInstalls
             """, new { id, cabinet }, tx);
         if (row is not { } r) return false;
         var detail = result.Detail is { } d ? (d.Length > MaxDetail ? d[..MaxDetail] : d) : null;
-        var previous = r.Kind == "pov" ? TableUpdates.CleanPov(r.Mode, result.Previous) : Hash(result.Previous);
+        var previous = r.Kind switch
+        {
+            "pov" => TableUpdates.CleanPov(r.Mode, result.Previous),
+            "settings" => TableSettings.Text(TableSettings.Parse(result.Previous, out _)),
+            _ => Hash(result.Previous),
+        };
         await conn.ExecuteAsync("""
             UPDATE setup_install SET state = @State, detail = @detail, previous = @previous, done_at_utc = @now WHERE id = @id
             """, new { result.State, detail, previous, now, id }, tx);
@@ -181,6 +212,23 @@ public static class SetupInstalls
             await conn.ExecuteAsync("""
                 UPDATE table_file SET pov = @pov WHERE cabinet_id = @cabinet AND table_name = @TableName AND pov_mode = @Mode
                 """, new { pov = TableUpdates.CleanPov(r.Mode, result.Now), cabinet, r.TableName, r.Mode }, tx);
+        if (result.State == "installed" && r.Kind == "settings")
+        {
+            var now2 = TableSettings.Parse(result.Now, out _);
+            if (TableSettings.ViewOf(r.Mode) is { } view && now2.Remove(view, out var pov))
+                await conn.ExecuteAsync("""
+                    UPDATE table_file SET pov = @pov WHERE cabinet_id = @cabinet AND table_name = @TableName AND pov_mode = @Mode
+                    """, new { pov = TableSettings.ToPov(view, pov), cabinet, r.TableName, r.Mode }, tx);
+            var known = await conn.ExecuteScalarAsync<string?>("SELECT options FROM table_file WHERE cabinet_id = @cabinet AND table_name = @TableName",
+                new { cabinet, r.TableName }, tx);
+            if (known is not null)
+            {
+                var options = TableSettings.Parse(known, out _);
+                foreach (var (name, value) in now2) options[name] = value;
+                await conn.ExecuteAsync("UPDATE table_file SET options = @options WHERE cabinet_id = @cabinet AND table_name = @TableName",
+                    new { options = TableSettings.Text(options.Where(o => o.Value is not null)), cabinet, r.TableName }, tx);
+            }
+        }
         if (result.State == "installed" && r.Kind == "fix" && Hash(result.Now) is { } script)
             await conn.ExecuteAsync("""
                 UPDATE table_file SET script_hash = @script WHERE cabinet_id = @cabinet AND table_name = @TableName
@@ -211,13 +259,14 @@ public static class SetupInstalls
             var cab = Interactions.Md(d.CabinetName);
             var title = Interactions.Md(d.Title ?? "the table");
             var whose = d.Sharer is { } sh && sh.All(char.IsAsciiDigit) ? $"<@{sh}>'s" : "the shared";
-            var what = d.Kind == "fix" ? "script fix" : $"{Mode(d.Mode)} POV";
+            var what = d.Kind == "fix" ? "script fix" : d.Kind == "pov" ? $"{Mode(d.Mode)} POV" : d.Mode is null ? "settings" : $"{Mode(d.Mode)} POV and settings";
+            var own = d.Kind == "settings" ? "settings" : "view";
             var message = new JsonObject { ["allowed_mentions"] = DiscordMessages.NoPings() };
             message["content"] = (d.Action, d.State) switch
             {
                 ("install", "installed") => $"✅ Installed {whose} {what} for **{title}**{(d.Version is { } v ? $" v{Interactions.Md(v)}" : "")} on **{cab}**. " +
-                                            (d.Kind == "fix" ? "Undo takes it back." : "Undo puts your own view back."),
-                ("undo", "installed") => d.Kind == "fix" ? $"↩️ **{title}** runs its own script again on **{cab}**." : $"↩️ Your own view of **{title}** is back on **{cab}**.",
+                                            (d.Kind == "fix" ? "Undo takes it back." : $"Undo puts your own {own} back."),
+                ("undo", "installed") => d.Kind == "fix" ? $"↩️ **{title}** runs its own script again on **{cab}**." : $"↩️ Your own {own} of **{title}** {(own == "view" ? "is" : "are")} back on **{cab}**.",
                 (_, "expired") => $"⚠️ Not done: **{cab}** didn't pick it up within 7 days (PinBot must be running on it).",
                 _ => $"⚠️ Not done on **{cab}**: {Interactions.Md(d.Detail ?? "the VPin refused it")}",
             };

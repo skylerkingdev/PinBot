@@ -1733,6 +1733,107 @@ public class LibraryWorkerTests
         finally { File.SetAttributes(follower.At("Locked.ini"), FileAttributes.Normal); }
     }
 
+    static string Ini(string cab, string options) => $"[Player]\r\nScreenWidth = 92\r\n[TableOverride]\r\n{cab}\r\n[TableOption]\r\n{options}\r\n";
+
+    [Fact]
+    public async Task The_curators_view_and_options_follow_one_by_one_and_what_the_member_changed_stays()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        foreach (var t in new[] { "Fresh", "Tuned" }) curator.Put(t + ".vpx", "table " + t);
+        follower.Put("Tuned.vpx", "table Tuned");
+        // tuned before PinBot knew of settings: theirs, except what is the same as the curator's
+        follower.Put("Tuned.ini", Ini("ViewCabMode = 2\r\nViewCabFOV = 60", "Side Blades = 1.000000\r\nOutlane Difficulty = 2"));
+        foreach (var t in new[] { "Fresh", "Tuned" })
+            curator.Put(t + ".ini", Ini("ViewCabMode = 2\r\nViewCabFOV = 45", "Side Blades = 1\r\nOutlane Difficulty = 1\r\nShow Rails (Desktop/Cab) = 1"));
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        var tuned = TableIni.Read(follower.At("Tuned.ini"));
+        Assert.Equal(("FOV=60 Mode=2", "1", "2", "1"), (tuned["TableOverride/ViewCab"], tuned["TableOption/Side Blades"], tuned["TableOption/Outlane Difficulty"], tuned["TableOption/Show Rails (Desktop/Cab)"]));
+
+        // VPX rewrites the file after a game, with its own rounding; the member moves the view of Fresh a little
+        follower.Put("Fresh.ini", Ini("ViewCabMode = 2.000000\r\nViewCabFOV = 47.5", "Side Blades = 1.000000\r\nOutlane Difficulty = 1.000010\r\nShow Rails (Desktop/Cab) = 1.000000"));
+        foreach (var t in new[] { "Fresh", "Tuned" })
+            curator.Put(t + ".ini", "[Player]\r\nScreenWidth = 200\r\nBallTrail = 0\r\n[TableOverride]\r\nViewCabFOV = 30\r\n[TableOption]\r\nSide Blades = 3\r\nOutlane Difficulty = 0\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        var fresh = TableIni.Read(follower.At("Fresh.ini"));
+        Assert.Equal(("FOV=47.5 Mode=2", "3", "0", false), (fresh["TableOverride/ViewCab"], fresh["TableOption/Side Blades"], fresh["TableOption/Outlane Difficulty"], fresh.ContainsKey("TableOption/Show Rails (Desktop/Cab)")));
+        tuned = TableIni.Read(follower.At("Tuned.ini"));
+        Assert.Equal(("FOV=60 Mode=2", "3", "2"), (tuned["TableOverride/ViewCab"], tuned["TableOption/Side Blades"], tuned["TableOption/Outlane Difficulty"]));
+        // this VPin's own screen, and how it draws, never come from the curator
+        Assert.Contains("ScreenWidth = 92", follower.Read("Tuned.ini"));
+        Assert.DoesNotContain("BallTrail", follower.Read("Tuned.ini"));
+
+        // they take the curator's view from a shared post: it follows the curator again
+        follower.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(follower, "Tuned"), new SetupInstall(1, "settings", "Tuned", "cabinet", "TableOverride/ViewCab = FOV=30"), "cabinet"));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "again");
+        foreach (var t in new[] { "Fresh", "Tuned" }) curator.Put(t + ".ini", "[TableOverride]\r\nViewCabFOV = 31\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal("FOV=31", TableIni.Read(follower.At("Tuned.ini"))["TableOverride/ViewCab"]);
+        Assert.Equal("FOV=47.5 Mode=2", TableIni.Read(follower.At("Fresh.ini"))["TableOverride/ViewCab"]);
+
+        // the server is told which settings are the library's, so it asks the member nothing about them
+        var file = follower.In(() => PinBot.Agent.Sync.AgentSync.Files([Of(follower, "Tuned"), Of(follower, "Fresh")])).OrderBy(f => f.Table).ToList();
+        Assert.Equal("TableOverride/ViewCab", file[1].Placed);
+        Assert.Null(file[0].Placed);
+    }
+
+    static TableInfo Of(VPin v, string table) => new(v.At(table + ".vpx"), null, RomSource.Unknown, [], "", null, NvState.NoNvramFolder, [], false, null,
+        Pov: Pov.Read(v.At(table + ".vpx"), "cabinet"), Options: TableIni.Options(v.At(table + ".vpx")));
+
+    [Fact]
+    public async Task Options_wait_for_the_end_of_a_competition_on_the_table_and_the_view_and_volume_do_not()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        foreach (var v in new[] { curator, follower }) v.Put("AFM.vpx", "table AFM");
+        follower.Uses("AFM.vpx", "afm_113b");
+        curator.Put("AFM.ini", "[TableOverride]\r\nViewCabFOV = 45\r\nDifficulty = 0.5\r\n[TableOption]\r\nOutlane Difficulty = 2\r\n[Player]\r\nSoundVolume = 9\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        follower.Worker.SetHeldRoms(["AFM_113B"]);
+        server.Installs.Add(new LibraryInstall(1, LibraryInstallModes.Changes, [], 1));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:1");
+        var now = TableIni.Read(follower.At("AFM.ini"));
+        Assert.Equal(["Player/SoundVolume", "TableOverride/ViewCab"], now.Keys);
+        Assert.Empty(server.Answers); // the member's yes stays open for the rest
+
+        follower.Worker.SetHeldRoms([]);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:1");
+        now = TableIni.Read(follower.At("AFM.ini"));
+        Assert.Equal(("2", "0.5"), (now["TableOption/Outlane Difficulty"], now["TableOverride/Difficulty"]));
+        Assert.True(Assert.Single(server.Answers).Result.Ok);
+    }
+
+    [Fact]
+    public void Shared_settings_are_installed_only_when_all_of_them_are_a_tables_and_never_in_a_competition()
+    {
+        var v = new VPin(new FakeServer());
+        v.Put("T.vpx", "table");
+        v.Put("T.ini", Ini("ViewCabFOV = 60", "Side Blades = 1\r\nFlasher (default\\=100%) = 0.5"));
+        SetupInstallResult Install(string content, string? mode = "cabinet") =>
+            v.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(v, "T"), new SetupInstall(1, "settings", "T", mode, content), "cabinet"));
+        var before = v.Read("T.ini");
+        foreach (var bad in new[] { "", "Player/ScreenWidth = 5", "TableOption/A = x", "TableOption/A = 1\nStandalone/B = 1", "Player/SoundVolume = 500", "TableOverride/ViewDT = FOV=1", "TableOption/[x = 1" })
+            Assert.Equal("refused", Install(bad).State);
+        Assert.Equal(before, v.Read("T.ini"));
+
+        var did = Install("Player/SoundVolume = 51\nTableOption/Flasher (default\\=100%) = 1\nTableOption/Side Blades =\nTableOverride/ViewCab = FOV=45 Mode=2");
+        Assert.Equal("installed", did.State);
+        Assert.Equal("Player/SoundVolume =\nTableOption/Flasher (default\\=100%) = 0.5\nTableOption/Side Blades = 1\nTableOverride/ViewCab = FOV=60", did.Previous);
+        Assert.Equal("[Player]\r\nSoundVolume = 51\r\nScreenWidth = 92\r\n[TableOverride]\r\nViewCabFOV = 45\r\nViewCabMode = 2\r\n[TableOption]\r\nFlasher (default\\=100%) = 1\r\n", v.Read("T.ini"));
+        // Undo is the same with what was there
+        Assert.Equal("installed", Install(did.Previous!).State);
+        Assert.Equal(["TableOption/Flasher (default\\=100%)", "TableOption/Side Blades", "TableOverride/ViewCab"], TableIni.Read(v.At("T.ini")).Keys);
+
+        v.In(() => { LocalState.Update(s => s.Competitions.Add(new LocalCompetition("1", "x", "", v.At("T.vpx"), DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddHours(1)))); return 0; });
+        Assert.Contains("competition", Install("TableOption/Side Blades = 2").Detail);
+        Assert.Equal("installed", Install("Player/SoundVolume = 40", null).State);
+    }
+
     [Fact]
     public async Task In_manual_mode_a_volume_level_waits_for_the_members_yes_and_a_changed_table_keeps_its_own()
     {
@@ -1840,7 +1941,7 @@ public class LibraryWorkerTests
         curator.Put("T.ini", "[Player]\r\nSoundVolume = 9\r\n");
         await curator.PassAsync(LibraryVPin.Curator, 0);
         await follower.PassAsync(LibraryVPin.Follower, 1);
-        follower.In(() => { var r = LibraryRecords.Load(); r.Levels.Clear(); r.Save(); return 0; });
+        follower.In(() => { var r = LibraryRecords.Load(); r.Settings.Clear(); r.Save(); return 0; });
 
         curator.Put("T.ini", "[Player]\r\nSoundVolume = 12\r\n");
         await curator.PassAsync(LibraryVPin.Curator, 1);
@@ -1948,8 +2049,8 @@ public class LibraryWorkerTests
         var table = new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "T.vpx", 1, new string('a', 64))]);
         Assert.DoesNotContain("evels", new LibraryList([table]).ToJson());
         Assert.Null(LibraryCheck.ListProblem(LibraryList.Parse(new LibraryList([table with { Levels = new(Rom: 0.032) }]).ToJson())));
-        Assert.Contains("volume", LibraryCheck.ListProblem(new([table with { Levels = new(Playfield: 101) }])));
-        Assert.Contains("volume", LibraryCheck.ListProblem(new([table with { Levels = new(Rom: -1) }])));
+        Assert.Contains("setting", LibraryCheck.ListProblem(new([table with { Levels = new(Playfield: 101) }])));
+        Assert.Contains("setting", LibraryCheck.ListProblem(new([table with { Levels = new(Rom: -1) }])));
     }
 
     [Fact]

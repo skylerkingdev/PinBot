@@ -618,7 +618,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 (file, tmp, c) => FetchAsync(file, tmp, c))
             {
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
-                TellLevels = saidYes,
+                TellSettings = saidYes,
+                InCompetition = vpx => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase))?.Rom is { } rom
+                                       && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false),
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
                 Replaced = (place, files, theirs) =>
@@ -672,7 +674,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             foreach (var o in changes)
             {
                 if (o.Number != signed.Number) await AnswerAsync(o.Id, false, "stale", ct); // a newer list: its own question follows
-                else if (did.Problem is null && installer.LevelsLater == 0) await AnswerAsync(o.Id, true, null, ct);
+                else if (did.Problem is null && installer.SettingsLater == 0) await AnswerAsync(o.Id, true, null, ct);
                 else again = true;
             }
         }
@@ -688,7 +690,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             Log.Good($"[library] list {signed.Number}: added {Plural.Of(did.Added, "table")}, updated {did.Updated}, removed {did.Removed} (to the backups)" +
                      (installer.Downloaded == 0 ? "" : $"; downloaded {LibraryProgress.Size(installer.Downloaded)}" +
                          (LibraryProgress.Speed(installer.Downloaded, installer.Fetching) is { } speed ? $" at {LibraryProgress.Size((long)speed)}/s" : "")));
-        if (installer.LevelsSet > 0) Log.Info($"[library] volume set to the curator's for {Plural.Of(installer.LevelsSet, "table")}");
+        if (installer.SettingsSet > 0) Log.Info($"[library] settings (view, options, volume) set to the curator's for {Plural.Of(installer.SettingsSet, "table")}");
         if (installer.OwnFolders > 0)
             Log.Info($"[library] {installer.OwnFolders} {(installer.OwnFolders == 1 ? "table has its ROM" : "tables have their ROMs")} in a pinmame folder next to the table: " +
                      "this VPX has no PinMAME folder of its own, so that is where it looks");

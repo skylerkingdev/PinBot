@@ -66,7 +66,7 @@ public static class LibraryCheck
             if (t?.Files is null || string.IsNullOrWhiteSpace(t.Name)) return "a table without a name or files";
             if (t.Files.Count(f => f?.Role == LibraryRoles.Table) != 1) return $"{t.Name}: not exactly one table file";
             if (t.Files.Count(f => f?.Role == LibraryRoles.Rom) > 1) return $"{t.Name}: more than one ROM";
-            if (t.Levels is { } levels && !TableLevels.Valid(levels)) return $"{t.Name}: a volume level VPX can't have";
+            if (!TableSettings.Valid(t)) return $"{t.Name}: a setting that isn't a table's, or a value VPX can't have";
             var table = t.Files.First(f => f.Role == LibraryRoles.Table).Place;
             foreach (var f in t.Files)
             {
