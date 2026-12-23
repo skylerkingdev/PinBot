@@ -138,7 +138,7 @@ public static class Inventory
         var start = romDir is not null && PinMameFor(vpxPath, nvPath!, inst) is { } pinmame ? new Nvram.RomJob(rom, romDir, pinmame) : null;
         string? notStarted = romDir is null ? "its ROM was not found" : null; // or no VPX here has a PinMAME that PinBot can start
         if (start is not null && state.RomsNotStarted.TryGetValue(start.Key, out var failed) && failed == start.Files())
-            (start, notStarted) = (null, "PinBot could not start its ROM");
+            (start, notStarted) = (null, "PinBot could not make it");
         bool competing = nvPath is not null && state.Competitions.Any(c => c.Rom.Equals(rom, StringComparison.OrdinalIgnoreCase) && c.NvPath.Equals(nvPath, StringComparison.OrdinalIgnoreCase));
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
             InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null,

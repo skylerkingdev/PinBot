@@ -672,7 +672,7 @@ public sealed partial class SessionWatcher(
             Roms.Done.TryRemove(job, out _);
             if (file is null)
             {
-                Log.Warn($"[roms] {job.Rom} could not be started to make its score file (is its ROM complete?): start its table once");
+                Log.Warn($"[roms] {job.Rom}: its score file could not be made (its ROM is incomplete, or only works with its table): start its table once");
                 try { LocalState.Update(s => { s.RomsNotStarted[job.Key] = job.Files(); }); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[roms] {ex.Message}"); }
             }

@@ -211,7 +211,7 @@ public sealed partial class GameTests
         Assert.Equal(4, starts);
         var t = r.Watcher.Tables[0];
         Assert.False(t.Eligible);
-        Assert.Equal("no score file yet, and PinBot could not start its ROM: start the table once", t.Problem);
+        Assert.Equal("no score file yet, and PinBot could not make it: start the table once", t.Problem);
         Assert.False(File.Exists(r.NvPath));
 
         void Again() { r.Tables = [Inventory.Describe(r.Table, r.Inst, TestData.Maps, LocalState.Load())]; r.Restart(); }

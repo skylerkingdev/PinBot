@@ -40,9 +40,8 @@ static class RomStart
     /// </summary>
     const int RunSeconds = 20;
 
-    /// <summary>On the clock: a start that takes longer is ended, and so is one that stands still for <see cref="StuckMs"/>.</summary>
+    /// <summary>On the clock: a start that takes longer is ended.</summary>
     public static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
-    const int StuckMs = 30_000;
 
     /// <summary>Starts the ROM in a process of its own. True when it ran and stopped as it should.</summary>
     public static Task<bool> InOwnProcessAsync(RomJob job, string folder, CancellationToken ct) =>
@@ -116,13 +115,16 @@ static class RomStart
         PinmameSetHandleKeyboard(0);
         int result = PinmameRun(rom);
         if (result != 0) return 10 + result;
-        long started = Environment.TickCount64, moved = started, seen = 0;
-        for (long now = started; now - started < RunSeconds * 1000 || Volatile.Read(ref rate) is > 0 and var r && seen < RunSeconds * r; now = Environment.TickCount64)
+        // turns of this loop, not the clock, for the few ROMs without sound and until the sound begins: a busy PC gives it
+        // fewer. That is not exact, so whether the ROM came far enough is judged by its file (HighScoreReader.Finished)
+        long seen = 0;
+        for (int turns = 0, still = 0; turns < RunSeconds * 10 || Volatile.Read(ref rate) is > 0 and var r && seen < RunSeconds * r; turns++)
         {
             Thread.Sleep(100);
             long run = Interlocked.Read(ref samplesRun);
-            if (run != seen) (seen, moved) = (run, now);
-            else if (seen > 0 && now - moved > StuckMs) return 3;
+            still = run == seen ? still + 1 : 0;
+            if (seen > 0 && still > 300) return 3; // it hangs
+            seen = run;
         }
         PinmameStop(); // writes the score file
         Thread.Sleep(300);
