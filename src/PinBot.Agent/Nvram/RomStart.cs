@@ -7,15 +7,18 @@ namespace PinBot.Agent.Nvram;
 /// <summary>A ROM to start: its name, the roms folder it is in, and the PinMAME of the VPX that plays it.</summary>
 public sealed record RomJob(string Rom, string RomDir, string PinMame)
 {
+    /// <summary>One entry per start in <see cref="LocalState.RomsNotStarted"/>: the same ROM of another VPX is another.</summary>
+    public string Key => $"{Rom}|{RomDir}|{PinMame}";
+
     /// <summary>
-    /// The files this start depends on (the ROM's own and its family's, since a revision may need its parent's zip, and
-    /// PinMAME): when any of them changes, a ROM that did not start is tried again.
+    /// What this start depends on (this PinBot, the ROM's own files and its family's, since a revision may need its
+    /// parent's zip, and PinMAME): when any of it changes, a ROM that did not start is tried again.
     /// </summary>
     public string Files()
     {
         try
         {
-            return string.Join(" ", new DirectoryInfo(RomDir).EnumerateFileSystemInfos(Rom.Split('_')[0] + "*").OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            return $"{Sync.AutoUpdate.Version} " + string.Join(" ", new DirectoryInfo(RomDir).EnumerateFileSystemInfos(Rom.Split('_')[0] + "*").OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
                 .Append(new FileInfo(PinMame)).Select(f => $"{f.Name}|{(f as FileInfo)?.Length}|{f.LastWriteTimeUtc.Ticks}"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ""; }
@@ -31,13 +34,19 @@ static class RomStart
 {
     public const string Command = "rom-start";
 
-    /// <summary>How long a ROM runs. The slowest (Sega and Stern Whitestar) have not written their settings after 11 s.</summary>
-    const int RunMs = 20_000;
-    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// How long a ROM runs, in its own time: on a busy PC that takes longer than on the clock. The slowest (Sega and
+    /// Stern Whitestar) have not written their settings after 11 s.
+    /// </summary>
+    const int RunSeconds = 20;
+
+    /// <summary>On the clock: a start that takes longer is ended, and so is one that stands still for <see cref="StuckMs"/>.</summary>
+    public static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
+    const int StuckMs = 30_000;
 
     /// <summary>Starts the ROM in a process of its own. True when it ran and stopped as it should.</summary>
     public static Task<bool> InOwnProcessAsync(RomJob job, string folder, CancellationToken ct) =>
-        RunAsync(new ProcessStartInfo(Environment.ProcessPath!, [Command, job.PinMame, job.Rom, job.RomDir, folder]), Limit, ct);
+        RunAsync(new ProcessStartInfo(Environment.ProcessPath!, [Command, job.PinMame, job.Rom, job.RomDir, folder, $"{Environment.ProcessId}"]), Limit, ct);
 
     /// <summary>Runs it without a window. Past the limit, or when cancelled, it is ended; this returns only once it is gone.</summary>
     internal static async Task<bool> RunAsync(ProcessStartInfo start, TimeSpan limit, CancellationToken ct)
@@ -70,16 +79,27 @@ static class RomStart
 
     public static int Run(string[] args)
     {
-        if (args is not [_, var dll, var rom, var roms, var folder]) return 1;
+        if (args is not [_, var dll, var rom, var roms, var folder, var parent]) return 1;
         SetErrorMode(0x8003); // no Windows message box when PinMAME crashes or a file is missing
-        // should the PinBot that started this be gone: never left running
-        using var end = new Timer(_ => Process.GetCurrentProcess().Kill(), null, Limit, Timeout.InfiniteTimeSpan);
+        // other games may be played meanwhile
+        using var self = Process.GetCurrentProcess();
+        self.PriorityClass = ProcessPriorityClass.Idle;
+        // never outlives the PinBot that started it, whatever PinMAME is doing
+        using var starter = Process.GetProcessById(int.Parse(parent));
+        new Thread(() => { starter.WaitForExit(); self.Kill(); }) { IsBackground = true }.Start();
         nint pinmame = NativeLibrary.Load(dll);
         NativeLibrary.SetDllImportResolver(typeof(RomStart).Assembly, (name, _, _) => name == PinMame ? pinmame : 0);
 
         Callback nothing = (_, _, _) => 0;
-        Callback soundStarts = (info, _, _) => Marshal.ReadInt32(info, 24); // samples per frame: how many it is to hand over
-        Callback sound = (_, samples, _) => (int)samples;                   // all taken, none played
+        // PinMAME hands over the sound of every frame it runs: none is played, but it tells the ROM's own time
+        double rate = 0;
+        long samplesRun = 0;
+        Callback soundStarts = (info, _, _) =>
+        {
+            Volatile.Write(ref rate, BitConverter.Int64BitsToDouble(Marshal.ReadInt64(info, 8)));
+            return Marshal.ReadInt32(info, 24); // samples per frame: how many it is to hand over
+        };
+        Callback sound = (_, samples, _) => { Interlocked.Add(ref samplesRun, (int)samples); return (int)samples; };
         // PinmameConfig (libpinmame.h): audio format, sample rate, folder, then the callbacks in this order
         Callback[] callbacks = [nothing, nothing, nothing, soundStarts, sound, nothing, nothing, nothing, nothing, nothing, nothing, nothing];
         nint config = Marshal.AllocHGlobal(1024);
@@ -96,7 +116,14 @@ static class RomStart
         PinmameSetHandleKeyboard(0);
         int result = PinmameRun(rom);
         if (result != 0) return 10 + result;
-        Thread.Sleep(RunMs);
+        long started = Environment.TickCount64, moved = started, seen = 0;
+        for (long now = started; now - started < RunSeconds * 1000 || Volatile.Read(ref rate) is > 0 and var r && seen < RunSeconds * r; now = Environment.TickCount64)
+        {
+            Thread.Sleep(100);
+            long run = Interlocked.Read(ref samplesRun);
+            if (run != seen) (seen, moved) = (run, now);
+            else if (seen > 0 && now - moved > StuckMs) return 3;
+        }
         PinmameStop(); // writes the score file
         Thread.Sleep(300);
         GC.KeepAlive(callbacks);

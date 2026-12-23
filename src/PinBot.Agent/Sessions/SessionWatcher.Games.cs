@@ -339,7 +339,13 @@ public sealed partial class SessionWatcher
         foreach (var kv in reported) _changed.TryRemove(kv.Key, out _);
         // no VPX was seen open: not a game (a file put there by hand, or by PinBot itself), but a competition may have
         // waited for it
-        if (_before is not { } before) { _tickSoon = true; return 0; }
+        if (_before is not { } before)
+        {
+            foreach (var t in _tables.Where(t => t.NvState != NvState.Resolved && t.NvCandidates.Any(c => reported.Any(r => SamePath(r.Key, c)))))
+                _tablesToRead[t.TablePath] = 0;
+            _tickSoon = true;
+            return 0;
+        }
         var saves = reported.Where(kv => before.Differs(kv.Key) && Path.GetDirectoryName(kv.Key) is { } dir && before.Dirs.Contains(dir, StringComparer.OrdinalIgnoreCase))
             .OrderBy(kv => kv.Value).ToList();
         if (saves.Count == 0) return 0;

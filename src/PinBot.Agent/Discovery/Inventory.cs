@@ -24,8 +24,9 @@ public sealed record TableInfo(
     ScriptChange? Change = null,
     bool InVpxSetupFolder = false,
     string? NeedsVpx = null,
-    bool RomFound = false,
-    Nvram.RomJob? Start = null)
+    string? NotStarted = null,
+    Nvram.RomJob? Start = null,
+    bool Competing = false)
 {
     /// <summary>The table's name to the server: its file name. Copies in several VPX installs' folders share it.</summary>
     public string Name => Path.GetFileNameWithoutExtension(TablePath);
@@ -34,10 +35,11 @@ public sealed record TableInfo(
     /// Could take part in a competition: a decoder for this exact revision, and a certain place for its score file:
     /// observed in a game, or a single script ROM with exactly one existing .nv file, or with no file yet, exactly
     /// one folder it can be created in, and a ROM that PinBot can start to make it (<see cref="Start"/>). Without the
-    /// ROM a script's name alone proves nothing: it waits for a game.
+    /// ROM a script's name alone proves nothing: it waits for a game. A table that is in a competition already
+    /// (<see cref="Competing"/>) stays in it when its file goes missing.
     /// </summary>
     public bool Eligible => Rom != null && RomSource is RomSource.Observed or RomSource.Script
-                            && (NvState == NvState.Resolved || Start is not null) && NvPath is not null && Supported && NeedsVpx is null;
+                            && (NvState == NvState.Resolved || Start is not null || Competing) && NvPath is not null && Supported && NeedsVpx is null;
 
     public string Problem =>
         NeedsVpx is not null ? NeedsVpx :
@@ -46,7 +48,7 @@ public sealed record TableInfo(
         : NvState == NvState.Ambiguous ? $"ambiguous NVRAM: {string.Join(" | ", NvCandidates)}"
         : NvState == NvState.NoNvramFolder ? "no NVRAM folder found for this ROM"
         : NvState == NvState.NotCreatedYet && Start is null
-            ? $"no score file yet, and {(RomFound ? "PinBot could not start its ROM" : "its ROM was not found")}: start the table once"
+            ? $"no score file yet{(NotStarted is null ? "" : $", and {NotStarted}")}: start the table once"
         : "";
 }
 
@@ -133,10 +135,13 @@ public static class Inventory
         // no score file yet: where its ROM is, and the PinMAME that can start it, unless these very files failed before
         string? romDir = nvState == NvState.NotCreatedYet && nvPath is not null ? RomDir(rom, nvPath, inst) : null;
         var start = romDir is not null && PinMameFor(vpxPath, nvPath!, inst) is { } pinmame ? new Nvram.RomJob(rom, romDir, pinmame) : null;
-        if (start is not null && state.RomsNotStarted.TryGetValue(rom, out var failed) && failed == start.Files()) start = null;
+        string? notStarted = romDir is null ? "its ROM was not found" : null; // or no VPX here has a PinMAME that PinBot can start
+        if (start is not null && state.RomsNotStarted.TryGetValue(start.Key, out var failed) && failed == start.Files())
+            (start, notStarted) = (null, "PinBot could not start its ROM");
+        bool competing = nvPath is not null && state.Competitions.Any(c => c.Rom.Equals(rom, StringComparison.OrdinalIgnoreCase) && c.NvPath.Equals(nvPath, StringComparison.OrdinalIgnoreCase));
         return new(vpxPath, rom, romSource, scriptRoms, source, nvPath, nvState, candidates, supported, why, facts.Meta, facts.Backglass, altColor, altSound, pov,
             InVpxSetupFolder: inSetup, NeedsVpx: inst.OnlyOldVpx ? VpxSetups.NeedsNewerVpx : null,
-            RomFound: romDir is not null, Start: start);
+            NotStarted: notStarted, Start: start, Competing: competing);
     }
 
     /// <summary>The PinMAME of the VPX this table belongs to (one that lists it, else one that keeps its scores there, else any here), or null.</summary>
@@ -148,7 +153,8 @@ public static class Inventory
     /// <summary>
     /// The roms folder that holds the ROM for the PinMAME that would write this score file: its own zip or folder, or
     /// the zip of its family (afm.zip holds afm_113b in a merged set), in the roms folder next to the NVRAM folder or in
-    /// a roms folder a VPX setup or the registered VPinMAME names. Null when it is not installed.
+    /// a roms folder a VPX setup or the registered VPinMAME names. A folder with its own comes before one with only its
+    /// family's. Null when it is not installed.
     /// </summary>
     static string? RomDir(string rom, string nvPath, Installations inst)
     {
@@ -156,16 +162,9 @@ public static class Inventory
         roms.AddRange(inst.Setups.Select(s => s.RomsDir));
         roms.Add(inst.Registration?.RomsDir);
         string family = rom.Split('_')[0];
-        foreach (var dir in roms.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            try
-            {
-                if (File.Exists(Path.Combine(dir, rom + ".zip")) || Directory.Exists(Path.Combine(dir, rom))
-                    || File.Exists(Path.Combine(dir, family + ".zip")) || File.Exists(Path.Combine(dir, rom + ".7z"))) return dir;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
-        }
-        return null;
+        var dirs = roms.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return dirs.Find(d => File.Exists(Path.Combine(d, rom + ".zip")) || Directory.Exists(Path.Combine(d, rom)) || File.Exists(Path.Combine(d, rom + ".7z")))
+            ?? dirs.Find(d => File.Exists(Path.Combine(d, family + ".zip")));
     }
 
     /// <summary>

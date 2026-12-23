@@ -92,6 +92,22 @@ public static class HighScoreReader
         }
     }
 
+    /// <summary>
+    /// Whether a file a ROM just made is one it goes on with, not one it would still set up in the player's first game:
+    /// it decodes, and for a ROM that can be in competitions its factory high scores are there (the last place may be
+    /// empty: Dr. Dude) and a competition file can be made from it. Without initials an empty table is normal (Bally),
+    /// and without a map nothing can be said.
+    /// </summary>
+    public static bool Finished(MemoryMaps maps, string rom, byte[] nv)
+    {
+        if (maps.TryLoad(rom, out _) is not { } map) return true;
+        var read = Extract(map, nv);
+        if (read.Status != ExtractStatus.Ok) return false;
+        if (!map.HasInitials || map.CompetitionBlocker is not null) return true;
+        var scores = read.Entries.Where(e => e.IsHighScore).ToList();
+        return scores.Count(e => e.Score is > 0) >= Math.Min(2, scores.Count) && map.BuildCompetitionImage(nv).Ok;
+    }
+
     public static string Sha256(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 
     /// <summary>

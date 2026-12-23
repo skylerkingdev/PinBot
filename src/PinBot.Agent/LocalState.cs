@@ -42,7 +42,7 @@ public sealed class LocalState
     /// </summary>
     public Dictionary<string, RejectedRom> RejectedRoms { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>ROMs PinBot could not start to make their first score file, with the files that failed: tried again only when those change.</summary>
+    /// <summary>ROMs PinBot could not start to make their first score file (<see cref="Nvram.RomJob.Key"/>), with what failed: tried again only when that changes.</summary>
     public Dictionary<string, string> RomsNotStarted { get; set; } = [];
 
     public static string Dir => Environment.GetEnvironmentVariable("PINBOT_HOME")
