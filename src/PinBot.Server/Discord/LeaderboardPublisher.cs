@@ -128,7 +128,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         {
             await api.PostMessageAsync(channel, new JsonObject { ["content"] = EndedEarly(c, by, options.UploadGrace) + CardLink(c), ["allowed_mentions"] = DiscordMessages.NoPings() }, limit.Token);
         }
-        catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
+        catch (Exception ex) // whatever it is: the competition has ended, and the VPin must hear that
         {
             log.LogWarning("the early end of competition {Id} not posted: {Message}", c.Id, ex.Message);
         }
