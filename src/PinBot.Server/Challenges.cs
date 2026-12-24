@@ -91,8 +91,11 @@ public sealed class Challenges(LeaderboardPublisher publisher, CompetitionChange
 
     public async Task<ChallengeAnswer> EndFromAsync(NpgsqlConnection conn, string cabinet, long id, TimeSpan grace, DateTime now)
     {
-        if ((await MemberAsync(conn, cabinet)).UserId is not { } userId) return Nobody;
-        return await EndAsync(conn, id, userId, isManager: false, grace, now) switch
+        var (member, name) = await MemberAsync(conn, cabinet);
+        if (member is not { } userId) return Nobody;
+        var ended = await EndAsync(conn, id, userId, isManager: false, grace, now);
+        if (ended is ({ } over, true)) await publisher.PostEndedEarlyAsync(over, name); // in Discord, the answer to the command says it
+        return ended switch
         {
             null => new(false, "This challenge is not running any more."),
             (_, false) => new(false, "Only the member who started it can end it."),

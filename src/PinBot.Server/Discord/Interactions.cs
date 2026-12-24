@@ -505,8 +505,7 @@ public static class Interactions
             return Reply($"Competition #{id} is not running.", ephemeral: true);
         if (!allowed)
             return Reply("Only the member who started it or a server manager can end it.", ephemeral: true);
-        return Reply($"⏹ **{Md(Players.StripTag(caller.DisplayName))}** ended **{Md(ended.Title)}** early. " +
-                     $"Games already finished still count; final standings {Ts(ended.EffectiveEndUtc + options.UploadGrace, "R")}.");
+        return Reply(LeaderboardPublisher.EndedEarly(ended, caller.DisplayName, options.UploadGrace));
     }
 
     static async Task<IResult> HelpAsync(NpgsqlConnection conn, DiscordOptions discord)
