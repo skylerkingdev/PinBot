@@ -7,17 +7,23 @@ public static class Log
     static string? _file;
     const long MaxFileBytes = 5_000_000; // a cabinet's disk never fills with logs; warnings and errors are still kept
     static long _written;
+    static DateTime? _day; // of _file; null: not logging to a file (yet)
+
+    /// <summary>Today (a test's own).</summary>
+    internal static Func<DateTime> Today { get; set; } = () => DateTime.Today;
 
     public static string LogDir => Path.Combine(LocalState.Dir, "logs");
 
     public static void Init()
     {
+        var day = Today();
+        _day = day;
         try
         {
             Directory.CreateDirectory(LogDir);
-            _file = Path.Combine(LogDir, $"pinbot-{DateTime.Now:yyyyMMdd}.log");
+            _file = Path.Combine(LogDir, $"pinbot-{day:yyyyMMdd}.log");
             _written = File.Exists(_file) ? new FileInfo(_file).Length : 0;
-            foreach (var old in Directory.GetFiles(LogDir, "pinbot-*.log").OrderDescending().Skip(14))
+            foreach (var old in Directory.GetFiles(LogDir, "pinbot-*.log").Where(f => f != _file).OrderDescending().Skip(13))
                 File.Delete(old);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -25,6 +31,12 @@ public static class Log
             _file = null;
             Console.Error.WriteLine($"logging to file disabled: {ex.Message}");
         }
+    }
+
+    /// <summary>No more file (a test's own is done).</summary>
+    internal static void Close()
+    {
+        lock (Gate) (_file, _day) = (null, null);
     }
 
     public static void Info(string msg) => Write("INFO", msg, null);
@@ -67,6 +79,7 @@ public static class Log
             var text = level is null || level == "INFO" ? msg : $"{level}: {msg}";
             if (_console is { } queue) queue.TryAdd((text, color)); // full: the window has been paused a long time
             else WriteConsole(text, color);
+            if (_day is { } day && day != Today()) Init(); // PinBot runs for weeks: each day has a file of its own
             if (_file == null || (_written += msg.Length) > MaxFileBytes && level is not ("ERROR" or "WARN")) return;
             try
             {
