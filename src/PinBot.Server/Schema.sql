@@ -466,8 +466,10 @@ CREATE TABLE IF NOT EXISTS vpx_update (
 );
 CREATE INDEX IF NOT EXISTS vpx_update_cabinet ON vpx_update (cabinet_id);
 -- v33: /pinbot utils frame (docs/VPIN.md): whether a VPin is to have the frame (NULL: never asked), which press that was,
--- what became of it ('on', 'off', or why not; NULL: not known yet), and who is to be told once it is.
+-- whether the member said yes to replacing a frame of their own, what became of it ('on', 'off', 'own': there is one of
+-- their own, or why not; NULL: not known yet), and who is to be told once it is.
 ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_on boolean;
 ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_id bigint;
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_replace boolean NOT NULL DEFAULT false;
 ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_state text;
 ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_tell text;

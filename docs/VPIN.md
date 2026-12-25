@@ -73,9 +73,11 @@ away. It is off until you turn it on. PinBot does it while no table is running, 
 - PinBot makes a folder of its own, `%LOCALAPPDATA%\PinBot\frame`, and names it in one line of VPX's settings
   (`LayoutFolder` under `[Plugin.Nixie]`). VPX's own files are not changed. **Off** takes both away again, and so does
   removing PinBot.
-- If your VPX already has a layout folder of its own, PinBot leaves it alone and tells you. The same goes for a score
-  screen that is very wide and low, where a frame would only make the scores small.
-- A table that comes with its own score display layout keeps that one, without the frame.
+- If your VPX already has a frame or a layout folder of its own, PinBot asks first: **Use PinBot's frame** or **Keep
+  mine**. Your files are never changed, and **Off** brings your own frame back.
+- On a score screen that is very wide and low, a frame would only make the scores small, so PinBot leaves it out.
+- A table from the library that brings its own score display layout (Ghostbusters does) gets the frame there too, when
+  its display is a single dot matrix. **Off** puts the curator's layout back. A layout you put beside a table yourself stays as it is.
 
 ### Updating VPX
 

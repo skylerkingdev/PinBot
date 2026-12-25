@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using PinBot.Contracts;
 
 namespace PinBot.Agent.Discovery;
 
@@ -9,7 +10,8 @@ namespace PinBot.Agent.Discovery;
 /// plugin looks for a layout beside the table, then in its LayoutFolder setting, then among its own; the first place
 /// that has any for the screen counts, alone. So PinBot keeps a folder of its own with everything VPX brings, the dot
 /// matrix layouts with the frame drawn around them, and names that folder in the setting. VPX's own files stay as they
-/// are, and a VPin that has a layout folder already is left alone. A table that brings a layout of its own keeps that.
+/// are, and a layout folder the VPin has already gives way only when its owner says so. A table of the library that brings
+/// a layout of its own gets the frame there (<see cref="Library.LibraryFrames"/>); one the member put beside a table stays.
 /// </summary>
 public static partial class ScoreFrame
 {
@@ -34,39 +36,46 @@ public static partial class ScoreFrame
     /// <summary>
     /// Turns the frame on or off when <paramref name="asked"/>, else keeps one that is on up to date (VPX may have been
     /// updated since; taken out of VPX's settings by hand, it stays off). Returns how it is now:
-    /// <see cref="On"/>, <see cref="Off"/>, or why it can't be on. Null while a VPX runs: it writes its settings when it closes.
+    /// <see cref="On"/>, <see cref="Off"/>, or why it can't be on. A layout folder of the member's own gives way only to
+    /// <paramref name="replace"/>, and only in VPX's settings: turned off, VPX uses it again. Null while a VPX runs: it writes its settings when it closes.
     /// </summary>
-    public static string? Apply(bool wanted, bool asked, IReadOnlyList<VpxSetup> setups, Func<bool> noVpx)
+    public static string? Apply(bool wanted, bool asked, IReadOnlyList<VpxSetup> setups, Func<bool> noVpx, bool replace = false)
     {
         var here = WithSettings(setups);
         if (!noVpx()) return null;
         if (!wanted)
         {
-            foreach (var s in here.Where(Named)) IniFile.Change(s.IniPath!, text => WithFolder(text, ""));
+            var before = LocalState.Load().FrameBefore;
+            foreach (var s in here.Where(Named)) IniFile.Change(s.IniPath!, text => WithFolder(text, before.GetValueOrDefault(s.IniPath!, "")));
             if (Directory.Exists(Folder)) Directory.Delete(Folder, recursive: true);
             return Off;
         }
         if (!asked && here.TrueForAll(s => IniFile.Read(s.IniPath!) is not null and var ini && !IsOurs(ini.Get(Section, Key)))) return here.Count == 0 ? On : Off; // none: its drive is away
         if (here.Count == 0) return "PinBot found no VPX 10.9 that has been started once";
         foreach (var s in asked ? here : [])
-            if (Problem(IniFile.Read(s.IniPath!)) is { } problem) return problem;
+            if (Problem(IniFile.Read(s.IniPath!), replace) is { } problem) return problem;
         var layouts = LayoutsOf(here[0]);
         if (!Directory.Exists(layouts)) return "its VPX has no score display layouts to put a frame around";
         Fill(layouts);
         if (!noVpx()) return null;
-        if (asked) foreach (var s in here) IniFile.Change(s.IniPath!, text => IsOurs(IniFile.Parse(text).Get(Section, Key)) ? null : WithFolder(text, Folder));
+        if (!asked) return On;
+        var others = here.Where(s => !Named(s)).ToList();
+        // what was there is written down first: turned off, it comes back
+        LocalState.Update(s => { foreach (var o in others) s.FrameBefore[o.IniPath!] = IniFile.Read(o.IniPath!)?.Get(Section, Key) ?? ""; });
+        foreach (var s in others) IniFile.Change(s.IniPath!, text => WithFolder(text, Folder));
         return On;
     }
 
-    internal static string? Problem(IniFile? ini)
+    internal static string? Problem(IniFile? ini, bool replace = false)
     {
         if (ini is null) return "PinBot can't read VPX's settings";
-        if (ini.Get(Section, Key) is { Length: > 0 } folder && !IsOurs(folder)) return "its VPX already uses score display layouts of its own";
         if (!VpxSetups.PluginEnabled(ini.Get(Section, "Enable"))) return "VPX's score display plugin (Nixie) is turned off";
         // the frame is never stretched: on a wide, low screen it would only make the scores small
         double Size(string name) => double.TryParse(ini.Get("ScoreView", name), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
         var (w, h) = (Size("ScoreViewWidth"), Size("ScoreViewHeight"));
-        return w > 0 && h > 0 && w / h > 2.2 ? "its score display screen is too wide for the frame" : null;
+        if (w > 0 && h > 0 && w / h > 2.2) return "its score display screen is too wide for the frame";
+        // last: only what the member can say yes to is asked
+        return !replace && ini.Get(Section, Key) is { Length: > 0 } folder && !IsOurs(folder) ? FrameReport.Own : null;
     }
 
     static string LayoutsOf(VpxSetup s) => Path.Combine(Path.GetDirectoryName(s.Launch.Exe)!, "plugins", "nixie", "layouts");
@@ -111,22 +120,42 @@ public static partial class ScoreFrame
     /// <summary>The pictures a layout names that lie beside it.</summary>
     internal static List<string> PicturesIn(string layout) => [.. ImageLine().Matches(layout).Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase)];
 
-    [GeneratedRegex(@"^(\s*)Width:[^\r\n]*", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^([ \t]*)Width:[^\r\n]*", RegexOptions.Multiline)]
     private static partial Regex WidthLine();
-    [GeneratedRegex(@"^(\s*)Height:[^\r\n]*", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^([ \t]*)Height:[^\r\n]*", RegexOptions.Multiline)]
     private static partial Regex HeightLine();
     [GeneratedRegex(@"^([ \t]*)- DMD:[ \t]*$", RegexOptions.Multiline)]
     private static partial Regex DmdLine();
-    [GeneratedRegex(@"^(\s*)Rect:[^\r\n]*", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^([ \t]*)Rect:[^\r\n]*", RegexOptions.Multiline)]
     private static partial Regex RectLine();
-    [GeneratedRegex(@"^\s*Size:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^[ \t]*Size:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]", RegexOptions.Multiline)]
     private static partial Regex SizeLine();
+    /// <summary>A picture with everything that belongs to it (the lines further in than it).</summary>
+    [GeneratedRegex(@"^([ \t]*)- Picture:[ \t]*\n(?:\1[ \t]+[^\n]*\n)*", RegexOptions.Multiline)]
+    private static partial Regex PictureBlock();
+    [GeneratedRegex(@"^([ \t]*Image:[ \t]*)(\S[^\n]*?)[ \t]*$", RegexOptions.Multiline)]
+    private static partial Regex AnyImage();
+
+    /// <summary>
+    /// The layout a table of the library brings, with PinBot's frame in place of whatever pictures it had around its
+    /// display; null when it is not one dot matrix alone. It lies beside its table, so it names the pictures by their
+    /// full path.
+    /// </summary>
+    public static string? ForTable(string layout)
+    {
+        if (Framed(PictureBlock().Replace(layout.Replace("\r\n", "\n"), "")) is not { } framed) return null;
+        return AnyImage().Replace(framed, m =>
+        {
+            var here = Path.Combine(Folder, m.Groups[2].Value.Split('/', '\\')[^1]);
+            return File.Exists(here) ? m.Groups[1].Value + here.Replace('\\', '/') : m.Value;
+        });
+    }
 
     /// <summary>A layout of one dot matrix display alone, with the frame around it; null for any other.</summary>
     internal static string? Framed(string layout)
     {
         var text = layout.Replace("\r\n", "\n");
-        if (WidthLine().Count(text) != 1 || HeightLine().Count(text) != 1 || DmdLine().Count(text) != 1 || RectLine().Count(text) != 1
+        if (WidthLine().Count(text) != 1 || HeightLine().Count(text) != 1 || DmdLine().Count(text) != 1 || RectLine().Matches(text) is not [var place]
             || SizeLine().Matches(text) is not [var size] || text.Contains("- SegDisplay:", StringComparison.Ordinal) || text.Contains("- Screen:", StringComparison.Ordinal)
             || text.Contains("- Picture:", StringComparison.Ordinal)) return null;
         var (w, h) = (int.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(size.Groups[2].Value, CultureInfo.InvariantCulture));
@@ -135,13 +164,13 @@ public static partial class ScoreFrame
         var own = WindowWidth * h / w;
         var high = own * 1.3 >= WindowHeight ? WindowHeight : own;
         var rect = string.Create(CultureInfo.InvariantCulture, $"Rect: [{Left:0.##},{Top + (WindowHeight - high) / 2:0.##},{WindowWidth:0.##},{high:0.##}]");
+        var inner = place.Groups[1].Value; // as far in as the display's own lines, in tabs or spaces as they are
         text = WidthLine().Replace(text, $"${{1}}Width: {Width}");
         text = HeightLine().Replace(text, $"${{1}}Height: {Height}");
         text = RectLine().Replace(text, "${1}" + rect);
         return DmdLine().Replace(text, m =>
-            $"{m.Groups[1].Value}- Picture:\n{m.Groups[1].Value}\tRect: [0,0,{Width},{Height}]\n{m.Groups[1].Value}\tImage: ./{PictureName}\n{m.Value}");
+            $"{m.Groups[1].Value}- Picture:\n{inner}Rect: [0,0,{Width},{Height}]\n{inner}Image: ./{PictureName}\n{m.Value}");
     }
-
     // ---------------- the setting ----------------
 
     /// <summary>The settings text with this layout folder; every other line is kept exactly.</summary>
@@ -159,15 +188,11 @@ public static partial class ScoreFrame
         }
         int end = lines.FindIndex(header + 1, l => l.TrimStart().StartsWith('['));
         if (end < 0) end = lines.Count;
-        // VPX reads the last one when a name is there twice, so none but this may stay
-        lines.RemoveAll(new Range(header + 1, end), l => l.IndexOf('=') is var eq and > 0 && l[..eq].Trim().Equals(Key, StringComparison.OrdinalIgnoreCase));
-        lines.Insert(header + 1, line);
+        bool Names(string l) => l.IndexOf('=') is var eq and > 0 && l[..eq].Trim().Equals(Key, StringComparison.OrdinalIgnoreCase);
+        // in its own place; VPX reads the last one when a name is there twice, so none but this may stay
+        int at = lines.FindIndex(header + 1, end - header - 1, Names);
+        for (int i = end - 1; i > header; i--) if (Names(lines[i])) lines.RemoveAt(i);
+        lines.Insert(at < 0 ? header + 1 : at, line);
         return string.Join(nl, lines);
-    }
-
-    static void RemoveAll(this List<string> lines, Range range, Predicate<string> which)
-    {
-        var (from, count) = range.GetOffsetAndLength(lines.Count);
-        for (int i = from + count - 1; i >= from; i--) if (which(lines[i])) lines.RemoveAt(i);
     }
 }

@@ -1,5 +1,6 @@
 using System.Text;
 using PinBot.Agent.Discovery;
+using PinBot.Agent.Library;
 using PinBot.Contracts;
 
 namespace PinBot.Agent.Sessions;
@@ -35,13 +36,19 @@ public sealed partial class SessionWatcher
         catch (IOException ex) { _frameLook = true; Log.Warn($"[frame] tried again shortly: {ex.Message}"); } // PinBot's own state file
     }
 
+    /// <summary>Not following (any more): what the library left here is as the curator made it, whether the frame is on or off.</summary>
+    internal static void UnframeLibrary()
+    {
+        if (File.Exists(LibraryRecords.FilePath)) LibraryFrames.Keep(LibraryRecords.Load(), wanted: false, () => true);
+    }
+
     bool FrameLooked()
     {
         var s = LocalState.Load();
         // done once when asked; after that only a frame that is on is looked after
         if (s.Frame is not { } wish || s.FrameState is not (null or ScoreFrame.On)) return true;
         string? became;
-        try { became = ScoreFrame.Apply(wish.On, asked: s.FrameState is null, inst.Setups, NoVpx); }
+        try { became = ScoreFrame.Apply(wish.On, asked: s.FrameState is null, inst.Setups, NoVpx, wish.Replace); }
         catch (DecoderFallbackException) { became = "VPX's settings file is not UTF-8 text"; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { became = ex.Message; }
         if (became is null) return false; // a VPX opened this moment
@@ -55,6 +62,8 @@ public sealed partial class SessionWatcher
         LocalState.Update(x => { if (x.Frame?.Id != wish.Id) return false; x.FrameState = became; return true; });
         _inventorySent = _inventoryAsked = false; // the server hears it with the tables, at once: somebody waits for it
         _inventoryNotBefore = DateTime.MinValue;
+        if (library is { Follows: true }) library.FrameChanged();
+        else UnframeLibrary();
         return true;
     }
 }

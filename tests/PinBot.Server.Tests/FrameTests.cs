@@ -70,6 +70,24 @@ public class FrameTests
         await SayAsync(cab, new(off.Id, "a file is in use"));
         await publisher.RunOnceAsync(default);
         Assert.Contains("not turned off, because a file is in use", s.Discord.DirectMessages("222").Last());
+        // a frame of their own: asked, in the DM too, and each answer counts once
+        await PressAsync(s, $"frame:on:{id}", "222");
+        await SayAsync(cab, new((await WishAsync(cab))!.Id, FrameReport.Own));
+        await publisher.RunOnceAsync(default);
+        Assert.Contains("already has a frame", s.Discord.DirectMessages("222").Last());
+        var ask = Read(await AskAsync(s, Command("utils frame", userId: "222")));
+        Assert.Equal([("Use PinBot's frame", $"frame:replace:{id}"), ("Keep mine", $"frame:keep:{id}")], ask.Buttons);
+        int told = s.Discord.DirectMessages("222").Count();
+        Assert.Contains("**Garage**: off.", (await PressAsync(s, $"frame:keep:{id}", "222")).Text);
+        Assert.Equal((false, false), ((await WishAsync(cab))!.On, (await WishAsync(cab))!.Replace));
+        Assert.Contains("**Garage**: off.", (await PressAsync(s, $"frame:replace:{id}", "222")).Text); // an old message's button
+        await publisher.RunOnceAsync(default);
+        Assert.Equal(told, s.Discord.DirectMessages("222").Count()); // nothing changed, nothing to tell
+        await PressAsync(s, $"frame:on:{id}", "222");
+        await SayAsync(cab, new((await WishAsync(cab))!.Id, FrameReport.Own));
+        Assert.Contains("⏳", (await PressAsync(s, $"frame:replace:{id}", "222")).Text);
+        Assert.Equal((true, true), ((await WishAsync(cab))!.On, (await WishAsync(cab))!.Replace));
+        await SayAsync(cab, new((await WishAsync(cab))!.Id, "a file is in use"));
         Assert.Equal(["On", "Off"], Read(await AskAsync(s, Command("utils frame", userId: "222"))).Buttons.Select(b => b.Label)); // either can be tried again
     }
 }

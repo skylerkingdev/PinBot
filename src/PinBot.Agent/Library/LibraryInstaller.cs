@@ -249,6 +249,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     {
         var info = new FileInfo(dest);
         if (!info.Exists) return Found.Missing;
+        if (LibraryFrames.Same(records, dest, f)) return Found.Same;
         if (info.Length == f.Size && cache.Get(dest, keepGoing).Sha256.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)) return Found.Same;
         return Unchanged(dest) ? Found.Ours : Found.Theirs;
     }
@@ -661,7 +662,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         long toWrite = 0;
         foreach (var item in plan.Place)
         {
-            var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase)
+            var local = records.Files.Where(r => r.Value.Role != LibraryRoles.Display && r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase)
                     && !r.Key.Equals(item.Dest, StringComparison.OrdinalIgnoreCase) && !used.Contains(r.Key) && Unchanged(r.Key))
                 .Select(r => r.Key).OrderBy(wanted.Contains).FirstOrDefault();
             if (local is not null && !wanted.Contains(local) && SameDrive(local, item.Dest) && InFolder(item.File.Role))
@@ -697,7 +698,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             var tmp = new FileInfo(item.Tmp);
             if (!tmp.Exists || tmp.Length != item.File.Size)
             {
-                var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase) && Unchanged(r.Key))
+                var local = records.Files.Where(r => r.Value.Role != LibraryRoles.Display && r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase) && Unchanged(r.Key))
                     .Select(r => r.Key).FirstOrDefault();
                 if (local is not null) File.Copy(local, item.Tmp, overwrite: true);
                 else

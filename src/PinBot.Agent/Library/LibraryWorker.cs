@@ -229,6 +229,16 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         Wake();
     }
 
+    /// <summary>This VPin follows a library: its worker is the one that changes the library's files.</summary>
+    public bool Follows => _role == LibraryVPin.Follower;
+
+    /// <summary>The frame was turned on or off: a pass puts it around the library's own layouts, or takes it away.</summary>
+    public void FrameChanged()
+    {
+        _due = true;
+        Wake();
+    }
+
     void Wake()
     {
         try { _wake.Release(); }
@@ -660,6 +670,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
             bool install = !Manual || saidYes;
             did = await installer.RunAsync(list!, install, own.SelectMany(o => o.Places).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
+            LibraryFrames.Keep(records, LibraryFrames.Wanted, () => KeepGoing(ct));
             if (did.Held is not null) Log.Warn($"[library] list {signed.Number}: {did.Held}: nothing is installed until the member says so in Discord");
 
             var listed = list!.Tables.Select(t => t.Files.First(f => f.Role == LibraryRoles.Table).Place).ToHashSet(StringComparer.OrdinalIgnoreCase);

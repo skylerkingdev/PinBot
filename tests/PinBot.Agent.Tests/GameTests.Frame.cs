@@ -60,18 +60,31 @@ public sealed partial class GameTests
     }
 
     [Fact]
-    public async Task A_layout_folder_of_the_members_own_is_left_alone()
+    public async Task A_layout_folder_of_the_members_own_gives_way_only_on_their_yes_and_comes_back()
     {
         var (r, server, ini, _) = FrameRig("LayoutFolder = C:\\mine\r\n");
         var before = File.ReadAllText(ini);
         server.Frame = new(5, true);
         await AskAndDo(r, server);
         await r.Step();
-        Assert.Contains("layouts of its own", server.Frames[^1]!.State);
+        Assert.Equal(new FrameReport(5, "own"), server.Frames[^1]);
+        Assert.Equal(before, File.ReadAllText(ini));
         server.Frame = new(6, false);
         await AskAndDo(r, server);
         await r.Step();
         Assert.Equal(new FrameReport(6, "off"), server.Frames[^1]);
+        Assert.Equal(before, File.ReadAllText(ini));
+        Assert.False(Directory.Exists(ScoreFrame.Folder));
+
+        server.Frame = new(7, true, Replace: true);
+        await AskAndDo(r, server);
+        await r.Step();
+        Assert.Equal(new FrameReport(7, "on"), server.Frames[^1]);
+        Assert.Equal(ScoreFrame.Folder, LayoutFolder(ini));
+        server.Frame = new(8, false);
+        await AskAndDo(r, server);
+        await r.Step();
+        Assert.Equal("C:\\mine", LayoutFolder(ini));
         Assert.Equal(before, File.ReadAllText(ini));
         Assert.False(Directory.Exists(ScoreFrame.Folder));
     }

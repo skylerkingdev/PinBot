@@ -1200,6 +1200,77 @@ public class LibraryWorkerTests
         Assert.Equal(new LibraryReport(3, Same: 12), server.Reports[^1]);
     }
 
+    /// <summary>As the curator's Ghostbusters has it: a frame and a place of the curator's own, and the display named.</summary>
+    const string TwoDisplays = "- ScoreView\r\n    Width: 1366\r\n    Height: 768\r\n\r\n    Visuals:\r\n        - Picture:\r\n            Rect: [0,0,1366,768]\r\n            Image: ../../x/dmd-frame.png\r\n" +
+        "        - DMD:\r\n            Rect: [54,129,1258,398]\r\n            Src: ctrl://PinMAME/display?id=0\r\n            Size: [128, 32]\r\n            Glass:\r\n                Image:     ../../x/none-here.webp\r\n";
+
+    [Fact]
+    public async Task PinBots_frame_goes_around_the_librarys_own_layouts_and_they_stay_the_librarys()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 8; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", TwoDisplays);
+        curator.Put("T1.nix", "- ScoreView\n\tVisuals:\n\t\t- Screen:\n"); // an LCD: no frame
+        curator.Put("T2.nix", TwoDisplays);
+        follower.Put("T2.vpx", "table 2");
+        follower.Put("T2.nix", TwoDisplays + "# the member's own");
+        async Task Frame(bool on) => await follower.In(() =>
+        {
+            Directory.CreateDirectory(ScoreFrame.Folder);
+            File.WriteAllText(Path.Combine(ScoreFrame.Folder, ScoreFrame.PictureName), "a picture");
+            LocalState.Update(s => { (s.Frame, s.FrameState) = (new(1, on), on ? ScoreFrame.On : ScoreFrame.Off); });
+            return Task.FromResult(true);
+        });
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await Frame(true);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+
+        var framed = follower.Read("T0.nix")!;
+        Assert.Contains("- Picture:\n            Rect: [0,0,1366,768]\n            Image: ", framed);
+        Assert.Contains("/frame/dmd-frame.png\n        - DMD:\n            Rect: [54,185,1258,398]\n            Src: ctrl://PinMAME/display?id=0", framed);
+        Assert.DoesNotContain("x/dmd-frame.png", framed);
+        Assert.Contains("../../x/none-here.webp", framed);
+        Assert.DoesNotContain("Picture", follower.Read("T1.nix"));
+        Assert.EndsWith("# the member's own", follower.Read("T2.nix"));
+
+        // it is the library's all the same: nothing to do, a new version replaces it and is framed again, and it moves
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Single(server.Reports); // nothing to tell
+        Assert.Equal(framed, follower.Read("T0.nix"));
+        curator.Put("T0.nix", TwoDisplays.Replace("id=0", "id=1"));
+        Directory.CreateDirectory(curator.At("S"));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(framed.Replace("id=0", "id=1"), follower.Read("T0.nix"));
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal((framed.Replace("id=0", "id=1"), null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
+
+        // off: exactly what the curator made
+        await Frame(false);
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:2");
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
+        int told = server.Reports.Count;
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:3");
+        Assert.Equal(told, server.Reports.Count);
+
+        // on again, then no longer following, and off
+        await Frame(true);
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:4");
+        Assert.Contains("[54,185,1258,398]", follower.Read("S/T0.nix"));
+        await follower.In(() => { PinBot.Agent.Sessions.SessionWatcher.UnframeLibrary(); return Task.FromResult(true); });
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
+
+        // one the member edits while the frame is on is theirs
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:5");
+        follower.Put("S/T0.nix", "edited by the member");
+        await Frame(false);
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:6");
+        Assert.Equal("edited by the member", follower.Read("S/T0.nix"));
+    }
     [Fact]
     public async Task In_manual_mode_a_score_display_layout_waits_for_the_members_yes()
     {

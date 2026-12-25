@@ -90,10 +90,15 @@ public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnly
     FrameWish? Frame = null);
 
 /// <summary>/pinbot utils frame: whether the VPin is to have the frame. Another <paramref name="Id"/>: asked again.</summary>
-public sealed record FrameWish(long Id, bool On);
+/// <param name="Replace">also where VPX has a frame or layouts of the member's own: they said yes to that. Off brings those back</param>
+public sealed record FrameWish(long Id, bool On, bool Replace = false);
 
-/// <param name="State">"on", "off", or why it could not be done</param>
-public sealed record FrameReport(long Id, string State);
+/// <param name="State">"on", "off", <see cref="Own"/>, or why it could not be done</param>
+public sealed record FrameReport(long Id, string State)
+{
+    /// <summary>Not turned on: VPX there has a frame or layouts of the member's own, and they are asked first.</summary>
+    public const string Own = "own";
+}
 
 /// <param name="Level">the volume (0-100) for score files PinBot makes from now on; null: the ROM's own</param>
 /// <param name="Changes">tables to set once, oldest first, sent until the VPin asks with volume=&lt;the highest id it has taken&gt;</param>

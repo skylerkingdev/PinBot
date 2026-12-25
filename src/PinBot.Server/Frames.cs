@@ -39,6 +39,11 @@ public static class Frames
         foreach (var v in mine)
         {
             sb.AppendLine(Line(v));
+            if (v is { FrameOn: true, FrameState: FrameReport.Own })
+            {
+                if (buttons.Count < 24) buttons.AddRange(Ask(v, mine.Count > 1));
+                continue;
+            }
             foreach (var on in new[] { true, false })
             {
                 // what it already is, or is about to be, needs no button
@@ -53,6 +58,10 @@ public static class Frames
             : new JsonArray(buttons.Chunk(5).Select(five => (JsonNode)new JsonObject { ["type"] = 1, ["components"] = new JsonArray(five) }).ToArray()));
     }
 
+    /// <summary>The VPin has a frame of the member's own: PinBot's in its place, or not.</summary>
+    static IEnumerable<JsonNode> Ask(VPin v, bool named) => new[] { ("replace", "Use PinBot's frame", 1), ("keep", "Keep mine", 2) }
+        .Select(b => (JsonNode)new JsonObject { ["type"] = 2, ["style"] = b.Item3, ["label"] = TableUpdatePublisher.Trim(named ? $"{b.Item2}: {v.Name}" : b.Item2, 80), ["custom_id"] = $"{Prefix}{b.Item1}:{v.Id}" });
+
     static string Line(VPin v)
     {
         var cab = $"**{Interactions.Md(v.Name)}**";
@@ -62,21 +71,25 @@ public static class Frames
             { FrameState: null } => $"⏳ {cab}: turned {(v.FrameOn == true ? "on" : "off")} when no table is running. PinBot DMs you when it is done.",
             { FrameState: "on" } => $"✅ {cab}: on.",
             { FrameState: "off" } => $"{cab}: off.",
+            { FrameState: FrameReport.Own } => $"{cab} already has a frame or score display layout of its own. Use PinBot's instead? Yours is kept, and **Off** brings it back.",
             _ => $"⚠️ {cab}: not turned {(v.FrameOn == true ? "on" : "off")}, because {Interactions.Md(v.FrameState)}.",
         };
     }
 
-    /// <summary>"On" or "Off": for a VPin of the one who pressed it. The answer is how things stand then.</summary>
+    /// <summary>A button, for a VPin of the one who pressed it. The answer is how things stand then.</summary>
     public static async Task<IResult> ButtonAsync(NpgsqlConnection conn, string id, string userId, CompetitionChanges changes)
     {
         // the ids follow the clock (in microseconds), so they are new to the VPin also after this database was put back
-        // from a backup. A second press of the same button changes nothing.
-        if (id.Split(':') is [_, ("on" or "off") and var what, var cabinet] && await conn.ExecuteAsync($"""
-                UPDATE cabinet c SET frame_on = @on, frame_state = NULL, frame_tell = @userId,
+        // from a backup. A second press of the same button changes nothing. "Keep mine" is off already, with nothing to tell;
+        // it and "Use PinBot's" answer a question, so they count only while it is asked.
+        if (id.Split(':') is [_, ("on" or "off" or "replace" or "keep") and var what, var cabinet] && await conn.ExecuteAsync($"""
+                UPDATE cabinet c SET frame_on = @on, frame_replace = @replace,
+                       frame_state = CASE WHEN @keep THEN 'off' END, frame_tell = CASE WHEN @keep THEN NULL ELSE @userId END,
                        frame_id = greatest(coalesce(c.frame_id, 0) + 1, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint)
                 WHERE c.id = @cabinet AND c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId
                   AND NOT (c.frame_on IS NOT DISTINCT FROM @on AND c.frame_state IS NULL)
-                """, new { on = what == "on", userId, cabinet }) > 0)
+                  AND (NOT (@replace OR @keep) OR (c.frame_on AND c.frame_state = 'own'))
+                """, new { on = what is "on" or "replace", replace = what == "replace", keep = what == "keep", userId, cabinet }) > 0)
             changes.Notify(); // wakes the VPin's waiting connection
         var (text, buttons) = await ShowAsync(conn, userId);
         return Interactions.Update(text, buttons);
@@ -85,7 +98,7 @@ public static class Frames
     // ---------------- the VPin's side ----------------
 
     public static Task<FrameWish?> ForCabinetAsync(NpgsqlConnection conn, string cabinet) => conn.QueryFirstOrDefaultAsync<FrameWish?>(
-        "SELECT frame_id AS id, frame_on AS \"on\" FROM cabinet WHERE id = @cabinet AND frame_id IS NOT NULL", new { cabinet });
+        "SELECT frame_id AS id, frame_on AS \"on\", frame_replace AS replace FROM cabinet WHERE id = @cabinet AND frame_id IS NOT NULL", new { cabinet });
 
     /// <summary>What a VPin said became of the wish; an answer to an earlier one is not kept.</summary>
     public static async Task RecordAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string cabinet, FrameReport? frame)
@@ -110,6 +123,7 @@ public static class Frames
                 _ => Line(v),
             };
             var message = new JsonObject { ["allowed_mentions"] = DiscordMessages.NoPings(), ["content"] = text };
+            if (v is { FrameOn: true, FrameState: FrameReport.Own }) message["components"] = new JsonArray(new JsonObject { ["type"] = 1, ["components"] = new JsonArray([.. Ask(v, false)]) });
             if ((await api.DmAsync(log, "frame notice", who, message, ct)).Sent is false) return; // next pass
             await conn.ExecuteAsync("UPDATE cabinet SET frame_tell = NULL WHERE id = @id AND frame_id = @asked", new { id, asked });
         }
