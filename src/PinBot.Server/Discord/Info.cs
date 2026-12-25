@@ -157,7 +157,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
             • `/pinbot pair` (only you see the reply): download **pinbot.exe**, double-click it, paste the line. It runs by itself from then on.
             • Your own high scores are backed up before a competition and put back after it.
             • PinBot and every connected VPin update themselves; this channel says when, and what changed.
-            • `/pinbot utils volume`: set how loud your tables are, all at once or one by one. `/pinbot utils vpx`: update Visual Pinball to the curator's version.
+            • `/pinbot utils volume`: set how loud your tables are, all at once or one by one. `/pinbot utils frame`: a frame around the score display. `/pinbot utils vpx`: update Visual Pinball to the curator's version.
             • Not working? Open **PinBot** in the Start menu of your VPin to see what it is doing. **PinBot report** there makes a zip for a bug report.
             {(updatesChannel is null ? "" : $"""
 

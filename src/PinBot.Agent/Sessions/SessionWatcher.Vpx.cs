@@ -71,7 +71,7 @@ public sealed partial class SessionWatcher
 
     SetupInstallResult? Done(SetupInstall s)
     {
-        _vpxLook = true;
+        _vpxLook = _frameLook = true;
         return VpxUpdates.Outcome(s);
     }
 

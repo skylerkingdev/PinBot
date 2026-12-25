@@ -38,9 +38,10 @@ public sealed record TableFile(
 /// <summary>
 /// Replaces the cabinet's whole inventory. <see cref="Files"/> (newer agents) lists every table file, including tables
 /// without a ROM; servers that predate it ignore it, and a missing list leaves the server's copy as it was.
-/// <see cref="Vpx"/> is the VPX there (null: none found, or an agent that doesn't say).
+/// <see cref="Vpx"/> is the VPX there (null: none found, or an agent that doesn't say). <see cref="Frame"/>: what became of the
+/// last <see cref="FrameWish"/> (null: none yet).
 /// </summary>
-public sealed record InventoryRequest(IReadOnlyList<InventoryTable> Tables, string AgentVersion, IReadOnlyList<TableFile>? Files = null, VpxReport? Vpx = null);
+public sealed record InventoryRequest(IReadOnlyList<InventoryTable> Tables, string AgentVersion, IReadOnlyList<TableFile>? Files = null, VpxReport? Vpx = null, FrameReport? Frame = null);
 
 public sealed record InventoryResponse(int Tables, int EligibleRoms);
 
@@ -82,9 +83,22 @@ public sealed record ChallengeAnswer(bool Ok, string Message, bool Ask = false);
 /// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
 /// <param name="LibraryNote">changes when this cabinet should look at the library again (its mode, an answer given in Discord)</param>
 /// <param name="Volume">what its member asked for with /pinbot utils volume</param>
+/// <param name="Frame">what its member asked for with /pinbot utils frame (null: nothing yet)</param>
 /// <param name="Ended">over since less than a day, with final standings: only to show. Apart from the others, so nothing prepares or restores a file for them</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
-    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null, IReadOnlyList<AgentCompetition>? Ended = null);
+    int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null, IReadOnlyList<AgentCompetition>? Ended = null,
+    FrameWish? Frame = null);
+
+/// <summary>/pinbot utils frame: whether the VPin is to have the frame. Another <paramref name="Id"/>: asked again.</summary>
+/// <param name="Replace">also where VPX has a frame or layouts of the member's own: they said yes to that. Off brings those back</param>
+public sealed record FrameWish(long Id, bool On, bool Replace = false);
+
+/// <param name="State">"on", "off", <see cref="Own"/>, or why it could not be done</param>
+public sealed record FrameReport(long Id, string State)
+{
+    /// <summary>Not turned on: VPX there has a frame or layouts of the member's own, and they are asked first.</summary>
+    public const string Own = "own";
+}
 
 /// <param name="Level">the volume (0-100) for score files PinBot makes from now on; null: the ROM's own</param>
 /// <param name="Changes">tables to set once, oldest first, sent until the VPin asks with volume=&lt;the highest id it has taken&gt;</param>

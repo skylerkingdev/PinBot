@@ -51,7 +51,15 @@ public sealed class LocalState
     /// <summary>Score files whose volume is still to be set, once: path and volume.</summary>
     public Dictionary<string, int> VolumesToSet { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public static string Dir => Environment.GetEnvironmentVariable("PINBOT_HOME")
+    /// <summary>What the member asked for with /pinbot utils frame, and what became of it (null: still to do).</summary>
+    public PinBot.Contracts.FrameWish? Frame { get; set; }
+    public string? FrameState { get; set; }
+
+    /// <summary>The LayoutFolder each VPX settings file had before the frame: put back when it goes.</summary>
+    public Dictionary<string, string> FrameBefore { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+
+    public static string Dir =>Environment.GetEnvironmentVariable("PINBOT_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PinBot");
 
     static string FilePath => Path.Combine(Dir, "state.json");
@@ -65,6 +73,7 @@ public sealed class LocalState
             var s = JsonSerializer.Deserialize<LocalState>(File.ReadAllText(FilePath), Json) ?? new();
             s.Observed = new(s.Observed, StringComparer.OrdinalIgnoreCase);
             s.VolumesToSet = new(s.VolumesToSet, StringComparer.OrdinalIgnoreCase);
+            s.FrameBefore = new(s.FrameBefore, StringComparer.OrdinalIgnoreCase);
             return s;
         }
         catch (JsonException ex)

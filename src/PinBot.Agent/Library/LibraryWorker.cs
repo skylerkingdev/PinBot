@@ -229,6 +229,16 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         Wake();
     }
 
+    /// <summary>This VPin follows a library: its worker is the one that changes the library's files.</summary>
+    public bool Follows => _role == LibraryVPin.Follower;
+
+    /// <summary>The frame was turned on or off: a pass puts it around the library's own layouts, or takes it away.</summary>
+    public void FrameChanged()
+    {
+        _due = true;
+        Wake();
+    }
+
     void Wake()
     {
         try { _wake.Release(); }
@@ -412,6 +422,8 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         var skipped = new List<string>();
         var sources = new Dictionary<string, string>();
         var known = tables?.Invoke() ?? [];
+        // this VPin followed a library before, with the frame on: shared is only what the curator then made
+        if (!Directory.EnumerateFiles(dir, "*.nix", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList().TrueForAll(LibraryFrames.TakeOut)) return true;
         LibraryList list;
         try { list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources); }
         finally { cache.Save(); }
@@ -552,7 +564,9 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     /// <returns>whether to look again later by itself</returns>
     internal async Task<bool> FollowerPassAsync(CancellationToken ct)
     {
-        if (Interlocked.Read(ref _number) == 0) return false; // the curator's VPin has not published a list yet
+        // taken away first: its picture is gone already, and nothing further on is needed for it
+        bool again = !LibraryFrames.Wanted && !LibraryFrames.Keep(LibraryRecords.Load(), wanted: false, () => KeepGoing(ct));
+        if (Interlocked.Read(ref _number) == 0) return again; // the curator's VPin has not published a list yet
         var store = LibraryStore.Load();
         var pick = await PickAsync(store, ct);
         if (pick.Dir is { } found && !Directory.Exists(found)) pick = new(null, $"the library folder {found} can't be reached");
@@ -561,15 +575,15 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             if (JsonSerializer.Serialize(new LibraryReport(Interlocked.Read(ref _number), Problem: pick.Problem, Folders: pick.Choices)) != _reported)
                 Log.Warn($"[library] {pick.Problem}");
             await ReportOnceAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: pick.Problem, Folders: pick.Choices), ct);
-            return false;
+            return again;
         }
         Keep(store, pick);
 
         using var resp = await http.GetAsync("api/v1/agent/library/list", ct);
-        if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return false; // off, or no longer following
+        if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return again; // off, or no longer following
         resp.EnsureSuccessStatusCode();
         var answer = await resp.Content.ReadFromJsonAsync<LibraryListResponse>(cancellationToken: ct);
-        if (answer is not { PublicKey: { Length: > 0 } key, List: { } signed }) return false;
+        if (answer is not { PublicKey: { Length: > 0 } key, List: { } signed }) return again;
 
         // the curator's key comes from the server: on the first follow, and when the curator's VPin has a new one
         if (store.CuratorKey != key)
@@ -590,7 +604,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         {
             Log.Warn($"[library] list {signed.Number} refused: {refusal}");
             await ReportOnceAsync(new LibraryReport(signed.Number, Problem: $"list {signed.Number} refused: {refusal}"), ct);
-            return false;
+            return again;
         }
         if (store.SeenNumber != signed.Number || store.SeenSha != signed.ListSha256)
         {
@@ -606,7 +620,6 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         var records = LibraryRecords.Load();
         InstallOutcome did;
         LibraryInstaller installer;
-        bool again = false;
         var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
         var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
         bool saidYes = changes.Any(o => o.Number == signed.Number);
@@ -660,6 +673,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
             bool install = !Manual || saidYes;
             did = await installer.RunAsync(list!, install, own.SelectMany(o => o.Places).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
+            again |= !LibraryFrames.Keep(records, LibraryFrames.Wanted, () => KeepGoing(ct));
             if (did.Held is not null) Log.Warn($"[library] list {signed.Number}: {did.Held}: nothing is installed until the member says so in Discord");
 
             var listed = list!.Tables.Select(t => t.Files.First(f => f.Role == LibraryRoles.Table).Place).ToHashSet(StringComparer.OrdinalIgnoreCase);

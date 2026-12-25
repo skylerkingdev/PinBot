@@ -129,7 +129,9 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         var files = FilesToSend(list, out var complete);
         if (!complete) Log.Warn("[sync] table files not sent this time: the library's records can't be read just now");
         var vpx = Vpx?.Invoke();
-        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, complete ? files : null, vpx), ct);
+        var state = LocalState.Load();
+        var frame = state is { Frame: { } wish, FrameState: { } became } ? new FrameReport(wish.Id, became) : null;
+        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, state), AgentVersion, complete ? files : null, vpx, frame), ct);
         r.EnsureSuccessStatusCode();
         VpxSent = vpx;
     }
@@ -154,6 +156,9 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
 
     /// <summary>What the member asked for with /pinbot utils volume, as of the last answer (null: a server that doesn't say).</summary>
     public VolumeSettings? Volume { get; private set; }
+
+    /// <summary>What the member asked for with /pinbot utils frame, as of the last answer.</summary>
+    public FrameWish? Frame { get; private set; }
 
     /// <summary>The highest <see cref="VolumeChange"/> noted here (on disk: <see cref="ServerLink.VolumeTaken"/>).</summary>
     public long VolumeTaken { get; set; }
@@ -181,7 +186,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         LatestRelease = resp.LatestRelease;
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
-        Volume = resp.Volume;
+        (Volume, Frame) = (resp.Volume, resp.Frame);
         ServerOffset = resp.ServerTimeUtc - DateTime.UtcNow;
         Offered = [.. resp.Competitions, .. resp.Ended ?? []];
         return Map(resp.Competitions, tables);
@@ -198,7 +203,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
                    ?? throw new InvalidDataException("empty competitions response");
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
-        Volume = resp.Volume;
+        (Volume, Frame) = (resp.Volume, resp.Frame);
         Offered = [.. resp.Competitions, .. resp.Ended ?? []];
         return (Map(resp.Competitions, tables), resp.Version, resp.LatestRelease);
     }
