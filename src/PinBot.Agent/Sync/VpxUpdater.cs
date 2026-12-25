@@ -319,8 +319,20 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
 
     void Undone(Job job)
     {
+        bool all = true;
+        foreach (var f in job.Files.Where(f => File.Exists(Mine(job, f))))
+        {
+            var kept = Live(job, f) + Kept;
+            for (int n = 2; File.Exists(kept); n++) kept = Live(job, f) + Kept + n;
+            try { Move(Mine(job, f), kept); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                all = false;
+                Log.Warn($"[vpx] your own copy of {f.Path} stays in {Mine(job, f)}: {ex.Message}");
+            }
+        }
         Save(job with { Stage = Stage.Undone });
-        Delete(Folder(job));
+        if (all) Delete(Folder(job));
         Log.Good($"[vpx] VPX is back to {VpxBuild.Parse(job.From)?.Text}");
     }
 
@@ -349,12 +361,12 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
                     // another content then is damage
                     bool theirs = job.Stage == Stage.Undoing && Hash(Live(job, f)) != f.Sha256;
                     if (theirs && !f.Had) continue;
-                    Move(Live(job, f), theirs ? Mine(job, f) : New(job, f));
+                    // over PinBot's own copy, should its owner have unpacked the same VPX there again
+                    Move(Live(job, f), theirs ? Mine(job, f) : New(job, f), overwrite: true);
+                    if (IsExe(f) && !noVpx()) throw new Opened();
                 }
-                if (IsExe(f) && !noVpx()) throw new Opened();
             }
             foreach (var f in job.Files.Where(f => f.Had && File.Exists(Old(job, f))).OrderBy(IsExe)) Move(Old(job, f), Live(job, f));
-            foreach (var f in job.Files.Where(f => File.Exists(Mine(job, f)))) Move(Mine(job, f), Live(job, f) + Kept, overwrite: true);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -384,6 +396,9 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
             return false;
         }
     }
+
+    /// <summary>The folder of a VPX that is half changed on a drive that is not there now, or null.</summary>
+    public static string? Away() => Jobs().FirstOrDefault(j => j.Stage is Stage.Changing or Stage.Undoing && !Directory.Exists(Path.GetPathRoot(j.Dir)))?.Dir;
 
     /// <summary>Whether a change of VPX is still half done (<see cref="Recover"/> could not finish it yet).</summary>
     public bool Unfinished => Jobs().Any(j => j.Stage is Stage.Changing or Stage.Undoing);

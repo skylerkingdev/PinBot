@@ -400,8 +400,14 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         using (var http = new HttpClient())
             if (!new PinBot.Agent.Sync.VpxUpdater(http, () => !SessionWatcher.VpxRunning()).Recover())
             {
-                Log.Error("Your VPX is not completely back after an update (a file is in use, or its drive is away), so PinBot stays installed. Restart the PC and try again.");
-                return 1;
+                // a drive that never comes back must not keep PinBot here for good
+                if (PinBot.Agent.Sync.VpxUpdater.Away() is { } away)
+                    Log.Warn($"An update of VPX in {away} was cut off, and that drive is not connected. If you still use it, install VPX there again; its old files are in {Path.Combine(away, PinBot.Agent.Sync.VpxUpdater.BackupFolder)}.");
+                else
+                {
+                    Log.Error("Your VPX is not completely back after an update (a file is in use), so PinBot stays installed. Restart the PC and try again.");
+                    return 1;
+                }
             }
         // where the tables are now, so a file whose table moved is followed, and one whose table is gone is closed
         // (the original kept in PinBot's folder) instead of holding PinBot here for good. Looked up first: if that

@@ -136,7 +136,7 @@ public static class VpxUpdates
 
     /// <summary>They go to the VPin with the shared setups it is to install, as a kind of their own.</summary>
     public static Task<IEnumerable<SetupInstall>> PendingAsync(NpgsqlConnection conn, string cabinet, DateTime now) => conn.QueryAsync<SetupInstall>("""
-        SELECT id, 'vpx' AS kind, 'Visual Pinball X' AS "table", content, undo_of FROM vpx_update
+        SELECT id, 'vpx' AS kind, 'Visual Pinball X' AS "table", NULL::text AS mode, content, NULL::text AS base, NULL::text AS target, undo_of FROM vpx_update
         WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since ORDER BY id
         """, new { cabinet, since = now - SetupInstalls.Within });
 

@@ -278,6 +278,51 @@ public sealed partial class GameTests
         Assert.Empty(vpx.Backups);
     }
 
+    /// <summary>The owner unpacks the very VPX again that the cut-off update was from, or to: nothing may stay stuck.</summary>
+    [Theory]
+    [InlineData(FakeVpx.Old, "old core")]
+    [InlineData(FakeVpx.New, "new core")]
+    public async Task The_same_VPX_unpacked_over_a_half_done_update_does_not_block_anything(string build, string core)
+    {
+        for (int at = 2; at <= 7; at++)
+        {
+            var vpx = new FakeVpx();
+            var before = vpx.Files();
+            var job = await vpx.Updater().PrepareAsync(at, FakeVpx.New, vpx.Here, default);
+            int n = 0;
+            Assert.Throws<InvalidOperationException>(() => vpx.Updater(_ => { if (++n == at) throw new InvalidOperationException("the power went"); }).Install(job));
+            vpx.Put(VpxProgram.ExeName, build);
+            Assert.True(vpx.Updater().Recover());
+            var after = vpx.Files();
+            Assert.Equal(before, after);
+            Assert.Empty(vpx.Backups);
+        }
+        // and all of its files, where the update had moved some
+        var whole = new FakeVpx();
+        var old = whole.Files();
+        var half = await whole.Updater().PrepareAsync(100, FakeVpx.New, whole.Here, default);
+        int m = 0;
+        Assert.Throws<InvalidOperationException>(() => whole.Updater(_ => { if (++m == 6) throw new InvalidOperationException("the power went"); }).Install(half));
+        whole.Put(VpxProgram.ExeName, build);
+        whole.Put("scripts/core.vbs", core);
+        Assert.True(whole.Updater().Recover());
+        Assert.Equal(old, whole.Files());
+    }
+
+    [Fact]
+    public async Task A_second_Undo_keeps_what_the_owner_edited_before_the_first()
+    {
+        var vpx = new FakeVpx();
+        for (int i = 0; i < 2; i++)
+        {
+            await UpdateAsync(vpx, 10 + i);
+            vpx.Put("scripts/core.vbs", $"edit {i}");
+            Assert.True(vpx.Updater().Undo(10 + i, 20 + i));
+        }
+        var files = vpx.Files();
+        Assert.Equal(("old core", "edit 0", "edit 1"), (files[@"scripts\core.vbs"], files[@"scripts\core.vbs.pinbot-old"], files[@"scripts\core.vbs.pinbot-old2"]));
+    }
+
     [Fact]
     public async Task A_VPX_that_starts_at_the_last_moment_keeps_its_files_and_the_update_waits()
     {
@@ -285,7 +330,7 @@ public sealed partial class GameTests
         var before = vpx.Files();
         var job = await vpx.Updater().PrepareAsync(1, FakeVpx.New, vpx.Here, default);
         int asked = 0;
-        Assert.False(vpx.Updater(noVpx: () => ++asked != 2).Install(job)); // closed when asked first, open right after the exe left
+        Assert.False(vpx.Updater(noVpx: () => ++asked == 1).Install(job)); // closed when asked first, open right after the exe left
         Assert.Equal(before, vpx.Files());
         Assert.True(vpx.Updater().Install(job));
         var updated = vpx.Files();
