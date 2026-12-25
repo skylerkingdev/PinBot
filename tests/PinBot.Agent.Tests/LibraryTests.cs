@@ -804,78 +804,140 @@ public class LibraryWorkerTests
         Assert.Equal(new LibraryReport(1, Same: 1), server.Reports[^1]); // and /pinbot library no longer says a ROM is missing
     }
 
-    /// <summary>
-    /// VPX 10.9 looks in a table's own pinmame folder first, so a new game goes there when no PinMAME folder is certain.
-    /// A game this VPin already has, or a folder with other tables in it, is left alone.
-    /// </summary>
-    [Fact]
-    public async Task A_new_game_gets_a_pinmame_folder_of_its_own_when_no_PinMAME_folder_is_certain()
+    /// <summary>A curator with AFM and MM (each in a folder of its own, or both in one), with their ROMs.</summary>
+    static async Task<FakeServer> TwoGames(string afm = "AFM/AFM.vpx", string mm = "MM/MM.vpx")
     {
         var server = new FakeServer();
         var curator = new VPin(server);
-        curator.Put("AFM/AFM.vpx", "table AFM");
-        curator.Uses("AFM/AFM.vpx", "afm_113b");
-        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom afm_113b");
+        foreach (var (place, rom) in new[] { (afm, "afm_113b"), (mm, "mm_109c") })
+        {
+            curator.Put(place, "table " + rom);
+            curator.Uses(place, rom);
+            File.WriteAllText(Path.Combine(curator.Roms, rom + ".zip"), "rom " + rom);
+        }
         await curator.PassAsync(LibraryVPin.Curator, 0);
+        return server;
+    }
 
-        // PinMAMEPath names a folder that is gone
-        var follower = new VPin(server, pinmame: false, plugin: true);
-        await follower.PassAsync(LibraryVPin.Follower, 1);
-        Assert.Equal("rom afm_113b", follower.Read("AFM/pinmame/roms/afm_113b.zip"));
-        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1), server.Reports[^1]);
-        var downloads = server.Downloads;
-        await follower.PassAsync(LibraryVPin.Follower, 1, "again"); // the folder is there now: nothing more to do
-        Assert.Equal(downloads, server.Downloads);
-
-        // scores of that game are in a folder PinMAME may use: the table must not leave them
-        var played = new VPin(server, pinmame: false, plugin: true);
-        Directory.CreateDirectory(Path.Combine(played.PinMame, "nvram"));
-        File.WriteAllText(Path.Combine(played.PinMame, "nvram", "afm_113b.nv"), "scores");
-        await played.PassAsync(LibraryVPin.Follower, 1);
-        Assert.False(Directory.Exists(played.At("AFM/pinmame")));
-        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1, RomMissing: 1), server.Reports[^1]);
-
-        // another table in the same folder would be moved to that pinmame folder too
-        var shared = new VPin(server, pinmame: false, plugin: true);
-        shared.Put("AFM/The member's own.vpx", "own");
-        await shared.PassAsync(LibraryVPin.Follower, 1);
-        Assert.False(Directory.Exists(shared.At("AFM/pinmame")));
-        Assert.Equal(1, server.Reports[^1].RomMissing);
+    /// <summary>A follower that has MM with its ROM next to it, and whose settings name a PinMAME folder that is gone.</summary>
+    static VPin KeepsRomsNextToTables(FakeServer server)
+    {
+        var f = new VPin(server, pinmame: false, plugin: true);
+        f.Put("MM/MM.vpx", "table mm_109c");
+        f.Put("MM/pinmame/roms/mm_109c.zip", "rom mm_109c");
+        return f;
     }
 
     [Fact]
-    public void Setups_that_name_different_PinMAME_folders_leave_a_new_table_its_own_and_only_with_the_plugin()
+    public async Task A_new_games_ROM_goes_next_to_its_table_on_a_VPin_that_keeps_all_its_ROMs_that_way()
+    {
+        var server = await TwoGames();
+        var follower = KeepsRomsNextToTables(server);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", follower.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(new LibraryReport(1, Same: 2, Added: 1), server.Reports[^1]);
+        var downloads = server.Downloads;
+        await follower.PassAsync(LibraryVPin.Follower, 1, "again");
+        Assert.Equal(downloads, server.Downloads); // nothing more to do
+
+        // the table came earlier, without its ROM (it said "Failed to start emulation"): it gets the ROM alone
+        var broken = KeepsRomsNextToTables(server);
+        broken.Put("AFM/AFM.vpx", "table afm_113b");
+        await broken.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", broken.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(new LibraryReport(1, Same: 2), server.Reports[^1]);
+        Assert.Equal(1, server.Downloads - downloads);
+    }
+
+    /// <summary>Every doubt leaves the table where it is: a pinmame folder next to it would hide the scores it has elsewhere.</summary>
+    [Theory]
+    [InlineData("nothing here shows where it keeps ROMs")]
+    [InlineData("another table uses a shared folder")]
+    [InlineData("its scores are there")]
+    [InlineData("its scores are there, with an NVOffset")]
+    [InlineData("its ROM is there")]
+    [InlineData("scores of the ROM it uses here are there")]
+    [InlineData("it was played")]
+    [InlineData("another table is in its folder")]
+    public async Task No_pinmame_folder_is_made_next_to_a_table_in_any_doubt(string why)
+    {
+        var server = await TwoGames();
+        var f = why.StartsWith("nothing") ? new VPin(server, pinmame: false, plugin: true) : KeepsRomsNextToTables(server);
+        void Shared(string file)
+        {
+            var path = Path.Combine(f.PinMame, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "x");
+        }
+        void Knows(RomSource source, string rom)
+        {
+            f.Put("AFM/AFM.vpx", "table afm_113b");
+            f.Known.Add(new TableInfo(f.At("AFM/AFM.vpx"), rom, source, [rom, "afm_113b"], "", null, NvState.Ambiguous, [], false, null));
+            f.Worker.SetHeldRoms([]); // no competition
+        }
+        switch (why)
+        {
+            case "another table uses a shared folder": Directory.Delete(f.At("MM/pinmame"), true); break;
+            case "its scores are there": Shared(@"nvram\afm_113b.nv"); break;
+            case "its scores are there, with an NVOffset": Shared(@"nvram\afm_113b v2.nv"); break;
+            case "its ROM is there": Shared(@"nvram\other.nv"); File.WriteAllText(Path.Combine(f.PinMame, "nvram", "afm_113b.zip"), "x"); break;
+            case "scores of the ROM it uses here are there": Knows(RomSource.Script, "afm_113"); Shared(@"nvram\afm_113.nv"); break;
+            case "it was played": Knows(RomSource.Observed, "afm_113b"); break;
+            case "another table is in its folder": f.Put("AFM/The member's own.vpx", "own"); break;
+        }
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")), why);
+        Assert.True(server.Reports[^1].RomMissing > 0);
+    }
+
+    [Fact]
+    public async Task Tables_of_a_PinMAME_folder_that_is_away_for_a_moment_stay_with_it()
+    {
+        var server = await TwoGames();
+        var f = new VPin(server, plugin: true);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(File.Exists(Path.Combine(f.Roms, "afm_113b.zip")));
+        Directory.Move(f.PinMame, f.PinMame + "-away");
+        await f.PassAsync(LibraryVPin.Follower, 1, "again");
+        Directory.Move(f.PinMame + "-away", f.PinMame);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")) || Directory.Exists(f.At("MM/pinmame")));
+    }
+
+    [Fact]
+    public async Task Two_library_tables_in_one_folder_get_no_pinmame_folder_there()
+    {
+        var server = await TwoGames("Bally/AFM.vpx", "Bally/MM.vpx");
+        var f = new VPin(server, pinmame: false, plugin: true);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("Bally/pinmame")));
+        Assert.Equal(2, server.Reports[^1].RomMissing);
+    }
+
+    [Fact]
+    public void Next_to_its_table_needs_the_plugin_everywhere_a_drive_that_is_there_and_no_competition_folder_unseen()
     {
         var root = TestData.TempDir();
-        var tables = Path.Combine(root, "Tables");
-        var vpx = Path.Combine(tables, "AFM", "AFM.vpx");
-        VpxSetup Setup(string name, bool plugin = true)
-        {
-            var pm = Path.Combine(root, name);
-            Directory.CreateDirectory(Path.Combine(pm, "roms"));
-            return new(new VpxLaunch(Path.Combine(root, name + ".exe")), new Version(10, 9), null, plugin, Path.Combine(pm, "nvram"), "test", [tables], null, pm, Path.Combine(pm, "roms"));
-        }
-        Installations Here(params VpxSetup[] setups) => new([], [tables], [], [], SetupList: [.. setups]);
+        var hash = new string('a', 64);
+        LibraryTable Table(string n) => new(n, [new(LibraryRoles.Table, $"{n}/{n}.vpx", 1, hash), new(LibraryRoles.Rom, n.ToLowerInvariant() + ".zip", 1, hash)]);
+        var list = new LibraryList([Table("New"), Table("Old")]);
+        Directory.CreateDirectory(Path.Combine(root, "Old", "pinmame", "roms"));
+        File.WriteAllText(Path.Combine(root, "Old", "Old.vpx"), "");
+        VpxSetup Setup(string pm, bool plugin = true, Version? version = null, bool claims = true) => new(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), version ?? new(10, 9), null, plugin,
+            Path.Combine(pm, "nvram"), "test", claims ? [root] : [], null, pm, Path.Combine(pm, "roms"));
+        PinMamePlace? At(params VpxSetup[] setups) => PinMameFolders.NextToTable(list, list.Tables[0], root, new([], [root], [], [], SetupList: [.. setups]), null);
+        string a = Path.Combine(root, "A"), b = Path.Combine(root, "B");
 
-        // one folder, or the same one twice, is certain as before
-        Assert.Equal(new PinMamePlace(Path.Combine(root, "A", "roms"), Path.Combine(root, "A", "altcolor")), PinMameFolders.For(vpx, Here(Setup("A"), Setup("A"))));
-
-        var two = Here(Setup("A"), Setup("B"));
-        var place = PinMameFolders.For(vpx, two)!;
-        Assert.True(place.Own);
-        Assert.Equal(Path.Combine(tables, "AFM", "pinmame", "roms"), place.RomsDir);
-        Assert.False(place.HasElsewhere("afm_113b"));
-        File.WriteAllText(Path.Combine(root, "B", "roms", "AFM_113b.zip"), "rom");
-        Assert.True(place.HasElsewhere("afm_113b")); // either folder counts, whatever the case of the name
-
-        // once the folder is there it is simply the table's, for every setup
-        Directory.CreateDirectory(place.RomsDir);
-        Assert.Equal(new PinMamePlace(place.RomsDir, place.AltColorDir), PinMameFolders.For(vpx, two));
-        Directory.Delete(Path.Combine(tables, "AFM", "pinmame"), true);
-
-        // a VPX without the plugin would never look there, and a relative PinMAMEPath can't be looked into
-        Assert.Null(PinMameFolders.For(vpx, Here(Setup("A"), Setup("B", plugin: false))));
-        Assert.Null(PinMameFolders.For(vpx, Here(Setup("A"), Setup("B") with { NvramDir = null, PinMameDir = null, RomsDir = null, Problem = "relative" })));
+        Assert.Equal(new PinMamePlace(Path.Combine(root, "New", "pinmame", "roms"), Path.Combine(root, "New", "pinmame", "altcolor"), Own: true), At(Setup(a), Setup(b)));
+        Assert.NotNull(At(Setup(a), Setup(b, plugin: false, version: new(10, 8)))); // too old: PinBot has nothing to do with it
+        Assert.Null(At(Setup(a), Setup(b, plugin: false))); // would never look next to the table
+        Assert.Null(At(Setup(a), Setup(b, plugin: false, claims: false)));
+        Assert.Null(At());
+        var gone = Enumerable.Range('D', 23).Select(c => (char)c + @":\").First(d => !Directory.Exists(d));
+        Assert.Null(At(Setup(a), Setup(gone + "PinMAME")));
+        // scores with a VPX whose settings do not name this table folder count too
+        Directory.CreateDirectory(Path.Combine(b, "nvram"));
+        File.WriteAllText(Path.Combine(b, "nvram", "new.nv"), "scores");
+        Assert.Null(At(Setup(a), Setup(b, claims: false)));
     }
     [Fact]
     public async Task A_table_that_starts_stops_a_download_and_an_upload_which_continue_where_they_stopped()
