@@ -304,6 +304,7 @@ public sealed partial class SessionWatcher
     internal async Task<(int Games, bool Closed)> PassAsync(CancellationToken ct)
     {
         bool closed = Poll();
+        SaveResults(); // those the disk did not take before
         if ((closed || _lookAtFolders) && _before is { } before)
         {
             _lookAtFolders = false;
@@ -350,9 +351,25 @@ public sealed partial class SessionWatcher
             .OrderBy(kv => kv.Value).ToList();
         if (saves.Count == 0) return 0;
         bool whole = await NvramSnapshot.WaitUntilWrittenAsync(saves.Select(kv => kv.Key).ToList(), maps, SettleStep, TimeSpan.FromSeconds(30), ct);
-        foreach (var (path, seen) in saves) ReadSave(before, path, seen, whole);
+        foreach (var (path, seen) in saves)
+        {
+            // a file that is in use for a moment (the score file, state.json, the journal) must not cost the game, nor the
+            // other games their turn. Nothing is reported before all of it was read, so no game is ever reported twice
+            for (int tries = 1; ; tries++)
+            {
+                try { ReadSave(before, path, seen, whole); break; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (tries == ReadTries) { Log.Error($"{path}: this game could not be read: {ex.Message}"); break; }
+                    await Task.Delay(SettleStep, ct);
+                }
+            }
+        }
         return saves.Count;
     }
+
+    /// <summary>How often a save is tried to be read, <see cref="SettleStep"/> apart.</summary>
+    const int ReadTries = 5;
 
     /// <summary>One save: what it changed, whether that counts for a competition, and what it teaches about its table.</summary>
     void ReadSave(NvramSnapshot before, string path, DateTime seenUtc, bool whole)
@@ -372,21 +389,21 @@ public sealed partial class SessionWatcher
 
         // a file PinBot wrote while a VPX was open: was that overwritten by a game that had read the file before?
         string? overwritten = null;
-        if (_check.Remove(path, out int times) && times == 0 && nvram?.Recheck(path) is { } found)
+        if (_check.TryGetValue(path, out int times) && times == 0 && nvram?.Recheck(path) is { } found)
         {
             overwritten = found;
             _check[path] = 1; // see ScoreFileReplaced: found twice in a row it is the ROM itself (DetectRejection)
             problems.Add(found);
         }
+        else _check.Remove(path);
 
         var verdict = overwritten is null ? CompetitionVerdict(path, saved) : null;
         if (overwritten is null && o.Diff?.SuspectedReset == true) DetectRejection(game, o, before.Bytes.GetValueOrDefault(path));
-        Learn(game);
+        // from here on this is what the file held before the next game: nothing below reads this one again
+        before.Hold(path, stamp, o.After is null ? null : bytes);
         Print(game, o, problems, verdict);
         QueueResults(game, o, problems, verdict);
-
-        // from here on this is what the file held before the next game
-        before.Hold(path, stamp, o.After is null ? null : bytes);
+        Learn(game); // after the score is safe
         _saved[path] = saved;
         foreach (var v in _vpx.Values) v.Saves++;
         // with one VPX open, its next game begins after this save
@@ -400,11 +417,33 @@ public sealed partial class SessionWatcher
         if (verdict is not { Counts: true } v || !long.TryParse(v.Id, out var competitionId)) return;
         foreach (var e in o.Diff.NewEntries.Where(e => e.Initials != null && e.Score > 0))
         {
-            var ev = new ResultEvent(Guid.NewGuid(), competitionId, game.Id, o.Rom, e.Initials!, e.Score!.Value, ServerTime(game.SavedUtc), MemoryMaps.ParserVersion);
-            outbox.Enqueue(ev);
+            _unsaved.Add(new ResultEvent(Guid.NewGuid(), competitionId, game.Id, o.Rom, e.Initials!, e.Score!.Value, ServerTime(game.SavedUtc), MemoryMaps.ParserVersion));
             _resultsWaiting = true;
-            Log.Info($"[sync] queued {e.Initials} {e.Score:N0} for competition {competitionId} (event {ev.EventId})");
         }
+        SaveResults();
+    }
+
+    /// <summary>Results that are not in the outbox yet. Each keeps its id, so the server counts it once however often it is written.</summary>
+    readonly List<ResultEvent> _unsaved = [];
+    bool _unsavedTold;
+
+    /// <summary>Writes them to the outbox. What the disk does not take now (full, a file in use) stays, for the next pass.</summary>
+    void SaveResults()
+    {
+        while (outbox is not null && _unsaved.Count > 0)
+        {
+            var ev = _unsaved[0];
+            try { outbox.Enqueue(ev); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!_unsavedTold) Log.Error($"[sync] {ev.Initials} {ev.Score:N0} can't be saved yet, tried again: {ex.Message}");
+                _unsavedTold = true;
+                return;
+            }
+            _unsaved.RemoveAt(0);
+            Log.Info($"[sync] queued {ev.Initials} {ev.Score:N0} for competition {ev.CompetitionId} (event {ev.EventId})");
+        }
+        _unsavedTold = false;
     }
 
     /// <summary>The competition for this NVRAM file that was running at that moment (it had begun, not ended), if any.</summary>
@@ -462,7 +501,7 @@ public sealed partial class SessionWatcher
             if (HighScoreReader.ReadShared(o.NvPath).Bytes is { } after) File.WriteAllBytes(Path.Combine(dir, "after-game.nv"), after);
             if (File.Exists(owner.BackupPath)) File.Copy(owner.BackupPath, Path.Combine(dir, "original.nv"), overwrite: true);
         }
-        catch (IOException ex) { Log.Warn($"[{game.Id}] some diagnostic files could not be saved: {ex.Message}"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[{game.Id}] some diagnostic files could not be saved: {ex.Message}"); }
 
         LocalState.Update(st =>
         {
@@ -523,7 +562,7 @@ public sealed partial class SessionWatcher
         var assoc = new ObservedAssociation(game.Rom, game.NvPath, DateTime.UtcNow);
         state.Observed[table] = assoc;
         try { LocalState.Update(st => st.Observed[table] = assoc); }
-        catch (IOException ex) { Log.Warn($"[{game.Id}] what this game showed could not be saved: {ex.Message}"); return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[{game.Id}] what this game showed could not be saved: {ex.Message}"); return; }
         var script = _tables.FirstOrDefault(t => t.TablePath.Equals(table, StringComparison.OrdinalIgnoreCase))?.ScriptRoms ?? [];
         var note = script.Count == 1 && !script[0].Equals(game.Rom, StringComparison.OrdinalIgnoreCase) ? $" (script said {script[0]})" : "";
         Log.Good($"[{game.Id}] learned: {Path.GetFileName(table)} -> {game.Rom} @ {game.NvPath}{note}");

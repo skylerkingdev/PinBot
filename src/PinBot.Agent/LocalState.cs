@@ -51,6 +51,9 @@ public sealed class LocalState
     /// <summary>Score files whose volume is still to be set, once: path and volume.</summary>
     public Dictionary<string, int> VolumesToSet { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Shared setups installed here whose result the server has not taken yet, by their number: sent again, never installed again.</summary>
+    public Dictionary<long, Contracts.SetupInstallResult> SetupsDone { get; set; } = [];
+
     public static string Dir => Environment.GetEnvironmentVariable("PINBOT_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PinBot");
 

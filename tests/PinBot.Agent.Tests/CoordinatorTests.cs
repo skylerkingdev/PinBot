@@ -312,6 +312,80 @@ public class CoordinatorTests
         Assert.True(File.Exists(Path.Combine(dir, "original.nv")));
     }
 
+    /// <summary>A score file that can't be replaced (read-only) waits by itself: the other files go on, and it is done once it can be.</summary>
+    [Fact]
+    public void A_score_file_that_can_not_be_replaced_holds_up_no_other_and_is_done_later()
+    {
+        var r = new Rig();
+        var tz = Path.Combine(r.NvDir, "tz_92.nv");
+        File.WriteAllBytes(tz, TestData.Nv("tz_92"));
+        r.Start("afm");
+        r.Start("tz", rom: "tz_92", nvPath: tz);
+        var c = r.Coordinator();
+        try
+        {
+            File.SetAttributes(r.NvPath, FileAttributes.ReadOnly);
+            for (int i = 0; i < 3; i++) r.Tick(c);
+            Assert.True(c.RetrySoon);
+            Assert.Equal(CompState.Ready, r.Entry("tz").State);
+            Assert.Equal(CompState.BackedUp, r.Entry("afm").State);
+            Assert.Equal(r.Original, r.Live);
+            Assert.Equal(2, c.LoadEntries().Count); // no new entry each time
+
+            File.SetAttributes(r.NvPath, FileAttributes.Normal);
+            r.Tick(c);
+            Assert.False(c.RetrySoon);
+            Assert.Equal(CompState.Ready, r.Entry("afm").State);
+
+            // and the same when the competitions are over: the player's own scores wait in the backup
+            r.PlayGame("SKY", 900_000_000);
+            var played = r.Live;
+            File.SetAttributes(r.NvPath, FileAttributes.ReadOnly);
+            r.Now = r.Now.AddDays(2);
+            r.Tick(c);
+            var steps = r.Entry("afm").History.Count;
+            for (int i = 0; i < 3; i++) r.Tick(c);
+            Assert.True(c.RetrySoon);
+            Assert.Equal(CompState.Restored, r.Entry("tz").State);
+            Assert.Equal(TestData.Nv("tz_92"), File.ReadAllBytes(tz));
+            Assert.Equal((CompState.PendingRestore, steps), (r.Entry("afm").State, r.Entry("afm").History.Count)); // tried again and again, noted once
+            Assert.Equal(played, r.Live);
+            Assert.Empty(Directory.GetFiles(r.NvDir, "*.pinbot-tmp"));
+        }
+        finally { File.SetAttributes(r.NvPath, FileAttributes.Normal); }
+        r.Tick(c);
+        Assert.Equal(CompState.Restored, r.Entry("afm").State);
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    /// <summary>The journal can't be written: nothing is done to that file, and no other competition takes it for free.</summary>
+    [Fact]
+    public void A_journal_that_can_not_be_written_changes_no_score_file()
+    {
+        var r = new Rig();
+        r.Start("c1", hours: 1);
+        var c = r.Coordinator();
+        r.Tick(c);
+        r.PlayGame("SKY", 900_000_000);
+        var played = r.Live;
+        r.Now = r.Now.AddHours(2);
+        r.Start("c2");
+        var journal = Path.Combine(r.Entry("c1").Dir, "entry.json");
+        File.SetAttributes(journal, FileAttributes.ReadOnly);
+        try
+        {
+            r.Tick(c);
+            Assert.True(c.RetrySoon);
+            Assert.Equal(CompState.Ready, Assert.Single(c.LoadEntries()).State); // as the journal has it, and c2 waits
+            Assert.Equal(played, r.Live);
+        }
+        finally { File.SetAttributes(journal, FileAttributes.Normal); }
+        r.Tick(c);
+        r.Tick(c);
+        Assert.Equal((CompState.Restored, CompState.Ready), (r.Entry("c1").State, r.Entry("c2").State));
+        Assert.Equal(r.Original, File.ReadAllBytes(r.Entry("c2").BackupPath));
+    }
+
     [Fact]
     public void Locked_file_defers_restoration()
     {

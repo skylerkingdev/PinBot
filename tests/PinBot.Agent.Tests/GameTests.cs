@@ -217,6 +217,142 @@ public sealed partial class GameTests : IDisposable
         Assert.Equal(3, server.Inventories); // after a quiet stretch: at once
     }
 
+    /// <summary>Whatever goes wrong with the competition files: the rest of the loop's work has its turn, and they are not tried again at once.</summary>
+    [Fact]
+    public async Task A_failing_look_at_the_competition_files_does_not_keep_the_loop_from_its_other_work()
+    {
+        var r = new Rig();
+        var server = new CountingServer();
+        r.Sync = new AgentSync(new HttpClient(server) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
+        r.Restart();
+        r.Compete();
+        r.Nvram.TargetCheck = _ => throw new InvalidOperationException("a failure nobody thought of");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => r.Watcher.StepAsync(default));
+        Assert.Equal(0, server.Inventories);
+        await r.Watcher.StepAsync(default);
+        Assert.Equal(1, server.Inventories);
+    }
+
+    /// <summary>A server with one shared setup for this VPin, that can lose the VPin's report of it.</summary>
+    sealed class SetupServer(PinBot.Contracts.SetupInstall setup) : HttpMessageHandler
+    {
+        public bool LosesReports = true;
+        public int Tries;
+        public List<PinBot.Contracts.SetupInstallResult> Reports = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            static HttpResponseMessage Ok(string json) => new(System.Net.HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/competitions")) return Ok($$"""{"serverTimeUtc":"{{DateTime.UtcNow:O}}","competitions":[],"setups":{{(Reports.Count == 0 ? 1 : 0)}}}""");
+            if (path.EndsWith("/agent/setups"))
+                return Ok(System.Text.Json.JsonSerializer.Serialize(Reports.Count == 0 ? [setup] : Array.Empty<PinBot.Contracts.SetupInstall>(), System.Text.Json.JsonSerializerOptions.Web));
+            if (!path.EndsWith($"/setups/{setup.Id}")) return Ok("[]");
+            Tries++;
+            if (LosesReports) throw new HttpRequestException("network down");
+            Reports.Add((await System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<PinBot.Contracts.SetupInstallResult>(request.Content!, ct))!);
+            return Ok("{}");
+        }
+    }
+
+    /// <summary>
+    /// The report of an install did not get through: it is sent again, also after a restart, and nothing is installed
+    /// again. The member's own values are in that report, for Undo; a second install would name the shared ones.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_install_whose_report_was_lost_is_reported_again_and_not_done_again(bool restart)
+    {
+        const string Shared = PinBot.Contracts.TableSettings.Backglass + " = 70", Own = PinBot.Contracts.TableSettings.Backglass + " = 40";
+        var r = new Rig();
+        var ini = Path.ChangeExtension(r.Table, ".ini");
+        File.WriteAllText(ini, "[Player]\r\nMusicVolume = 40\r\n");
+        var server = new SetupServer(new(5, "settings", r.Tables[0].Name, null, Shared));
+        r.Sync = new AgentSync(new HttpClient(server) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
+        r.Restart();
+        await r.Step();
+        Assert.Equal(1, server.Tries);
+        Assert.Contains("MusicVolume = 70", File.ReadAllText(ini));
+
+        if (restart) r.Restart();
+        server.LosesReports = false;
+        await r.Step();
+        var report = Assert.Single(server.Reports);
+        Assert.Equal(("installed", Own, Shared), (report.State, report.Previous, report.Now));
+        Assert.Empty(LocalState.Load().SetupsDone); // the server has it
+        await r.Step();
+        Assert.Single(server.Reports);
+    }
+
+    /// <summary>The disk does not take the result at once: it is kept and written later, once, whatever happens meanwhile.</summary>
+    [Fact]
+    public async Task A_result_the_disk_does_not_take_is_kept_and_queued_once()
+    {
+        var r = new Rig();
+        r.Compete();
+        await r.Step();
+        r.Open(1, r.Table);
+        await r.Step();
+        var outbox = Path.Combine(r.Root, "outbox");
+        File.WriteAllText(outbox, "in the way");
+        r.Save("SKY", 9_000_000_000);
+        Assert.Equal(1, await r.Step());
+        r.Skew += TimeSpan.FromMinutes(5);
+        r.Save("AVK", 9_500_000_000);
+        Assert.Equal(1, await r.Step());
+        r.Close(1);
+        await r.Step();
+        Assert.Empty(r.Queued);
+
+        File.Delete(outbox);
+        await r.Step();
+        await r.Step();
+        Assert.Equal([("SKY", 9_000_000_000L), ("AVK", 9_500_000_000L)], r.Queued);
+    }
+
+    /// <summary>PinBot's own state can't be written while a game ends: what the game taught is lost, its score is not.</summary>
+    [Fact]
+    public async Task A_state_file_that_can_not_be_written_costs_no_score()
+    {
+        var r = new Rig();
+        r.Compete();
+        await r.Step();
+        r.Open(1, r.Table);
+        await r.Step();
+        var state = Path.Combine(LocalState.Dir, "state.json");
+        File.SetAttributes(state, FileAttributes.ReadOnly);
+        try
+        {
+            r.Save("SKY", 9_000_000_000);
+            Assert.Equal(1, await r.Step());
+        }
+        finally { File.SetAttributes(state, FileAttributes.Normal); }
+        Assert.Equal([("SKY", 9_000_000_000L)], r.Queued);
+        await r.Step();
+        Assert.Single(r.Queued);
+    }
+
+    /// <summary>A game that can't be read is tried a few times and does not take the loop down. What it left counts at the table's next save, once.</summary>
+    [Fact]
+    public async Task A_game_that_can_not_be_read_ends_no_pass_and_its_score_is_found_at_the_next_save()
+    {
+        var r = new Rig();
+        r.Compete();
+        await r.Step();
+        r.Open(1);
+        await r.Step();
+        r.Save("SKY", 9_000_000_000);
+        using (new FileStream(Path.Combine(LocalState.Dir, "state.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await r.Watcher.PassAsync(default); // which competitions there are can't be read now
+        Assert.Empty(r.Queued);
+        r.Skew += TimeSpan.FromMinutes(5);
+        r.Save();
+        await r.Step();
+        await r.Step();
+        Assert.Equal([("SKY", 9_000_000_000L)], r.Queued);
+    }
+
     // ---------------- however VPX is started ----------------
 
     [Fact]
