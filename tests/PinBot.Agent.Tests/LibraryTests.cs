@@ -1259,6 +1259,15 @@ public class LibraryWorkerTests
         await follower.PassAsync(LibraryVPin.Follower, 3);
         Assert.Equal((second, null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
 
+        // the follower becomes a curator: what is shared is without the frame, and so without a path of that PC
+        var third = new FakeServer();
+        var asCurator = new VPin(third);
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) asCurator.Put(f, follower.Read("S/" + f)!);
+        await asCurator.PassAsync(LibraryVPin.Curator, 0);
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), asCurator.Read("T0.nix"));
+        var shared = Assert.Single(LibraryList.Parse(third.Published!.List.List)!.Tables).Display!;
+        Assert.Equal(TwoDisplays.Length, shared.Size);
+
         // off: exactly what the curator made
         await Frame(false);
         await follower.PassAsync(LibraryVPin.Follower, 3, "auto:2");
@@ -1274,11 +1283,24 @@ public class LibraryWorkerTests
         await follower.In(() => { PinBot.Agent.Sessions.SessionWatcher.UnframeLibrary(); return Task.FromResult(true); });
         Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
 
+        // the member's own table by now, and gone from the library: its layout stays, without the frame
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:8");
+        Assert.Contains("[54,185,1258,398]", follower.Read("S/T0.nix"));
+        follower.Put("S/T0.vpx", "the member's own table 0");
+        foreach (var f in new[] { "S/T0.vpx", "S/T0.nix" }) File.Move(curator.At(f), curator.At(f) + ".away");
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        await follower.PassAsync(LibraryVPin.Follower, 4);
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
+        foreach (var f in new[] { "S/T0.vpx", "S/T0.nix" }) File.Move(curator.At(f) + ".away", curator.At(f));
+        follower.Put("S/T0.vpx", curator.Read("S/T0.vpx")!);
+        await curator.PassAsync(LibraryVPin.Curator, 4);
+        await follower.PassAsync(LibraryVPin.Follower, 5);
+
         // one the member edits while the frame is on is theirs
-        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:5");
+        await follower.PassAsync(LibraryVPin.Follower, 5, "auto:5");
         follower.Put("S/T0.nix", "edited by the member");
         await Frame(false);
-        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:6");
+        await follower.PassAsync(LibraryVPin.Follower, 5, "auto:6");
         Assert.Equal("edited by the member", follower.Read("S/T0.nix"));
     }
     [Fact]

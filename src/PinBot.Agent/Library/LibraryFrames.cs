@@ -35,15 +35,13 @@ public static class LibraryFrames
             if (!keepGoing()) { all = false; break; }
             try
             {
-                if (!File.Exists(path)) continue;
+                if (!File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) continue;
                 var now = File.ReadAllBytes(path);
                 var theirs = Without(now) ?? now;
                 if (!Hash(theirs).Equals(rec.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
                 var want = wanted ? With(theirs) : theirs;
                 if (want.AsSpan().SequenceEqual(now)) continue;
-                var tmp = path + LibraryInstaller.TmpSuffix;
-                File.WriteAllBytes(tmp, want);
-                File.Move(tmp, path, overwrite: true);
+                Write(path, want);
                 changed = true;
                 var info = new FileInfo(path);
                 records.Files[path] = rec with { Size = info.Length, Modified = info.LastWriteTimeUtc.Ticks };
@@ -58,6 +56,28 @@ public static class LibraryFrames
         records.Save();
         Log.Info($"[frame] the tables of the library with a score display of their own: the frame is {(wanted ? "around it" : "taken away")}");
         return all;
+    }
+
+    /// <summary>For a layout that stops being the library's here, or is about to be shared: without the frame. False when it could not be written.</summary>
+    public static bool TakeOut(string path)
+    {
+        try
+        {
+            if (File.Exists(path) && Without(File.ReadAllBytes(path)) is { } theirs) Write(path, theirs);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"[frame] {Path.GetFileName(path)}: {ex.Message}");
+            return false;
+        }
+    }
+
+    static void Write(string path, byte[] content)
+    {
+        var tmp = path + LibraryInstaller.TmpSuffix;
+        File.WriteAllBytes(tmp, content);
+        File.Move(tmp, path, overwrite: true);
     }
 
     /// <summary>The layout with the frame, or as it is when it is not one dot matrix.</summary>

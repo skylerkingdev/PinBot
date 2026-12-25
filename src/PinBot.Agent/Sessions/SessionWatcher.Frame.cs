@@ -45,6 +45,11 @@ public sealed partial class SessionWatcher
     bool FrameLooked()
     {
         var s = LocalState.Load();
+        if (s is { Frame.On: false, FrameState: ScoreFrame.Off })
+        {
+            if (library is not { Follows: true }) UnframeLibrary(); // one that could not be written then
+            return true;
+        }
         // done once when asked; after that only a frame that is on is looked after
         if (s.Frame is not { } wish || s.FrameState is not (null or ScoreFrame.On)) return true;
         string? became;

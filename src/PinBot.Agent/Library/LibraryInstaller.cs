@@ -212,6 +212,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 if (File.Exists(f.Dest)) Backup(f.Dest);
                 records.Files.Remove(f.Dest);
                 if (f.Backup is not null) File.Move(f.Backup, f.Dest);
+                if (Path.GetExtension(f.Dest).Equals(".nix", StringComparison.OrdinalIgnoreCase)) LibraryFrames.TakeOut(f.Dest); // nobody looks after it from here on
                 if (Path.GetExtension(f.Dest).Equals(".vpx", StringComparison.OrdinalIgnoreCase)) TableChanged?.Invoke(f.Dest, null);
             }
         }
@@ -624,7 +625,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 bool theirs = File.Exists(vpx) && !Unchanged(vpx);
                 foreach (var (path, rec) in table)
                 {
-                    if (theirs || !File.Exists(path) || !Unchanged(path)) { records.Files.Remove(path); continue; } // the member's own now: left alone
+                    if (theirs || !File.Exists(path) || !Unchanged(path)) // the member's own now: left alone, but for PinBot's frame
+                    {
+                        if (rec.Role == LibraryRoles.Display && !LibraryFrames.TakeOut(path)) _later = true;
+                        else records.Files.Remove(path);
+                        continue;
+                    }
                     if (!install) { if (rec.Role == LibraryRoles.Table) waiting++; continue; }
                     try
                     {
