@@ -64,6 +64,7 @@ that holds a file named `nosync`; that folder and everything under it stay out.
 | sidecars | next to it, same base name: `.directb2s`, `.vbs` | next to the table |
 | view and options | its `.ini` | placed whole **only if the follower has none** (VPX writes this file itself). After that its settings travel one by one |
 | table settings | views, table options and volume levels in that `.ini` | written into the follower's `.ini`, unless the member set their own (see "Table settings") |
+| score display | its `.nix`: where VPX 10.9 shows the score display of a game with several displays | next to the table; never over one the member has. Pictures it names are not sent, and VPX shows the display without them |
 | ROM | the ROM `.zip` the table uses, as the agent resolves it (script, aliases) | where the follower's PinMAME looks for that table's ROMs; never over a ROM the library didn't place |
 | colour | altcolor and serum files for that ROM | where the follower's PinMAME looks for them |
 
@@ -76,7 +77,8 @@ Multiball's pictures and data, and every file not listed above.
 The agent already works out each VPX setup's NVRAM folder and that a table-local `pinmame\roms` wins over the global
 ROM folder (`Discovery/VpxSetups.cs`); it gains the same for ROM and colour folders. Where VPX has a PinMAME folder, PinBot
 never creates a `pinmame` folder in a table's folder: on VPX 10.9 that would move the table's NVRAM. Where VPX has
-none, a table can only run from a `pinmame` folder of its own, so a follower makes it (see "ROM and colour files").
+none, a table can only run from a `pinmame` folder of its own, so a follower makes it. It also makes one for a new game
+on a VPin that keeps all its ROMs that way (see "ROM and colour files").
 
 ## Trust
 
@@ -240,6 +242,12 @@ Built as designed, except:
 - **On a follower** the ROM goes to the ROM folder of the VPX setup whose table folder holds the library folder.
   If that is not certain (several setups that disagree, no ROM folder), the tables are installed without ROMs.
   A table's own `pinmame\roms` folder is used when it already exists.
+- **A VPin that keeps its ROMs next to its tables** gets a new table's ROM there too, and PinBot makes the folder.
+  This is only for a table that has no certain place, and any doubt leaves it without its ROM: every VPX here (10.9
+  or newer) must use the PinMAME plugin, with a PinMAME folder PinBot can look into or none at all; another library
+  table here must have its own `pinmame\roms`, and none may show a sign of running from a shared folder; the table
+  must be alone in its folder and in no competition, never seen played, and neither its ROM nor scores of it may be
+  in a PinMAME folder PinBot knows. A folder whose drive is not there now counts as doubt.
 - **A follower whose VPX 10.9 has no PinMAME folder at all** (`PinMAMEPath` is empty, no VPinMAME is installed and
   none of its settings are left) gets each ROM in `pinmame\roms` next to its table, with the colour files beside
   it. PinBot makes that folder. It is the only place such a VPX looks, and the table's high scores then go to

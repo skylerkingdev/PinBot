@@ -174,6 +174,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public Func<string, IEnumerable<string>, bool>? InCompetition { get; init; }
     bool Competing(Plan plan) => InCompetition?.Invoke(plan.Vpx,
         plan.Table.Files.Where(f => f.Role == LibraryRoles.Rom).Select(f => Path.GetFileNameWithoutExtension(f.Place))) == true;
+    /// <summary>A table's own <c>pinmame</c> folder when no other place is certain (<see cref="PinMameFolders.NextToTable"/>), or null.</summary>
+    public Func<LibraryTable, PinMamePlace?>? NextToTable { get; init; }
     /// <summary>Free space left on a drive after a table's files are written, at least.</summary>
     public long KeepFreeBytes { get; init; } = 512L << 20;
 
@@ -198,12 +200,15 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     /// </summary>
     public void Undo(IReadOnlyList<UndoFile> files)
     {
-        if (files.FirstOrDefault(f => f.Backup is not null && !File.Exists(f.Backup)) is { } gone)
+        // a score display layout the member changed or made since is theirs: it stays (looked at before anything is moved)
+        var stays = files.Where(f => Path.GetExtension(f.Dest).Equals(".nix", StringComparison.OrdinalIgnoreCase) && File.Exists(f.Dest) && !Unchanged(f.Dest)).ToList();
+        if (files.Except(stays).FirstOrDefault(f => f.Backup is not null && !File.Exists(f.Backup)) is { } gone)
             throw new IOException($"the backup of {Path.GetFileName(gone.Dest)} is no longer there");
         try
         {
             foreach (var f in files)
             {
+                if (stays.Contains(f)) { records.Files.Remove(f.Dest); continue; }
                 if (File.Exists(f.Dest)) Backup(f.Dest);
                 records.Files.Remove(f.Dest);
                 if (f.Backup is not null) File.Move(f.Backup, f.Dest);
@@ -291,7 +296,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    static bool InFolder(string role) => role is LibraryRoles.Table or LibraryRoles.Sidecar or LibraryRoles.Ini or LibraryRoles.Playlist;
+    static bool InFolder(string role) => role is LibraryRoles.Table or LibraryRoles.Sidecar or LibraryRoles.Ini or LibraryRoles.Display or LibraryRoles.Playlist;
 
     Plan PlanFor(LibraryTable t, bool forced)
     {
@@ -349,11 +354,25 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         if (t.Files.FirstOrDefault(f => f.Role == LibraryRoles.Ini) is { } ini && LibraryFolder.FileAt(_root, ini.Place) is var iniDest
             && !File.Exists(iniDest) && !Competing(plan))
             plan.Place.Add(new Item(ini, iniDest, false));
+        // the score display's layout: one of the member's own stays, and does not make the table theirs
+        if (t.Display is { } display)
+        {
+            var dest = LibraryFolder.FileAt(_root, display.Place);
+            var found = Look(dest, display);
+            if (found is Found.Missing or Found.Ours) plan.Place.Add(new Item(display, dest, found == Found.Ours));
+            else if (found == Found.Same && !records.Untouched(dest)) records.Set(dest, display, tableFile.Place, adopted: !records.Files.ContainsKey(dest));
+        }
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
         var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
-        if (shared.Count > 0 && pinmame(plan.Vpx) is not { }) RomMissing++;
+        var where = shared.Count > 0 ? pinmame(plan.Vpx) : null;
+        if (shared.Count > 0 && where is null && NextToTable?.Invoke(t) is { } next)
+        {
+            if (Competing(plan)) _later = true; // its scores stay where they are until the competition is over
+            else where = next;
+        }
+        if (shared.Count > 0 && where is null) RomMissing++;
         bool kept = false;
-        if (shared.Count > 0 && pinmame(plan.Vpx) is { } pm)
+        if (where is { } pm)
             foreach (var f in shared)
             {
                 var dest = f.Role == LibraryRoles.Rom ? Path.Combine(pm.RomsDir, f.Place) : Path.Combine(pm.AltColorDir, f.Place.Replace('/', '\\'));
@@ -364,7 +383,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     ? LibraryCheck.LinkProblem(tableDir, Path.GetRelativePath(tableDir, folder).Replace('\\', '/') + "/" + f.Place)
                     : LibraryCheck.LinkProblem(folder, f.Place);
                 if (linked is not null) { kept = true; continue; }
-                if (pm.Own && f.Role == LibraryRoles.Rom) plan.OwnRom = dest;
+                // also when an interrupted pass made the folder already: its scores go there from now on
+                if (f.Role == LibraryRoles.Rom && Path.GetDirectoryName(plan.Vpx) is { } own
+                    && pm.RomsDir.Equals(Path.Combine(own, "pinmame", "roms"), StringComparison.OrdinalIgnoreCase)) plan.OwnRom = dest;
                 switch (Look(dest, f))
                 {
                     case Found.Missing: plan.Place.Add(new Item(f, dest, false)); break;
@@ -527,12 +548,13 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     continue;
                 }
                 bool files = plan.Place.Count > 0 || plan.Retire.Count > 0, settings;
+                bool display = plan.Place.Any(i => i.File.Role == LibraryRoles.Display);
                 try { settings = Settings(plan, write: false); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { settings = false; _later = true; } // its .ini is in use
                 if (!files && !settings) { same++; continue; }
                 if (!install && !force)
                 {
-                    if (plan.Kind == Kind.Same && !settings) same++; // only an extra (a ROM, a first .ini) is missing
+                    if (plan.Kind == Kind.Same && !settings && !display) same++; // only an extra (a ROM, a first .ini) is missing
                     else { waiting++; if (plan.Kind == Kind.Get) toGet++; else differ++; }
                     continue;
                 }
@@ -540,6 +562,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 {
                     long before = Downloaded;
                     bool moved = files && await PlaceAsync(plan, wanted, used, ct, asked: force);
+                    if (moved) display = false; // it moved with its table
                     // a table's first .ini may have brought them along already: then this only remembers them
                     try
                     {
@@ -552,7 +575,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     if (plan.Kind != Kind.Same)
                         Log.Info("[library] " + LibraryProgress.Line(++_placed, _toPlace, t.Name, moved, Downloaded - before, Downloaded, _toFetch, _fetching.Elapsed));
                     if (plan.Kind == Kind.Get && !moved) { added++; Added.Add(plan.Place0); }
-                    else if (plan.Kind == Kind.Update || settings && TellSettings) { updated++; Updated.Add(plan.Place0); }
+                    else if (plan.Kind == Kind.Update || (settings || display) && TellSettings) { updated++; Updated.Add(plan.Place0); }
                     same++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException)
@@ -653,6 +676,10 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         // a table that only moves takes this VPin's own .ini along: the curator's is not placed instead of it
         if (plan.Place.FirstOrDefault(i => i.File.Role == LibraryRoles.Table)?.MoveFrom is { } oldPlace && File.Exists(Path.ChangeExtension(oldPlace, ".ini")))
             plan.Place.RemoveAll(i => i.File.Role == LibraryRoles.Ini);
+        // and so does a display layout of the member's own
+        if (plan.Place.FirstOrDefault(i => i.File.Role == LibraryRoles.Table)?.MoveFrom is { } movedFrom
+            && Path.ChangeExtension(movedFrom, ".nix") is var theirNix && File.Exists(theirNix) && !Unchanged(theirNix))
+            plan.Place.RemoveAll(i => i.File.Role == LibraryRoles.Display);
         foreach (var drive in plan.Place.Where(i => i.MoveFrom is null).Select(i => Path.GetPathRoot(i.Dest)!).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             long free;
@@ -752,13 +779,15 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     records.Files.Remove(oldIni);
                     if (rec is not null && File.Exists(newIni)) records.Files[newIni] = rec with { Table = tablePlace };
                 }
+                var (oldNix, newNix) = (Path.ChangeExtension(from, ".nix"), Path.ChangeExtension(item.Dest, ".nix"));
+                if (File.Exists(oldNix) && !File.Exists(newNix) && !Unchanged(oldNix)) TryMove(oldNix, newNix);
                 if (records.Settings.Remove(oldIni, out var settings)) records.Settings[newIni] = settings;
                 TableChanged?.Invoke(from, item.Dest);
             }
             else if (item.Replace) TableChanged?.Invoke(item.Dest, null);
         }
         // the table got a pinmame folder of its own: that is where its scores go from now on, so it is read again
-        if (plan.OwnRom is { } rom && plan.Place.Any(i => i.Dest == rom))
+        if (plan.OwnRom is { } rom && plan.Place.Any(i => i.Dest == rom && !i.Replace))
         {
             OwnFolders++;
             TableChanged?.Invoke(plan.Vpx, null);
@@ -769,7 +798,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             if (path.EndsWith(".vbs", StringComparison.OrdinalIgnoreCase)) Discovery.FixFiles.Forget(path);
         // the member said yes to this one: what it changed is kept, so they can take it back
         if (asked)
-            Replaced?.Invoke(plan.Place0, plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar).Select(i => new UndoFile(i.Dest, i.Backup))
+            Replaced?.Invoke(plan.Place0, plan.Place.Where(i => i.File.Role is LibraryRoles.Table or LibraryRoles.Sidecar or LibraryRoles.Display).Select(i => new UndoFile(i.Dest, i.Backup))
                 .Concat(retired.Select(r => new UndoFile(r.Path, r.Backup))).ToList(), theirs);
         records.Save();
         return movedOnly;

@@ -106,6 +106,16 @@ public class LibraryListTests
         Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Sidecar, "T.vpx.bat"))));
         Assert.Contains("unknown kind", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), ("playlist", "All.multiball-playlist.json"))));
 
+        // the score display layout has an entry of its own, and nothing else may stand there
+        static string? Display(string role, string place) => LibraryCheck.ListProblem(
+            new([new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "S/T.vpx", 1, Sha)], Display: new LibraryFile(role, place, 1, Sha))]));
+        Assert.Null(Display(LibraryRoles.Display, "S/T.nix"));
+        Assert.Contains("can't be", Display(LibraryRoles.Display, "S/T.exe"));
+        Assert.Contains("not next to its table", Display(LibraryRoles.Display, "S/Other.nix"));
+        Assert.Contains("leaves its folder", Display(LibraryRoles.Display, "../T.nix"));
+        Assert.Contains("where it belongs", Display(LibraryRoles.Sidecar, "S/T.vbs"));
+        Assert.Contains("where it belongs", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Display, "T.nix"))));
+
         // PinMAME's files are named by role, not by a place under the library folder
         Assert.Null(LibraryCheck.ListProblem(One((LibraryRoles.Table, "S/T.vpx"), (LibraryRoles.Rom, "afm_113b.zip"),
             (LibraryRoles.Color, "afm_113b/pin2dmd.pal"), (LibraryRoles.Color, "afm_113b/afm_113b.cRZ"))));
@@ -444,7 +454,8 @@ public class LibraryWorkerTests
         /// <param name="plugin">VPX 10.9's PinMAME plugin: true with PinMAMEPath set to this VPin's PinMAME folder, false
         /// with no PinMAME folder at all (PinMAMEPath empty, no VPinMAME registered); null: a VPX without the plugin</param>
         /// <param name="same">the VPin this one is, after a restart: its PinBot folder and its tables</param>
-        public VPin(FakeServer server, bool pinmame = true, bool? plugin = null, VPin? same = null)
+        /// <param name="setups">its VPX setups, from its table folder and its PinMAME folder, instead of the one above</param>
+        public VPin(FakeServer server, bool pinmame = true, bool? plugin = null, VPin? same = null, Func<string, string, VpxSetup[]>? setups = null)
         {
             (Home, Tables) = (same?.Home ?? TestData.TempDir(), same?.Tables ?? TestData.TempDir());
             if (pinmame) Directory.CreateDirectory(Roms);
@@ -455,7 +466,7 @@ public class LibraryWorkerTests
                 false => new VpxSetup(launch, new Version(10, 9), null, true, null, "test", [Tables], "PinMAMEPath is empty and VPinMAME is not registered", NoPinMame: true),
                 null => new VpxSetup(launch, null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
             };
-            Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: [setup]), () => Known);
+            Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: setups?.Invoke(Tables, PinMame) ?? [setup]), () => Known);
             Worker.SetIdle(true);
         }
 
@@ -804,6 +815,276 @@ public class LibraryWorkerTests
         Assert.Equal(new LibraryReport(1, Same: 1), server.Reports[^1]); // and /pinbot library no longer says a ROM is missing
     }
 
+    /// <summary>A curator with AFM and MM (each in a folder of its own, or both in one), with their ROMs.</summary>
+    static async Task<FakeServer> TwoGames(string afm = "AFM/AFM.vpx", string mm = "MM/MM.vpx") =>
+        (await Games((afm, "afm_113b"), (mm, "mm_109c"))).Server;
+
+    static async Task<(FakeServer Server, VPin Curator)> Games(params (string Place, string Rom)[] games)
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        foreach (var (place, rom) in games)
+        {
+            curator.Put(place, "table " + rom);
+            curator.Uses(place, rom);
+            File.WriteAllText(Path.Combine(curator.Roms, rom + ".zip"), "rom " + rom);
+        }
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        return (server, curator);
+    }
+
+    /// <summary>A follower that has MM with its ROM next to it, and whose settings name a PinMAME folder that is gone.</summary>
+    static VPin KeepsRomsNextToTables(FakeServer server, bool pinmame = false, Func<string, string, VpxSetup[]>? setups = null)
+    {
+        var f = new VPin(server, pinmame, plugin: true, setups: setups);
+        f.Put("MM/MM.vpx", "table mm_109c");
+        f.Put("MM/pinmame/roms/mm_109c.zip", "rom mm_109c");
+        return f;
+    }
+
+    /// <summary>A table that is on the VPin, as PinBot knows it from its script: never seen played.</summary>
+    static void Has(VPin f, string place, string content, params string[] roms)
+    {
+        f.Put(place, content);
+        f.Known.Add(new TableInfo(f.At(place), roms[0], RomSource.Script, roms, "", null, NvState.Ambiguous, [], false, null));
+        f.Worker.SetHeldRoms([]); // no competition
+    }
+
+    static VpxSetup Plugin(string tables, string pm) => new(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), new Version(10, 9), null, true,
+        Path.Combine(pm, "nvram"), "test", [tables], null, pm, Path.Combine(pm, "roms"));
+
+    [Fact]
+    public async Task Several_tables_that_came_without_their_ROMs_all_get_them_and_one_that_uses_a_shared_folder_stops_that()
+    {
+        var (server, _) = await Games(("AFM/AFM.vpx", "afm_113b"), ("MM/MM.vpx", "mm_109c"), ("TZ/TZ.vpx", "tz_94h"));
+        var f = KeepsRomsNextToTables(server);
+        Has(f, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        Has(f, "TZ/TZ.vpx", "table tz_94h", "tz_94h");
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", f.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal("rom tz_94h", f.Read("TZ/pinmame/roms/tz_94h.zip"));
+        Assert.Equal(0, server.Reports[^1].RomMissing);
+
+        var shares = KeepsRomsNextToTables(server);
+        Has(shares, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        Has(shares, "TZ/TZ.vpx", "table tz_94h", "tz_94h");
+        Directory.CreateDirectory(Path.Combine(shares.PinMame, "nvram"));
+        File.WriteAllText(Path.Combine(shares.PinMame, "nvram", "tz_94h.nv"), "scores");
+        await shares.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(shares.At("AFM/pinmame")) || Directory.Exists(shares.At("TZ/pinmame")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Another_table_with_the_same_ROM_counts_only_when_it_was_played_from_a_shared_folder(bool own)
+    {
+        var (server, _) = await Games(("AFM/AFM.vpx", "afm_113b"), ("MM/MM.vpx", "mm_109c"), ("MM mod/MM mod.vpx", "mm_109c"));
+        var f = KeepsRomsNextToTables(server);
+        f.Put("MM/MM.vpx", "table mm_109c");
+        var nv = own ? f.At("MM/pinmame/nvram/mm_109c.nv") : @"C:\elsewhere\nvram\mm_109c.nv";
+        f.Known.Add(new TableInfo(f.At("MM/MM.vpx"), "mm_109c", RomSource.Observed, ["mm_109c"], "", nv, NvState.Resolved, [], false, null));
+        Has(f, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        Has(f, "MM mod/MM mod.vpx", f.Read("MM/MM.vpx")!, "mm_109c");
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(own ? "rom mm_109c" : null, f.Read("MM mod/pinmame/roms/mm_109c.zip"));
+        Assert.Equal(own ? "rom afm_113b" : null, f.Read("AFM/pinmame/roms/afm_113b.zip"));
+    }
+
+    [Fact]
+    public async Task The_one_table_in_a_shared_folder_stays_with_it_while_the_folder_is_away()
+    {
+        var server = await TwoGames();
+        var f = KeepsRomsNextToTables(server, pinmame: true);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(File.Exists(Path.Combine(f.Roms, "afm_113b.zip")));
+        Has(f, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        Directory.Move(f.PinMame, f.PinMame + "-away");
+        await f.PassAsync(LibraryVPin.Follower, 1, "again");
+        Directory.Move(f.PinMame + "-away", f.PinMame);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")));
+    }
+
+    [Fact]
+    public async Task A_relative_PinMAMEPath_is_a_folder_PinBot_cannot_look_into()
+    {
+        var server = await TwoGames();
+        var f = KeepsRomsNextToTables(server, setups: (tables, _) => [new(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), new Version(10, 9), null, true, null, "", [tables], "PinMAMEPath is relative")]);
+        Has(f, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")));
+    }
+
+    [Fact]
+    public async Task A_table_the_curator_moves_keeps_what_is_known_of_it()
+    {
+        var (server, c) = await Games(("AFM/AFM.vpx", "afm_113b"), ("MM/MM.vpx", "mm_109c"));
+        var f = KeepsRomsNextToTables(server, pinmame: true, setups: (t, pm) => [Plugin(t, pm), Plugin(t, pm + "-B")]);
+        f.Put("AFM/AFM.vpx", "table afm_113b");
+        f.Uses("AFM/AFM.vpx", "afm_113"); // another ROM than the curator's
+        f.Worker.SetHeldRoms([]);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")));
+        Directory.CreateDirectory(c.At("Bally"));
+        File.Move(c.At("AFM/AFM.vpx"), c.At("Bally/AFM.vpx"));
+        c.Uses("Bally/AFM.vpx", "afm_113b");
+        await c.PassAsync(LibraryVPin.Curator, 1);
+        if (server.Published!.List.Number == 1) await c.PassAsync(LibraryVPin.Curator, 1, note: server.Reports[^1].Confirm);
+        await f.PassAsync(LibraryVPin.Follower, 2);
+        Assert.NotNull(f.Read("Bally/AFM.vpx"));
+        Assert.False(Directory.Exists(f.At("Bally/pinmame")));
+    }
+
+    [Fact]
+    public async Task With_an_old_VPX_beside_the_new_one_a_ROM_next_to_its_table_still_follows_the_curators()
+    {
+        var (server, c) = await Games(("AFM/AFM.vpx", "afm_113b"), ("MM/MM.vpx", "mm_109c"));
+        var f = KeepsRomsNextToTables(server, setups: (t, pm) => [Plugin(t, pm) with { TableDirs = [] },
+            new(new VpxLaunch(@"C:\vpx\VPinballX8.exe"), new Version(10, 8), null, false, null, "", [], "too old")]);
+        f.Worker.SetHeldRoms([]);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", f.Read("AFM/pinmame/roms/afm_113b.zip"));
+        f.Uses("AFM/AFM.vpx", "afm_113b");
+        File.WriteAllText(Path.Combine(c.Roms, "afm_113b.zip"), "rom fixed");
+        await c.PassAsync(LibraryVPin.Curator, 1);
+        await f.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("rom fixed", f.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(0, server.Reports[^1].RomMissing);
+    }
+
+    [Fact]
+    public async Task A_competition_and_a_download_that_stops_only_delay_the_ROM()
+    {
+        var server = await TwoGames();
+        var f = KeepsRomsNextToTables(server);
+        Has(f, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        f.Worker.SetHeldRoms(["afm_113b"]);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")));
+        // the competition is over, and the download stops after the folder was made
+        f.Worker.SetHeldRoms([]);
+        var files = server.Files.ToDictionary();
+        server.Files.Remove(server.Files.First(x => System.Text.Encoding.UTF8.GetString(x.Value) == "rom afm_113b").Key);
+        await f.PassAsync(LibraryVPin.Follower, 1, "again");
+        Assert.Null(f.Read("AFM/pinmame/roms/afm_113b.zip"));
+        server.Files = files;
+        f.Worker.TakeTableChanges();
+        await f.PassAsync(LibraryVPin.Follower, 1, "and again");
+        Assert.Equal("rom afm_113b", f.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Single(f.Worker.TakeTableChanges()); // the watcher hears where its scores go now
+    }
+
+    [Fact]
+    public async Task A_new_games_ROM_goes_next_to_its_table_on_a_VPin_that_keeps_all_its_ROMs_that_way()
+    {
+        var server = await TwoGames();
+        var follower = KeepsRomsNextToTables(server);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", follower.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(new LibraryReport(1, Same: 2, Added: 1), server.Reports[^1]);
+        var downloads = server.Downloads;
+        await follower.PassAsync(LibraryVPin.Follower, 1, "again");
+        Assert.Equal(downloads, server.Downloads); // nothing more to do
+
+        // the table came earlier, without its ROM (it said "Failed to start emulation"): it gets the ROM alone
+        var broken = KeepsRomsNextToTables(server);
+        Has(broken, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        await broken.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", broken.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(new LibraryReport(1, Same: 2), server.Reports[^1]);
+        Assert.Equal(1, server.Downloads - downloads);
+    }
+
+    /// <summary>Every doubt leaves the table where it is: a pinmame folder next to it would hide the scores it has elsewhere.</summary>
+    [Theory]
+    [InlineData("nothing here shows where it keeps ROMs")]
+    [InlineData("it is there and was not looked at yet")]
+    [InlineData("its scores are there")]
+    [InlineData("its scores are there, with an NVOffset")]
+    [InlineData("its ROM is there")]
+    [InlineData("scores of the ROM it uses here are there")]
+    [InlineData("it was played")]
+    [InlineData("another table is in its folder")]
+    public async Task No_pinmame_folder_is_made_next_to_a_table_in_any_doubt(string why)
+    {
+        var server = await TwoGames();
+        var f = why.StartsWith("nothing") ? new VPin(server, pinmame: false, plugin: true) : KeepsRomsNextToTables(server);
+        void Shared(string file)
+        {
+            var path = Path.Combine(f.PinMame, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "x");
+        }
+        void Knows(RomSource source, string rom)
+        {
+            f.Put("AFM/AFM.vpx", "table afm_113b");
+            f.Known.Add(new TableInfo(f.At("AFM/AFM.vpx"), rom, source, [rom, "afm_113b"], "", null, NvState.Ambiguous, [], false, null));
+            f.Worker.SetHeldRoms([]); // no competition
+        }
+        switch (why)
+        {
+            case "it is there and was not looked at yet": f.Put("AFM/AFM.vpx", "table afm_113b"); break;
+            case "its scores are there": Shared(@"nvram\afm_113b.nv"); break;
+            case "its scores are there, with an NVOffset": Shared(@"nvram\afm_113b v2.nv"); break;
+            case "its ROM is there": Shared(@"nvram\other.nv"); File.WriteAllText(Path.Combine(f.PinMame, "nvram", "afm_113b.zip"), "x"); break;
+            case "scores of the ROM it uses here are there": Knows(RomSource.Script, "afm_113"); Shared(@"nvram\afm_113.nv"); break;
+            case "it was played": Knows(RomSource.Observed, "afm_113b"); break;
+            case "another table is in its folder": f.Put("AFM/The member's own.vpx", "own"); break;
+        }
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")), why);
+        Assert.True(server.Reports[^1].RomMissing > 0);
+    }
+
+    [Fact]
+    public async Task Tables_of_a_PinMAME_folder_that_is_away_for_a_moment_stay_with_it()
+    {
+        var server = await TwoGames();
+        var f = new VPin(server, plugin: true);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.True(File.Exists(Path.Combine(f.Roms, "afm_113b.zip")));
+        Directory.Move(f.PinMame, f.PinMame + "-away");
+        await f.PassAsync(LibraryVPin.Follower, 1, "again");
+        Directory.Move(f.PinMame + "-away", f.PinMame);
+        Assert.False(Directory.Exists(f.At("AFM/pinmame")) || Directory.Exists(f.At("MM/pinmame")));
+    }
+
+    [Fact]
+    public async Task Two_library_tables_in_one_folder_get_no_pinmame_folder_there()
+    {
+        var server = await TwoGames("Bally/AFM.vpx", "Bally/MM.vpx");
+        var f = new VPin(server, pinmame: false, plugin: true);
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(f.At("Bally/pinmame")));
+        Assert.Equal(2, server.Reports[^1].RomMissing);
+    }
+
+    [Fact]
+    public void Next_to_its_table_needs_the_plugin_everywhere_a_drive_that_is_there_and_no_scores_with_another_VPX()
+    {
+        var root = TestData.TempDir();
+        var hash = new string('a', 64);
+        LibraryTable Table(string n) => new(n, [new(LibraryRoles.Table, $"{n}/{n}.vpx", 1, hash), new(LibraryRoles.Rom, n.ToLowerInvariant() + ".zip", 1, hash)]);
+        var list = new LibraryList([Table("New"), Table("Old")]);
+        Directory.CreateDirectory(Path.Combine(root, "Old", "pinmame", "roms"));
+        File.WriteAllText(Path.Combine(root, "Old", "Old.vpx"), "");
+        VpxSetup Setup(string pm, bool plugin = true, Version? version = null, bool claims = true) => new(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), version ?? new(10, 9), null, plugin,
+            Path.Combine(pm, "nvram"), "test", claims ? [root] : [], null, pm, Path.Combine(pm, "roms"));
+        PinMamePlace? At(params VpxSetup[] setups) => PinMameFolders.NextToTable(list, list.Tables[0], root, new([], [root], [], [], SetupList: [.. setups]), [], new());
+        string a = Path.Combine(root, "A"), b = Path.Combine(root, "B");
+
+        Assert.Equal(new PinMamePlace(Path.Combine(root, "New", "pinmame", "roms"), Path.Combine(root, "New", "pinmame", "altcolor"), Own: true), At(Setup(a), Setup(b)));
+        Assert.NotNull(At(Setup(a), Setup(b, plugin: false, version: new(10, 8)))); // too old: PinBot has nothing to do with it
+        Assert.Null(At(Setup(a), Setup(b, plugin: false))); // would never look next to the table
+        Assert.Null(At(Setup(a), Setup(b, plugin: false, claims: false)));
+        Assert.Null(At());
+        var gone = Enumerable.Range('D', 23).Select(c => (char)c + @":\").First(d => !Directory.Exists(d));
+        Assert.Null(At(Setup(a), Setup(gone + "PinMAME")));
+        // scores with a VPX whose settings do not name this table folder count too
+        Directory.CreateDirectory(Path.Combine(b, "nvram"));
+        File.WriteAllText(Path.Combine(b, "nvram", "new.nv"), "scores");
+        Assert.Null(At(Setup(a), Setup(b, claims: false)));
+    }
     [Fact]
     public async Task A_table_that_starts_stops_a_download_and_an_upload_which_continue_where_they_stopped()
     {
@@ -871,6 +1152,137 @@ public class LibraryWorkerTests
         // switched to automatic: it gets the table
         await follower.PassAsync(LibraryVPin.Follower, 1, "auto:0");
         Assert.Equal("table B", follower.Read("B.vpx"));
+    }
+
+    [Fact]
+    public async Task A_tables_score_display_layout_comes_with_it_and_never_replaces_the_members_own()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 12; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", "layout 0");
+        curator.Put("T1.nix", "layout 1");
+        curator.Put("T2.nix", "layout 2");
+        curator.Put("frame.nix", "belongs to no table");
+        follower.Put("T1.vpx", "table 1");
+        follower.Put("T1.nix", "the member's own");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+
+        // apart from the files a PinBot from before this knows: that one would refuse the whole list
+        var list = LibraryList.Parse(server.Published!.List.List)!;
+        Assert.Null(LibraryCheck.ListProblem(list));
+        Assert.All(list.Tables.SelectMany(t => t.Files), f => Assert.Equal(LibraryRoles.Table, f.Role));
+        Assert.Equal(["T0.nix", "T1.nix", "T2.nix"], list.Tables.Select(t => t.Display).OfType<LibraryFile>().Select(f => f.Place));
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(("layout 0", "the member's own", "layout 2"), (follower.Read("T0.nix"), follower.Read("T1.nix"), follower.Read("T2.nix")));
+        Assert.Equal(new LibraryReport(1, Same: 12, Added: 11), server.Reports[^1]); // a layout of their own makes no table theirs
+
+        // the curator changes one, drops one, adds one, and moves two tables with theirs
+        curator.Put("T0.nix", "layout 0, version 2");
+        File.Delete(curator.At("T2.nix"));
+        curator.Put("T3.nix", "layout 3");
+        Directory.CreateDirectory(curator.At("S"));
+        foreach (var f in new[] { "T0.vpx", "T0.nix", "T1.vpx", "T1.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(("layout 0, version 2", "the member's own", null, "layout 3"),
+            (follower.Read("S/T0.nix"), follower.Read("S/T1.nix"), follower.Read("T2.nix"), follower.Read("T3.nix")));
+        Assert.Equal((null, null), (follower.Read("T0.nix"), follower.Read("T1.nix")));
+
+        // one the member edited is theirs from then on
+        follower.Put("T3.nix", "edited by the member");
+        curator.Put("T3.nix", "layout 3, version 2");
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal("edited by the member", follower.Read("T3.nix"));
+        Assert.Equal(new LibraryReport(3, Same: 12), server.Reports[^1]);
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_score_display_layout_waits_for_the_members_yes()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("T.vpx", "table");
+        follower.Put("T.vpx", "table");
+        curator.Put("T.nix", "layout");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:0");
+        Assert.Null(follower.Read("T.nix"));
+        Assert.Equal(1, server.Reports[^1].Waiting);
+        server.Installs.Add(new LibraryInstall(9, LibraryInstallModes.Changes, [], 1));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:1");
+        Assert.Equal("layout", follower.Read("T.nix"));
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_table_that_only_moved_with_its_layout_is_not_called_updated()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 8; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", "layout");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Directory.CreateDirectory(curator.At("S"));
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        server.Installs.Add(new LibraryInstall(9, LibraryInstallModes.Changes, [], 2));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "manual:1");
+        Assert.Equal(("layout", null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
+        Assert.Equal(new LibraryReport(2, Same: 8), server.Reports[^1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_leaves_a_score_display_layout_the_member_changed_since(bool replacedOne)
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        curator.Put("A.nix", "layout A");
+        if (replacedOne)
+        {
+            // the library's first layout is there already, so the yes replaces it and keeps a backup
+            var saidYes = server.Installs.ToList();
+            server.Installs.Clear();
+            follower.Put("A.nix", "layout A");
+            follower.Put("A.vpx", "the curator's A.vpx");
+            await curator.PassAsync(LibraryVPin.Curator, 1);
+            await follower.PassAsync(LibraryVPin.Follower, 2, "auto:0");
+            follower.Put("A.vpx", "the member's own A.vpx");
+            curator.Put("A.nix", "layout A, version 2");
+            server.Installs.AddRange(saidYes);
+            await curator.PassAsync(LibraryVPin.Curator, 2);
+        }
+        else await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, replacedOne ? 3 : 2, "auto:1");
+        Assert.Equal(replacedOne ? "layout A, version 2" : "layout A", follower.Read("A.nix"));
+
+        follower.Put("A.nix", "edited by the member");
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, replacedOne ? 3 : 2, "auto:9");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(("the member's own A.vpx", "edited by the member"), (follower.Read("A.vpx"), follower.Read("A.nix")));
+    }
+
+    [Fact]
+    public async Task Undo_of_the_librarys_version_takes_its_score_display_layout_back_too()
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        curator.Put("A.nix", "layout A");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:1");
+        Assert.Equal("layout A", follower.Read("A.nix"));
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:9");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(("the member's own A.vpx", null), (follower.Read("A.vpx"), follower.Read("A.nix")));
     }
 
     [Fact]
