@@ -48,18 +48,7 @@ public static class Interactions
             { "type": 1, "name": "end", "description": "End a competition early (one you started; managers: any)",
               "options": [ { "type": 4, "name": "competition", "description": "Which competition to end", "required": true, "autocomplete": true } ] },
             { "type": 1, "name": "pair", "description": "Connect your VPin: get pinbot.exe and a one-time pairing line" },
-            { "type": 1, "name": "updates", "description": "Whether PinBot shares the tables, POVs, settings and script fixes you change (leave empty to see)",
-              "options": [
-                { "type": 3, "name": "share", "description": "When to share tables you install or update", "required": false,
-                  "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
-                               { "name": "Never share, don't ask", "value": "never" } ] },
-                { "type": 3, "name": "povs", "description": "When to share a table's view (POV), options and volume you change", "required": false,
-                  "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
-                               { "name": "Never share, don't ask", "value": "never" } ] },
-                { "type": 3, "name": "fixes", "description": "When to share a table's script you change (a fix)", "required": false,
-                  "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
-                               { "name": "Never share, don't ask", "value": "never" } ] } ] },
-            { "type": 2, "name": "utils", "description": "Tools for your VPin: the table library, volume and Visual Pinball updates",
+            { "type": 2, "name": "utils", "description": "Your VPin's setup: the table library, volume, Visual Pinball, and what you share",
               "options": [
                 { "type": 1, "name": "library", "description": "The community's table library: follow it, or see how your VPin compares (leave empty to see)",
                   "options": [
@@ -70,7 +59,18 @@ public static class Interactions
                   "options": [
                     { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
                     { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
-                { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" } ] },
+                { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" },
+                { "type": 1, "name": "updates", "description": "Whether PinBot shares the tables, POVs, settings and script fixes you change (leave empty to see)",
+                  "options": [
+                    { "type": 3, "name": "share", "description": "When to share tables you install or update", "required": false,
+                      "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
+                                   { "name": "Never share, don't ask", "value": "never" } ] },
+                    { "type": 3, "name": "povs", "description": "When to share a table's view (POV), options and volume you change", "required": false,
+                      "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
+                                   { "name": "Never share, don't ask", "value": "never" } ] },
+                    { "type": 3, "name": "fixes", "description": "When to share a table's script you change (a fix)", "required": false,
+                      "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
+                                   { "name": "Never share, don't ask", "value": "never" } ] } ] } ] },
             { "type": 1, "name": "help", "description": "How PinBot works (only you see it)" }
           ]
         },
@@ -569,7 +569,7 @@ public static class Interactions
     }
 
     /// <summary>
-    /// /pinbot updates [share]: whether the tables a member installs or updates are shared in the updates channel. Ask
+    /// /pinbot utils updates [share]: whether the tables a member installs or updates are shared in the updates channel. Ask
     /// (the default) sends a DM with each change; always shares without asking; never neither asks nor shares.
     /// </summary>
     static async Task<IResult> UpdatesAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, Caller caller)

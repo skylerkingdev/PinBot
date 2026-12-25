@@ -62,7 +62,7 @@ public class VolumeTests
 
         Assert.Contains("own volume from now on", await Say(s, "u1", "OFF"));
         Assert.Null((await Poll(cab)).Level);
-        Assert.Contains("asked each time", (await AskAsync(s, Command("updates", userId: "u1")))["content"]!.GetValue<string>()); // their other choices are as before
+        Assert.Contains("asked each time", (await AskAsync(s, Command("utils updates", userId: "u1")))["content"]!.GetValue<string>()); // their other choices are as before
     }
 
     [Fact]

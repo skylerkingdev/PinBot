@@ -164,7 +164,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
             **Share your setup**
             • Install a table, change its view (POV) or settings, or fix its script, and PinBot asks you in a DM whether to share it (tables in <#{updatesChannel}>), with the exact VPS links.
             • **Use this POV** / **Use this fix** under a post installs it on your VPin if it has exactly that table, with an **Undo**. Read a fix before you install it: a script runs on your PC.
-            • `/pinbot updates`: share always, never, or ask me (tables, POVs with settings, and fixes separately).
+            • `/pinbot utils updates`: share always, never, or ask me (tables, POVs with settings, and fixes separately).
             """)}
             """;
         return new JsonObject

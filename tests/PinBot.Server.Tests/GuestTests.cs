@@ -99,7 +99,7 @@ public class AdminCommandTests
         var utils = options.Single(o => o!["name"]!.GetValue<string>() == "utils")!;
         Assert.Equal(2, utils["type"]!.GetValue<int>()); // a group
         string[] tools = [.. utils["options"]!.AsArray().Select(o => o!["name"]!.GetValue<string>())];
-        Assert.Equal(["library", "volume", "vpx"], tools);
+        Assert.Equal(["library", "volume", "vpx", "updates"], tools);
         Assert.All(utils["options"]!.AsArray(), o => Assert.Equal(1, o!["type"]!.GetValue<int>()));
         Assert.DoesNotContain(options, o => tools.Contains(o!["name"]!.GetValue<string>())); // in one place only
     }

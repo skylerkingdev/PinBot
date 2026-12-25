@@ -70,13 +70,13 @@ that setting then follows the curator again until you change it.
 
 ## Settings
 
-`/pinbot updates` (only you see the reply) shows your three settings and your recent changes with what became of each.
+`/pinbot utils updates` (only you see the reply) shows your three settings and your recent changes with what became of each.
 Change them with:
 
 ```
-/pinbot updates share:<ask|always|never>   tables you install or update
-/pinbot updates povs:<ask|always|never>    views, options and volume you change
-/pinbot updates fixes:<ask|always|never>   scripts you change
+/pinbot utils updates share:<ask|always|never>   tables you install or update
+/pinbot utils updates povs:<ask|always|never>    views, options and volume you change
+/pinbot utils updates fixes:<ask|always|never>   scripts you change
 ```
 
 It also lets you correct the VPS links of a post you already shared: pick the post, then the right entries.
