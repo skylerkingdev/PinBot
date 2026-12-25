@@ -102,6 +102,21 @@ public class HardeningTests
         Assert.True(health.ContainsKey("release")); // null in a development build; the release number in a release
     }
 
+    /// <summary>An answer that is not even Discord's (a proxy's page): the commands are sent again later, not given up on.</summary>
+    [Fact]
+    public async Task Registering_the_commands_outlives_an_answer_that_can_not_be_read()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        s.Discord!.RegisterFailure = new System.Text.Json.JsonException("'<' is an invalid start of a value");
+        var background = Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<DiscordBackground>(s.Service<IServiceProvider>());
+        using var stop = new CancellationTokenSource();
+        var registering = background.RegisterCommandsAsync(stop.Token);
+        Assert.Equal(1, s.Discord.Registrations);
+        Assert.False(registering.IsCompleted); // waiting to try again
+        stop.Cancel();
+        await registering;
+    }
+
     [Fact]
     public void Background_loops_pause_after_a_failure()
     {

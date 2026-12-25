@@ -353,11 +353,30 @@ public class DiscordInteractionTests
     public async Task Status_lists_running_competitions_with_leaders()
     {
         await using var s = await SetupAsync();
-        Assert.Contains("No competitions running", (await AskAsync(s, Command("status")))["content"]!.GetValue<string>());
+        Assert.Contains("No competitions running", FakeDiscord.Body(await AskAsync(s, Command("status"))));
         await AskAsync(s, Command("start", [Opt("game", "afm_113b")]));
-        var status = (await AskAsync(s, Command("status")))["content"]!.GetValue<string>();
+        var status = FakeDiscord.Body(await AskAsync(s, Command("status")));
         Assert.Contains("#1 Attack from Mars", status);
         Assert.Contains("no scores yet", status);
+    }
+
+    /// <summary>Discord refuses an answer that is too long, and then the member gets none: whole lines are left out and counted.</summary>
+    [Fact]
+    public async Task Status_with_more_than_fits_a_message_is_cut_at_whole_lines()
+    {
+        await using var s = await SetupAsync();
+        Assert.Equal(120, await s.CountAsync("""
+            WITH added AS (INSERT INTO cabinet (id, name, credential_hash, paired_at_utc)
+                           SELECT 'long-' || i, 'A cabinet with quite a long name ' || i, 'hash-' || i, now() FROM generate_series(1, 120) i RETURNING 1)
+            SELECT count(*) FROM added
+            """));
+        var data = await AskAsync(s, Command("status"));
+        Assert.True(IsEphemeral(data));
+        var status = FakeDiscord.Body(data);
+        Assert.InRange(status.Length, 2001, 4096);
+        Assert.StartsWith("No competitions running", status);
+        Assert.Matches(@"\n_…and \d+ more lines_$", status);
+        Assert.All(status.Split('\n').Where(l => l.Contains("quite a long name")), l => Assert.Contains("version not reported yet", l));
     }
 }
 
@@ -388,6 +407,13 @@ public class DiscordMembersAndLeaderboardTests
         var body = FakeDiscord.Body(Assert.Single(s.Discord.Messages.Values).Message);
         Assert.Contains("🥇 **Alex**: 1,033,239,240", body);
         Assert.Contains("🥈 **Avery**: 900,000,000", body);
+
+        // Avery leaves: the score stays, under the initials it was played with, and never as a bare Discord id
+        s.Discord.Members = [.. s.Discord.Members.Where(m => m.UserId != "u2")];
+        await sync.RunOnceAsync();
+        Assert.Equal(["Alex | [SKY]", "AVK"], (await s.LeaderboardAsync(1)).Select(r => r.DisplayName));
+        await publisher.RunOnceAsync();
+        Assert.Contains("🥈 **AVK**: 900,000,000", FakeDiscord.Body(Assert.Single(s.Discord.Cards)));
     }
 
     [Fact]

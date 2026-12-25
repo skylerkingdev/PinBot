@@ -55,7 +55,14 @@ public sealed class FakeDiscord : IDiscordApi
     public Task<IReadOnlyList<DiscordMember>> ListMembersAsync(string guildId, CancellationToken ct = default) =>
         RefuseMembers ? throw new DiscordRestException(HttpStatusCode.Forbidden, "Missing Access") : Task.FromResult<IReadOnlyList<DiscordMember>>(Members);
 
-    public Task RegisterGuildCommandsAsync(string applicationId, string guildId, JsonArray commands, CancellationToken ct = default) => Task.CompletedTask;
+    public Exception? RegisterFailure { get; set; }
+    public int Registrations { get; private set; }
+
+    public Task RegisterGuildCommandsAsync(string applicationId, string guildId, JsonArray commands, CancellationToken ct = default)
+    {
+        Registrations++;
+        return RegisterFailure is { } ex ? Task.FromException(ex) : Task.CompletedTask;
+    }
 
     /// <summary>Leaderboard cards (embeds) and plain notices (lead, pass and end messages).</summary>
     public List<JsonObject> Cards => Messages.Values.Where(m => m.Message["embeds"] is not null).Select(m => m.Message).ToList();
