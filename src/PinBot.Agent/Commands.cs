@@ -441,7 +441,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // the frame of /pinbot utils frame: VPX draws its score display as it did before
         try
         {
-            ScoreFrame.Apply(false, asked: true, inst.Setups, () => !SessionWatcher.VpxRunning());
+            if (ScoreFrame.Apply(false, asked: true, inst.Setups, () => !SessionWatcher.VpxRunning()) is null)
+                Log.Warn("Visual Pinball was opened, so the frame around the score display stays: empty LayoutFolder under [Plugin.Nixie] in its settings to remove it.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException) { Log.Warn($"The frame around the score display could not be taken away: {ex.Message}"); }
         LocalState.Update(s => { (s.Frame, s.FrameState) = (null, null); });

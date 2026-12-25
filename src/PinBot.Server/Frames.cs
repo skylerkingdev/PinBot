@@ -59,10 +59,10 @@ public static class Frames
         return v switch
         {
             { FrameOn: null } => $"{cab}: off.",
-            { FrameState: null } => $"â³ {cab}: turned {(v.FrameOn == true ? "on" : "off")} when no table is running. PinBot DMs you when it is done.",
-            { FrameState: "on" } => $"âœ… {cab}: on.",
+            { FrameState: null } => $"⏳ {cab}: turned {(v.FrameOn == true ? "on" : "off")} when no table is running. PinBot DMs you when it is done.",
+            { FrameState: "on" } => $"✅ {cab}: on.",
             { FrameState: "off" } => $"{cab}: off.",
-            _ => $"âš ï¸ {cab}: not turned {(v.FrameOn == true ? "on" : "off")}, because {Interactions.Md(v.FrameState)}.",
+            _ => $"⚠️ {cab}: not turned {(v.FrameOn == true ? "on" : "off")}, because {Interactions.Md(v.FrameState)}.",
         };
     }
 
@@ -105,7 +105,7 @@ public static class Frames
         {
             var text = v.FrameState switch
             {
-                "on" => $"ðŸ–¼ï¸ **{Interactions.Md(v.Name)}** now has a frame around the score display of its dot matrix games. Turn it off again with `/pinbot utils frame`.",
+                "on" => $"🖼️ **{Interactions.Md(v.Name)}** now has a frame around the score display of its dot matrix games. Turn it off again with `/pinbot utils frame`.",
                 "off" => $"**{Interactions.Md(v.Name)}** no longer has the frame around its score display.",
                 _ => Line(v),
             };

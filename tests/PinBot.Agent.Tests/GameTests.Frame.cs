@@ -95,6 +95,39 @@ public sealed partial class GameTests
         Assert.Equal(new FrameReport(6, "on"), server.Frames[^1]);
     }
 
+    [Fact]
+    public async Task A_frame_that_is_on_stays_on_when_it_cant_be_looked_after()
+    {
+        var (r, server, ini, layouts) = FrameRig();
+        server.Frame = new(5, true);
+        await AskAndDo(r, server);
+        await r.Step();
+        File.WriteAllText(ini, File.ReadAllText(ini).Replace("ScoreViewHeight = 1080", "ScoreViewHeight = 300"));
+        Directory.Delete(layouts, recursive: true);
+        await AskAndDo(r, server);
+        await r.Step();
+        Assert.Equal("on", LocalState.Load().FrameState);
+        Assert.Equal(ScoreFrame.Folder, LayoutFolder(ini));
+    }
+
+    [Fact]
+    public async Task Off_does_not_open_a_settings_file_that_is_not_ours_to_change()
+    {
+        var (r, server, ini, _) = FrameRig();
+        File.WriteAllBytes(ini, [.. File.ReadAllBytes(ini), (byte)';', 0xE4, (byte)'\n']); // Latin-1
+        var before = File.ReadAllBytes(ini);
+        server.Frame = new(5, true);
+        await AskAndDo(r, server);
+        await r.Step();
+        Assert.Contains("UTF-8", server.Frames[^1]!.State);
+        server.Frame = new(6, false);
+        await AskAndDo(r, server);
+        await r.Step();
+        Assert.Equal(new FrameReport(6, "off"), server.Frames[^1]);
+        Assert.Equal(before, File.ReadAllBytes(ini));
+        Assert.False(Directory.Exists(ScoreFrame.Folder));
+    }
+
     [Theory]
     [InlineData("[ScoreView]\nScoreViewWidth=1920\nScoreViewHeight=1080", null)]
     [InlineData("[ScoreView]\nScoreViewWidth=1280\nScoreViewHeight=1024", null)]

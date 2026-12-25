@@ -31,18 +31,30 @@ public sealed partial class SessionWatcher
     {
         if (!_frameLook || !Quiet || !NoVpx()) return;
         _frameLook = false;
+        try { if (!FrameLooked()) _frameLook = true; }
+        catch (IOException ex) { _frameLook = true; Log.Warn($"[frame] tried again shortly: {ex.Message}"); } // PinBot's own state file
+    }
+
+    bool FrameLooked()
+    {
         var s = LocalState.Load();
         // done once when asked; after that only a frame that is on is looked after
-        if (s.Frame is not { } wish || s.FrameState is not (null or ScoreFrame.On)) return;
+        if (s.Frame is not { } wish || s.FrameState is not (null or ScoreFrame.On)) return true;
         string? became;
         try { became = ScoreFrame.Apply(wish.On, asked: s.FrameState is null, inst.Setups, NoVpx); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException) { became = ex.Message; }
-        if (became is null) { _frameLook = true; return; } // a VPX opened this moment
-        if (became == s.FrameState) return;
+        catch (DecoderFallbackException) { became = "VPX's settings file is not UTF-8 text"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { became = ex.Message; }
+        if (became is null) return false; // a VPX opened this moment
+        if (became == s.FrameState) return true;
+        if (became is ScoreFrame.On or ScoreFrame.Off) Log.Good($"[frame] the frame around the score display is {became}");
+        else
+        {
+            Log.Warn($"[frame] not changed: {became}");
+            if (s.FrameState is not null) return true; // it is on all the same: looked at again after the next game
+        }
         LocalState.Update(x => { if (x.Frame?.Id != wish.Id) return false; x.FrameState = became; return true; });
         _inventorySent = _inventoryAsked = false; // the server hears it with the tables, at once: somebody waits for it
         _inventoryNotBefore = DateTime.MinValue;
-        if (became is ScoreFrame.On or ScoreFrame.Off) Log.Good($"[frame] the frame around the score display is {became}");
-        else Log.Warn($"[frame] not changed: {became}");
+        return true;
     }
 }

@@ -29,6 +29,8 @@ public static partial class ScoreFrame
     static List<VpxSetup> WithSettings(IEnumerable<VpxSetup> setups) =>
         [.. setups.Where(s => s.Version is not null && !s.TooOld && s.IniPath is { } ini && File.Exists(ini)).DistinctBy(s => s.IniPath, StringComparer.OrdinalIgnoreCase)];
 
+    static bool Named(VpxSetup s) => IsOurs(IniFile.Read(s.IniPath!)?.Get(Section, Key));
+
     /// <summary>
     /// Turns the frame on or off when <paramref name="asked"/>, else keeps one that is on up to date (VPX may have been
     /// updated since; taken out of VPX's settings by hand, it stays off). Returns how it is now:
@@ -40,14 +42,13 @@ public static partial class ScoreFrame
         if (!noVpx()) return null;
         if (!wanted)
         {
-            foreach (var s in here) IniFile.Change(s.IniPath!, text => IsOurs(IniFile.Parse(text).Get(Section, Key)) ? WithFolder(text, "") : null);
+            foreach (var s in here.Where(Named)) IniFile.Change(s.IniPath!, text => WithFolder(text, ""));
             if (Directory.Exists(Folder)) Directory.Delete(Folder, recursive: true);
             return Off;
         }
-        if (!asked && here.Count == 0) return On; // its drive is away: as it was
-        if (!asked && !here.Any(s => IsOurs(IniFile.Read(s.IniPath!)?.Get(Section, Key)))) return Off;
+        if (!asked && here.TrueForAll(s => IniFile.Read(s.IniPath!) is not null and var ini && !IsOurs(ini.Get(Section, Key)))) return here.Count == 0 ? On : Off; // none: its drive is away
         if (here.Count == 0) return "PinBot found no VPX 10.9 that has been started once";
-        foreach (var s in here)
+        foreach (var s in asked ? here : [])
             if (Problem(IniFile.Read(s.IniPath!)) is { } problem) return problem;
         var layouts = LayoutsOf(here[0]);
         if (!Directory.Exists(layouts)) return "its VPX has no score display layouts to put a frame around";
