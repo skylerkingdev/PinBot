@@ -269,7 +269,14 @@ public sealed record FolderPick(string? Dir, string? Problem, IReadOnlyList<stri
 
 /// <summary>Where the PinMAME that runs a table looks for ROMs and for colour files (docs/LIBRARY.md).</summary>
 /// <param name="Own">the table's own <c>pinmame</c> folder, which is not there yet: a follower makes it with the ROM</param>
-public sealed record PinMamePlace(string RomsDir, string AltColorDir, bool Own = false);
+/// <param name="Elsewhere">with <paramref name="Own"/>, when this VPin has PinMAME folders but no single one is certain:
+/// those ROM and NVRAM folders. A game that is already in one of them stays there, so then this is not its place</param>
+public sealed record PinMamePlace(string RomsDir, string AltColorDir, bool Own = false, IReadOnlyList<string>? Elsewhere = null)
+{
+    /// <summary>Whether this VPin already has that ROM, or scores of it, in another folder PinMAME may use.</summary>
+    public bool HasElsewhere(string rom) =>
+        Elsewhere?.Any(d => File.Exists(Path.Combine(d, rom + ".zip")) || File.Exists(Path.Combine(d, rom + ".nv"))) == true;
+}
 
 public static class PinMameFolders
 {
@@ -283,11 +290,35 @@ public static class PinMameFolders
     /// their own, so that is
     /// the place (<see cref="PinMamePlace.Own"/>), and a follower makes it. A setup that has a PinMAME folder keeps
     /// using it: a new folder next to a table would take that table away from the scores and settings it has there.
+    /// When the PinMAME folders of the setups here disagree, or the one they name is gone, see <see cref="OwnFolder"/>.
     /// </summary>
     public static PinMamePlace? For(string vpxPath, Discovery.Installations inst)
     {
         var setups = inst.Setups.Where(s => s.Claims(vpxPath)).ToList();
         if (setups.Count == 0) setups = inst.Setups.ToList();
+        return Certain(vpxPath, setups, inst) ?? OwnFolder(vpxPath, setups, inst);
+    }
+
+    /// <summary>
+    /// The way out when no PinMAME folder is certain: VPX 10.9's plugin looks in a table's own <c>pinmame</c> folder
+    /// before anything else, so when every setup here uses the plugin, a ROM works there whatever they fall back to.
+    /// Only for a table alone in its folder (the pinmame folder counts for every table next to it), and only for a game
+    /// this VPin has nowhere else (<see cref="PinMamePlace.HasElsewhere"/>), so no table leaves its scores behind. A
+    /// folder PinBot can't look into (a relative PinMAMEPath, settings it can't read) keeps it "not sure".
+    /// </summary>
+    static PinMamePlace? OwnFolder(string vpxPath, List<Discovery.VpxSetup> setups, Discovery.Installations inst)
+    {
+        if (setups.Count == 0 || Path.GetDirectoryName(vpxPath) is not { } dir) return null;
+        if (!setups.All(s => s.UsesPlugin && (s.NoPinMame || s.PinMameDir is not null || s.NvramDir is not null))) return null;
+        if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.vpx").Any(f => !Path.GetFileName(f).Equals(Path.GetFileName(vpxPath), StringComparison.OrdinalIgnoreCase)))
+            return null;
+        var elsewhere = setups.SelectMany(s => new[] { s.RomsDir, s.NvramDir, s.PinMameDir is { } p ? Path.Combine(p, "nvram") : null })
+            .Concat([inst.Registration?.RomsDir, inst.Registration?.NvramDir]).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return new(Path.Combine(dir, "pinmame", "roms"), Path.Combine(dir, "pinmame", "altcolor"), Own: true, elsewhere);
+    }
+
+    static PinMamePlace? Certain(string vpxPath, List<Discovery.VpxSetup> setups, Discovery.Installations inst)
+    {
         var places = new List<PinMamePlace>();
         foreach (var s in setups)
         {

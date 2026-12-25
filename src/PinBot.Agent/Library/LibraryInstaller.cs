@@ -351,9 +351,11 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             plan.Place.Add(new Item(ini, iniDest, false));
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
         var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
-        if (shared.Count > 0 && pinmame(plan.Vpx) is not { }) RomMissing++;
+        var where = shared.Count > 0 ? pinmame(plan.Vpx) : null;
+        if (where is not null && shared.Any(f => where.HasElsewhere(f.Role == LibraryRoles.Rom ? Path.GetFileNameWithoutExtension(f.Place) : f.Place.Split('/')[0]))) where = null;
+        if (shared.Count > 0 && where is null) RomMissing++;
         bool kept = false;
-        if (shared.Count > 0 && pinmame(plan.Vpx) is { } pm)
+        if (where is { } pm)
             foreach (var f in shared)
             {
                 var dest = f.Role == LibraryRoles.Rom ? Path.Combine(pm.RomsDir, f.Place) : Path.Combine(pm.AltColorDir, f.Place.Replace('/', '\\'));

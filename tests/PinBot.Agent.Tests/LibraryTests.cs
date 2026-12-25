@@ -804,6 +804,79 @@ public class LibraryWorkerTests
         Assert.Equal(new LibraryReport(1, Same: 1), server.Reports[^1]); // and /pinbot library no longer says a ROM is missing
     }
 
+    /// <summary>
+    /// VPX 10.9 looks in a table's own pinmame folder first, so a new game goes there when no PinMAME folder is certain.
+    /// A game this VPin already has, or a folder with other tables in it, is left alone.
+    /// </summary>
+    [Fact]
+    public async Task A_new_game_gets_a_pinmame_folder_of_its_own_when_no_PinMAME_folder_is_certain()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        curator.Put("AFM/AFM.vpx", "table AFM");
+        curator.Uses("AFM/AFM.vpx", "afm_113b");
+        File.WriteAllText(Path.Combine(curator.Roms, "afm_113b.zip"), "rom afm_113b");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+
+        // PinMAMEPath names a folder that is gone
+        var follower = new VPin(server, pinmame: false, plugin: true);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("rom afm_113b", follower.Read("AFM/pinmame/roms/afm_113b.zip"));
+        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1), server.Reports[^1]);
+        var downloads = server.Downloads;
+        await follower.PassAsync(LibraryVPin.Follower, 1, "again"); // the folder is there now: nothing more to do
+        Assert.Equal(downloads, server.Downloads);
+
+        // scores of that game are in a folder PinMAME may use: the table must not leave them
+        var played = new VPin(server, pinmame: false, plugin: true);
+        Directory.CreateDirectory(Path.Combine(played.PinMame, "nvram"));
+        File.WriteAllText(Path.Combine(played.PinMame, "nvram", "afm_113b.nv"), "scores");
+        await played.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(played.At("AFM/pinmame")));
+        Assert.Equal(new LibraryReport(1, Same: 1, Added: 1, RomMissing: 1), server.Reports[^1]);
+
+        // another table in the same folder would be moved to that pinmame folder too
+        var shared = new VPin(server, pinmame: false, plugin: true);
+        shared.Put("AFM/The member's own.vpx", "own");
+        await shared.PassAsync(LibraryVPin.Follower, 1);
+        Assert.False(Directory.Exists(shared.At("AFM/pinmame")));
+        Assert.Equal(1, server.Reports[^1].RomMissing);
+    }
+
+    [Fact]
+    public void Setups_that_name_different_PinMAME_folders_leave_a_new_table_its_own_and_only_with_the_plugin()
+    {
+        var root = TestData.TempDir();
+        var tables = Path.Combine(root, "Tables");
+        var vpx = Path.Combine(tables, "AFM", "AFM.vpx");
+        VpxSetup Setup(string name, bool plugin = true)
+        {
+            var pm = Path.Combine(root, name);
+            Directory.CreateDirectory(Path.Combine(pm, "roms"));
+            return new(new VpxLaunch(Path.Combine(root, name + ".exe")), new Version(10, 9), null, plugin, Path.Combine(pm, "nvram"), "test", [tables], null, pm, Path.Combine(pm, "roms"));
+        }
+        Installations Here(params VpxSetup[] setups) => new([], [tables], [], [], SetupList: [.. setups]);
+
+        // one folder, or the same one twice, is certain as before
+        Assert.Equal(new PinMamePlace(Path.Combine(root, "A", "roms"), Path.Combine(root, "A", "altcolor")), PinMameFolders.For(vpx, Here(Setup("A"), Setup("A"))));
+
+        var two = Here(Setup("A"), Setup("B"));
+        var place = PinMameFolders.For(vpx, two)!;
+        Assert.True(place.Own);
+        Assert.Equal(Path.Combine(tables, "AFM", "pinmame", "roms"), place.RomsDir);
+        Assert.False(place.HasElsewhere("afm_113b"));
+        File.WriteAllText(Path.Combine(root, "B", "roms", "AFM_113b.zip"), "rom");
+        Assert.True(place.HasElsewhere("afm_113b")); // either folder counts, whatever the case of the name
+
+        // once the folder is there it is simply the table's, for every setup
+        Directory.CreateDirectory(place.RomsDir);
+        Assert.Equal(new PinMamePlace(place.RomsDir, place.AltColorDir), PinMameFolders.For(vpx, two));
+        Directory.Delete(Path.Combine(tables, "AFM", "pinmame"), true);
+
+        // a VPX without the plugin would never look there, and a relative PinMAMEPath can't be looked into
+        Assert.Null(PinMameFolders.For(vpx, Here(Setup("A"), Setup("B", plugin: false))));
+        Assert.Null(PinMameFolders.For(vpx, Here(Setup("A"), Setup("B") with { NvramDir = null, PinMameDir = null, RomsDir = null, Problem = "relative" })));
+    }
     [Fact]
     public async Task A_table_that_starts_stops_a_download_and_an_upload_which_continue_where_they_stopped()
     {
