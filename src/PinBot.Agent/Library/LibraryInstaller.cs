@@ -174,6 +174,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     public Func<string, IEnumerable<string>, bool>? InCompetition { get; init; }
     bool Competing(Plan plan) => InCompetition?.Invoke(plan.Vpx,
         plan.Table.Files.Where(f => f.Role == LibraryRoles.Rom).Select(f => Path.GetFileNameWithoutExtension(f.Place))) == true;
+    /// <summary>A table's own <c>pinmame</c> folder when no other place is certain (<see cref="PinMameFolders.NextToTable"/>), or null.</summary>
+    public Func<LibraryTable, PinMamePlace?>? NextToTable { get; init; }
     /// <summary>Free space left on a drive after a table's files are written, at least.</summary>
     public long KeepFreeBytes { get; init; } = 512L << 20;
 
@@ -351,9 +353,15 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             plan.Place.Add(new Item(ini, iniDest, false));
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
         var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
-        if (shared.Count > 0 && pinmame(plan.Vpx) is not { }) RomMissing++;
+        var where = shared.Count > 0 ? pinmame(plan.Vpx) : null;
+        if (shared.Count > 0 && where is null && NextToTable?.Invoke(t) is { } next)
+        {
+            if (Competing(plan)) _later = true; // its scores stay where they are until the competition is over
+            else where = next;
+        }
+        if (shared.Count > 0 && where is null) RomMissing++;
         bool kept = false;
-        if (shared.Count > 0 && pinmame(plan.Vpx) is { } pm)
+        if (where is { } pm)
             foreach (var f in shared)
             {
                 var dest = f.Role == LibraryRoles.Rom ? Path.Combine(pm.RomsDir, f.Place) : Path.Combine(pm.AltColorDir, f.Place.Replace('/', '\\'));
@@ -364,7 +372,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                     ? LibraryCheck.LinkProblem(tableDir, Path.GetRelativePath(tableDir, folder).Replace('\\', '/') + "/" + f.Place)
                     : LibraryCheck.LinkProblem(folder, f.Place);
                 if (linked is not null) { kept = true; continue; }
-                if (pm.Own && f.Role == LibraryRoles.Rom) plan.OwnRom = dest;
+                // also when an interrupted pass made the folder already: its scores go there from now on
+                if (f.Role == LibraryRoles.Rom && Path.GetDirectoryName(plan.Vpx) is { } own
+                    && pm.RomsDir.Equals(Path.Combine(own, "pinmame", "roms"), StringComparison.OrdinalIgnoreCase)) plan.OwnRom = dest;
                 switch (Look(dest, f))
                 {
                     case Found.Missing: plan.Place.Add(new Item(f, dest, false)); break;
@@ -758,7 +768,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             else if (item.Replace) TableChanged?.Invoke(item.Dest, null);
         }
         // the table got a pinmame folder of its own: that is where its scores go from now on, so it is read again
-        if (plan.OwnRom is { } rom && plan.Place.Any(i => i.Dest == rom))
+        if (plan.OwnRom is { } rom && plan.Place.Any(i => i.Dest == rom && !i.Replace))
         {
             OwnFolders++;
             TableChanged?.Invoke(plan.Vpx, null);

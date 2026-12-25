@@ -619,6 +619,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             {
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 TellSettings = saidYes,
+                NextToTable = t => PinMameFolders.NextToTable(list!, t, dir, inst, tables?.Invoke() ?? [], records),
                 InCompetition = (vpx, roms) => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase)) is { } known
                     ? known.Rom is { } rom && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false)
                     : roms.Any(r => _heldRoms?.Contains(r) == true),
@@ -694,7 +695,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         if (installer.SettingsSet > 0) Log.Info($"[library] settings (view, options, volume) set to the curator's for {Plural.Of(installer.SettingsSet, "table")}");
         if (installer.OwnFolders > 0)
             Log.Info($"[library] {installer.OwnFolders} {(installer.OwnFolders == 1 ? "table has its ROM" : "tables have their ROMs")} in a pinmame folder next to the table: " +
-                     "this VPX has no PinMAME folder of its own, so that is where it looks");
+                     "that is where VPX looks first");
         if (did.Problem is not null) Log.Warn($"[library] {did.Problem}");
         // the server tells the member what is reported as added, updated and removed; the answer to a question told its tables already
         var report = new LibraryReport(signed.Number, counts.ToGet, counts.Differ, counts.Same, did.Problem,
