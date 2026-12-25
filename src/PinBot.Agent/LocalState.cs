@@ -54,6 +54,13 @@ public sealed class LocalState
     /// <summary>Shared setups installed here whose result the server has not taken yet, by their number: sent again, never installed again.</summary>
     public Dictionary<long, Contracts.SetupInstallResult> SetupsDone { get; set; } = [];
 
+    /// <summary>What the member asked for with /pinbot utils frame, and what became of it (null: still to do).</summary>
+    public PinBot.Contracts.FrameWish? Frame { get; set; }
+    public string? FrameState { get; set; }
+
+    /// <summary>The LayoutFolder each VPX settings file had before the frame: put back when it goes.</summary>
+    public Dictionary<string, string> FrameBefore { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public static string Dir => Environment.GetEnvironmentVariable("PINBOT_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PinBot");
 
@@ -68,6 +75,7 @@ public sealed class LocalState
             var s = JsonSerializer.Deserialize<LocalState>(File.ReadAllText(FilePath), Json) ?? new();
             s.Observed = new(s.Observed, StringComparer.OrdinalIgnoreCase);
             s.VolumesToSet = new(s.VolumesToSet, StringComparer.OrdinalIgnoreCase);
+            s.FrameBefore = new(s.FrameBefore, StringComparer.OrdinalIgnoreCase);
             return s;
         }
         catch (JsonException ex)

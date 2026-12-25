@@ -55,9 +55,9 @@ public static class PluginLeftovers
             try
             {
                 // most settings files never had the section: those are not read as text at all (one may not be UTF-8)
-                if (!Mentions(ini) || WithoutSection(ReadText(ini).Text) is null) continue;
+                if (!Mentions(ini) || WithoutSection(IniFile.ReadText(ini).Text) is null) continue;
                 if (!noVpx()) { done = false; continue; }
-                Rewrite(ini, WithoutSection);
+                IniFile.Change(ini, WithoutSection);
                 Log.Info($"[cleanup] removed [{Section}] from {ini}");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
@@ -168,33 +168,5 @@ public static class PluginLeftovers
             if (k == Section.Length) return true;
         }
         return false;
-    }
-
-    static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
-    /// <summary>The file as UTF-8 text (a file that isn't valid UTF-8 is left alone: DecoderFallbackException).</summary>
-    static (string Text, bool Bom) ReadText(string path)
-    {
-        byte[] bytes;
-        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        using (var ms = new MemoryStream()) { fs.CopyTo(ms); bytes = ms.ToArray(); }
-        bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        return (StrictUtf8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)), bom);
-    }
-
-    /// <summary>Writes the changed text in full next to the file, then swaps it in: never a half-written settings file.</summary>
-    static void Rewrite(string path, Func<string, string?> change)
-    {
-        var (text, bom) = ReadText(path);
-        if (change(text) is not { } changed || changed == text) return;
-        var tmp = path + ".pinbot-new";
-        var body = StrictUtf8.GetBytes(changed);
-        File.WriteAllBytes(tmp, bom ? [0xEF, 0xBB, 0xBF, .. body] : body);
-        try { File.Move(tmp, path, overwrite: true); }
-        catch
-        {
-            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            throw;
-        }
     }
 }

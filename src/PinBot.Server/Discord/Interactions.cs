@@ -59,6 +59,7 @@ public static class Interactions
                   "options": [
                     { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
                     { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
+                { "type": 1, "name": "frame", "description": "Put a frame around the score display of your dot matrix games, or take it away" },
                 { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" },
                 { "type": 1, "name": "updates", "description": "Whether PinBot shares the tables, POVs, settings and script fixes you change (leave empty to see)",
                   "options": [
@@ -178,6 +179,14 @@ public static class Interactions
                 return await Library.LibraryCommands.TakeAsync(c, lib, clicker, library, now);
             return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
         }
+        // "On" and "Off" under the answer of /pinbot utils frame
+        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } frame && frame.StartsWith(Frames.Prefix, StringComparison.Ordinal))
+        {
+            var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
+            if (clicker is null) return Results.BadRequest();
+            await using var c = await db.OpenAsync();
+            return await Frames.ButtonAsync(c, frame, clicker, changes);
+        }
         // "Update" and "Undo" of /pinbot utils vpx: under its answer, and Undo on the direct message too
         if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } vpx && vpx.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal))
         {
@@ -231,6 +240,7 @@ public static class Interactions
             (_, "pair") => await PairAsync(conn, caller, now, options, discord),
             (_, "guest") => await GuestAsync(conn, args, caller, now, options, publisher),
             (_, "updates") => await UpdatesAsync(conn, args, caller),
+            (_, "frame") => await Frames.CommandAsync(conn, caller.UserId),
             (_, "vpx") => await VpxUpdates.CommandAsync(conn, caller.UserId, library, now),
             (_, "volume") => await Volumes.CommandAsync(conn, args, caller.UserId, changes),
             _ => Reply("Unknown command.", ephemeral: true),

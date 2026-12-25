@@ -50,7 +50,7 @@ A VPin that follows the library gets the curator's view (POV) and table options 
 
 When you move or rename your table folder, or give each table a folder of its own, PinBot keeps what it learned. It finds each table again by its file name and its ROM. A table on a drive that is unplugged is left alone. If you move a table to another drive while it is in a competition, PinBot cannot be certain the score file there is the one it prepared. It then changes nothing, keeps your own scores in `%LOCALAPPDATA%\PinBot\nvram-kept`, and leaves that one table out. `pinbot status` says so. To put it right, rename the table's `.nv` (so it is not lost) and copy the kept file to its name. The same goes for a copy of a table made during its competition and played on. Moving or renaming on the same drive is followed by itself. PinBot looks in the table folders VPX names and in a `Tables` folder next to VPX, up to three folders deep. A table anywhere else is known after its first game.
 
-PinBot puts nothing into VPX and changes none of its settings. It only watches the folders where PinMAME saves score files. When a table stops, PinMAME saves that table's score file, and PinBot reads it. So every game is read on its own, also when you play one table after another from VPX's own wheel without closing VPX.
+PinBot puts nothing into VPX and changes none of its settings, unless you ask for the [frame](#a-frame-around-the-score-display) or a [VPX update](#updating-vpx). It only watches the folders where PinMAME saves score files. When a table stops, PinMAME saves that table's score file, and PinBot reads it. So every game is read on its own, also when you play one table after another from VPX's own wheel without closing VPX.
 
 If you leave VPX open on its own wheel, three things wait until you close it. Closing it once, or restarting the PC, lets them through.
 
@@ -63,6 +63,21 @@ Earlier releases added a small plugin to VPX 10.9 (`<VPX 10.9 folder>\plugins\pi
 It stays out of the way: below-normal priority in Windows' efficiency mode, about 15–20 MB of memory, asleep while
 VPX is open. When idle it checks for VPX every 5 seconds and keeps one quiet connection to the server. New or changed
 tables and saved score files are noticed through Windows file notifications, not by scanning.
+
+### A frame around the score display
+
+`/pinbot utils frame` in Discord puts a plain dark frame around the score display of games with a dot matrix, or takes it
+away. It is off until you turn it on. PinBot does it while no table is running, and tells you when it is done.
+
+- Other games, such as those with number displays, look as before.
+- PinBot makes a folder of its own, `%LOCALAPPDATA%\PinBot\frame`, and names it in one line of VPX's settings
+  (`LayoutFolder` under `[Plugin.Nixie]`). VPX's own files are not changed. **Off** takes both away again, and so does
+  removing PinBot.
+- If your VPX already has a frame or a layout folder of its own, PinBot asks first: **Use PinBot's frame** or **Keep
+  mine**. Your files are never changed, and **Off** brings your own frame back.
+- On a score screen that is very wide and low, a frame would only make the scores small, so PinBot leaves it out.
+- A table from the library that brings its own score display layout (Ghostbusters does) gets the frame there too, when
+  its display is a single dot matrix. **Off** puts the curator's layout back. A layout you put beside a table yourself stays as it is.
 
 ### Updating VPX
 

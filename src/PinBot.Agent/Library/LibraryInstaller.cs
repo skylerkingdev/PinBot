@@ -212,6 +212,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 if (File.Exists(f.Dest)) Backup(f.Dest);
                 records.Files.Remove(f.Dest);
                 if (f.Backup is not null) File.Move(f.Backup, f.Dest);
+                if (Path.GetExtension(f.Dest).Equals(".nix", StringComparison.OrdinalIgnoreCase)) LibraryFrames.TakeOut(f.Dest); // nobody looks after it from here on
                 if (Path.GetExtension(f.Dest).Equals(".vpx", StringComparison.OrdinalIgnoreCase)) TableChanged?.Invoke(f.Dest, null);
             }
         }
@@ -249,6 +250,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     {
         var info = new FileInfo(dest);
         if (!info.Exists) return Found.Missing;
+        if (f.Role == LibraryRoles.Display) // PinBot's frame around it changes nothing about whose it is
+            return LibraryFrames.Sha256(dest).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase) ? Found.Same : Unchanged(dest) ? Found.Ours : Found.Theirs;
         if (info.Length == f.Size && cache.Get(dest, keepGoing).Sha256.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)) return Found.Same;
         return Unchanged(dest) ? Found.Ours : Found.Theirs;
     }
@@ -258,6 +261,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     {
         if (!records.Files.TryGetValue(path, out var rec)) return false;
         var info = new FileInfo(path);
+        if (rec.Role == LibraryRoles.Display) return info.Exists && LibraryFrames.Sha256(path).Equals(rec.Sha256, StringComparison.OrdinalIgnoreCase);
         if (!info.Exists || info.Length != rec.Size) return false;
         return info.LastWriteTimeUtc.Ticks == rec.Modified || cache.Get(path, keepGoing).Sha256 == rec.Sha256;
     }
@@ -620,7 +624,12 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 bool theirs = TableIsTheirs(table.Key);
                 foreach (var (path, rec) in table)
                 {
-                    if (theirs || !File.Exists(path) || !Unchanged(path)) { records.Files.Remove(path); continue; } // the member's own now: left alone
+                    if (theirs || !File.Exists(path) || !Unchanged(path)) // the member's own now: left alone, but for PinBot's frame
+                    {
+                        if (rec.Role == LibraryRoles.Display && !LibraryFrames.TakeOut(path)) _later = true;
+                        else records.Files.Remove(path);
+                        continue;
+                    }
                     if (!install) { if (rec.Role == LibraryRoles.Table) waiting++; continue; }
                     try
                     {
@@ -664,7 +673,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         long toWrite = 0;
         foreach (var item in plan.Place)
         {
-            var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase)
+            var local = records.Files.Where(r => r.Value.Role != LibraryRoles.Display && r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase)
                     && !r.Key.Equals(item.Dest, StringComparison.OrdinalIgnoreCase) && !used.Contains(r.Key) && Unchanged(r.Key))
                 .Select(r => r.Key).OrderBy(wanted.Contains).FirstOrDefault();
             if (local is not null && !wanted.Contains(local) && SameDrive(local, item.Dest) && InFolder(item.File.Role) && !TableIsTheirs(records.Files[local].Table))
@@ -700,7 +709,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             var tmp = new FileInfo(item.Tmp);
             if (!tmp.Exists || tmp.Length != item.File.Size)
             {
-                var local = records.Files.Where(r => r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase) && Unchanged(r.Key))
+                var local = records.Files.Where(r => r.Value.Role != LibraryRoles.Display && r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase) && Unchanged(r.Key))
                     .Select(r => r.Key).FirstOrDefault();
                 if (local is not null) File.Copy(local, item.Tmp, overwrite: true);
                 else

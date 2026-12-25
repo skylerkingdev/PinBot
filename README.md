@@ -85,6 +85,7 @@ About 45 minutes, once:
 | `/pinbot utils updates` | Whether PinBot shares the tables, views (POVs), settings and script fixes you change |
 | `/pinbot utils library` | Follow your community's table library, if it has one, and see whether your VPin is up to date |
 | `/pinbot utils volume` | Set how loud your tables are, all at once or one by one |
+| `/pinbot utils frame` | Put a frame around the score display of your dot matrix games, or take it away |
 | `/pinbot utils vpx` | Update Visual Pinball on your VPin to the version the library's curator runs, with Undo |
 | `/pinbot help` | How PinBot works |
 | `/pinbot-admin weekly` | Server managers: the automatic weekly competition |

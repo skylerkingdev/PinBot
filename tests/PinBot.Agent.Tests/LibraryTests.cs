@@ -1200,6 +1200,109 @@ public class LibraryWorkerTests
         Assert.Equal(new LibraryReport(3, Same: 12), server.Reports[^1]);
     }
 
+    /// <summary>As the curator's Ghostbusters has it: a frame and a place of the curator's own, and the display named.</summary>
+    const string TwoDisplays = "- ScoreView\r\n    Width: 1366\r\n    Height: 768\r\n\r\n    Visuals:\r\n        - Picture:\r\n            Rect: [0,0,1366,768]\r\n            Image: ../../x/dmd-frame.png\r\n" +
+        "        - DMD:\r\n            Rect: [54,129,1258,398]\r\n            Src: ctrl://PinMAME/display?id=0\r\n            Size: [128, 32]\r\n            Glass:\r\n                Image:     ../../x/none-here.webp\r\n";
+
+    [Fact]
+    public async Task PinBots_frame_goes_around_the_librarys_own_layouts_and_they_stay_the_librarys()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 8; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", TwoDisplays);
+        curator.Put("T1.nix", "- ScoreView\n\tVisuals:\n\t\t- Screen:\n"); // an LCD: no frame
+        curator.Put("T2.nix", TwoDisplays);
+        follower.Put("T2.vpx", "table 2");
+        follower.Put("T2.nix", TwoDisplays + "# the member's own");
+        async Task Frame(bool on) => await follower.In(() =>
+        {
+            Directory.CreateDirectory(ScoreFrame.Folder);
+            File.WriteAllText(Path.Combine(ScoreFrame.Folder, ScoreFrame.PictureName), "a picture");
+            LocalState.Update(s => { (s.Frame, s.FrameState) = (new(1, on), on ? ScoreFrame.On : ScoreFrame.Off); });
+            return Task.FromResult(true);
+        });
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await Frame(true);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+
+        var framed = follower.Read("T0.nix")!;
+        Assert.Contains("- Picture:\n            Rect: [0,0,1366,768]\n            Image: ", framed);
+        Assert.Contains("/frame/dmd-frame.png\n        - DMD:\n            Rect: [54,185,1258,398]\n            Src: ctrl://PinMAME/display?id=0", framed);
+        Assert.DoesNotContain("x/dmd-frame.png", framed);
+        Assert.Contains("../../x/none-here.webp", framed);
+        Assert.DoesNotContain("Picture", follower.Read("T1.nix"));
+        Assert.EndsWith("# the member's own", follower.Read("T2.nix"));
+
+        // still the library's with another time, and with the records gone (as after the library folder was renamed)
+        File.SetLastWriteTimeUtc(follower.At("T0.nix"), DateTime.UtcNow.AddDays(-3));
+        await follower.In(() => { File.Delete(LibraryRecords.FilePath); return Task.FromResult(true); });
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:7");
+        Assert.Equal(framed, follower.Read("T0.nix"));
+        await follower.In(() => { Assert.Contains(LibraryRecords.Load().Files, f => f.Key == follower.At("T0.nix")); return Task.FromResult(true); });
+
+        // it is the library's all the same: nothing to do, a new version replaces it and is framed again, and it moves
+        int reports = server.Reports.Count;
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
+        Assert.Equal(reports, server.Reports.Count); // nothing to tell
+        Assert.Equal(framed, follower.Read("T0.nix"));
+        curator.Put("T0.nix", TwoDisplays.Replace("id=0", "id=1"));
+        Directory.CreateDirectory(curator.At("S"));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        var second = follower.Read("T0.nix")!;
+        Assert.Contains("[54,185,1258,398]", second);
+        Assert.Contains("id=1", second);
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal((second, null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
+
+        // the follower becomes a curator: what is shared is without the frame, and so without a path of that PC
+        var third = new FakeServer();
+        var asCurator = new VPin(third);
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) asCurator.Put(f, follower.Read("S/" + f)!);
+        await asCurator.PassAsync(LibraryVPin.Curator, 0);
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), asCurator.Read("T0.nix"));
+        var shared = Assert.Single(LibraryList.Parse(third.Published!.List.List)!.Tables).Display!;
+        Assert.Equal(TwoDisplays.Length, shared.Size);
+
+        // off: exactly what the curator made
+        await Frame(false);
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:2");
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
+        int told = server.Reports.Count;
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:3");
+        Assert.Equal(told, server.Reports.Count);
+
+        // on again, then no longer following, and off
+        await Frame(true);
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:4");
+        Assert.Contains("[54,185,1258,398]", follower.Read("S/T0.nix"));
+        await follower.In(() => { PinBot.Agent.Sessions.SessionWatcher.UnframeLibrary(); return Task.FromResult(true); });
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
+
+        // the member's own table by now, and gone from the library: its layout stays, without the frame
+        await follower.PassAsync(LibraryVPin.Follower, 3, "auto:8");
+        Assert.Contains("[54,185,1258,398]", follower.Read("S/T0.nix"));
+        follower.Put("S/T0.vpx", "the member's own table 0");
+        foreach (var f in new[] { "S/T0.vpx", "S/T0.nix" }) File.Move(curator.At(f), curator.At(f) + ".away");
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        await follower.PassAsync(LibraryVPin.Follower, 4);
+        Assert.Equal(TwoDisplays.Replace("id=0", "id=1"), follower.Read("S/T0.nix"));
+        foreach (var f in new[] { "S/T0.vpx", "S/T0.nix" }) File.Move(curator.At(f) + ".away", curator.At(f));
+        follower.Put("S/T0.vpx", curator.Read("S/T0.vpx")!);
+        await curator.PassAsync(LibraryVPin.Curator, 4);
+        await follower.PassAsync(LibraryVPin.Follower, 5);
+
+        // one the member edits while the frame is on is theirs
+        await follower.PassAsync(LibraryVPin.Follower, 5, "auto:5");
+        follower.Put("S/T0.nix", "edited by the member");
+        await Frame(false);
+        await follower.PassAsync(LibraryVPin.Follower, 5, "auto:6");
+        Assert.Equal("edited by the member", follower.Read("S/T0.nix"));
+    }
     [Fact]
     public async Task In_manual_mode_a_score_display_layout_waits_for_the_members_yes()
     {
@@ -1906,7 +2009,7 @@ public class LibraryWorkerTests
             Assert.Equal("the library's " + f, follower.Read(f));
             Assert.Equal("the library's " + f, follower.Read("Williams/" + f));
         }
-        Assert.Equal(1, server.Downloads - downloads); // the table itself; the others were here already
+        Assert.Equal(2, server.Downloads - downloads); // the table, and the layout: the one here may have PinBot's frame in it. The others were here already
         Assert.Empty(follower.Backups());
     }
 

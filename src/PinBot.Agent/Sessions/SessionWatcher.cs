@@ -63,6 +63,7 @@ public sealed partial class SessionWatcher(
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
             Sync.CabinetStatus.Write(sync.Offered, _tables);
             NoteVolume(sync.Volume);
+            NoteFrame(sync.Frame);
             NoteClock(sync.ServerOffset);
             library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
@@ -442,6 +443,7 @@ public sealed partial class SessionWatcher(
                 if (version != known) ApplyCompetitions(comps);
                 Sync.CabinetStatus.Write(sync.Offered, _tables); // with every answer: scores of others don't change the version
                 NoteVolume(sync.Volume);
+                NoteFrame(sync.Frame);
                 known = version;
                 if (release > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) { _updatePending = true; Wake(); }
                 if (sync.PendingSetups > 0 && !_setupsPending) { _setupsPending = true; Wake(); }
@@ -1037,6 +1039,7 @@ public sealed partial class SessionWatcher(
         PrepareRoms(ct);
         RefreshTables(); // those that just got their score file
         SetVolumes();
+        KeepFrame();
         LookAtVpx();
         InventoryDue();
         await MaybeSyncAsync(now: false, ct);
