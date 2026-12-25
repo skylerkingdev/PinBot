@@ -45,8 +45,8 @@ public static partial class ScoreFrame
         if (!noVpx()) return null;
         if (!wanted)
         {
-            var before = LocalState.Load().FrameBefore;
-            foreach (var s in here.Where(Named)) IniFile.Change(s.IniPath!, text => WithFolder(text, before.GetValueOrDefault(s.IniPath!, "")));
+            var theirs = LocalState.Load().FrameBefore;
+            foreach (var s in here.Where(Named)) IniFile.Change(s.IniPath!, text => WithFolder(text, theirs.GetValueOrDefault(s.IniPath!, "")));
             if (Directory.Exists(Folder)) Directory.Delete(Folder, recursive: true);
             return Off;
         }
@@ -61,7 +61,8 @@ public static partial class ScoreFrame
         if (!asked) return On;
         var others = here.Where(s => !Named(s)).ToList();
         // what was there is written down first: turned off, it comes back
-        LocalState.Update(s => { foreach (var o in others) s.FrameBefore[o.IniPath!] = IniFile.Read(o.IniPath!)?.Get(Section, Key) ?? ""; });
+        var before = others.ToDictionary(o => o.IniPath!, o => (IniFile.Read(o.IniPath!) ?? throw new IOException("PinBot can't read VPX's settings")).Get(Section, Key) ?? "");
+        LocalState.Update(s => { foreach (var (path, folder) in before) s.FrameBefore[path] = folder; });
         foreach (var s in others) IniFile.Change(s.IniPath!, text => WithFolder(text, Folder));
         return On;
     }

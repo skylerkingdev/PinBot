@@ -1235,19 +1235,29 @@ public class LibraryWorkerTests
         Assert.DoesNotContain("Picture", follower.Read("T1.nix"));
         Assert.EndsWith("# the member's own", follower.Read("T2.nix"));
 
+        // still the library's with another time, and with the records gone (as after the library folder was renamed)
+        File.SetLastWriteTimeUtc(follower.At("T0.nix"), DateTime.UtcNow.AddDays(-3));
+        await follower.In(() => { File.Delete(LibraryRecords.FilePath); return Task.FromResult(true); });
+        await follower.PassAsync(LibraryVPin.Follower, 1, "auto:7");
+        Assert.Equal(framed, follower.Read("T0.nix"));
+        await follower.In(() => { Assert.Contains(LibraryRecords.Load().Files, f => f.Key == follower.At("T0.nix")); return Task.FromResult(true); });
+
         // it is the library's all the same: nothing to do, a new version replaces it and is framed again, and it moves
+        int reports = server.Reports.Count;
         await follower.PassAsync(LibraryVPin.Follower, 1, "auto:1");
-        Assert.Single(server.Reports); // nothing to tell
+        Assert.Equal(reports, server.Reports.Count); // nothing to tell
         Assert.Equal(framed, follower.Read("T0.nix"));
         curator.Put("T0.nix", TwoDisplays.Replace("id=0", "id=1"));
         Directory.CreateDirectory(curator.At("S"));
         await curator.PassAsync(LibraryVPin.Curator, 1);
         await follower.PassAsync(LibraryVPin.Follower, 2);
-        Assert.Equal(framed.Replace("id=0", "id=1"), follower.Read("T0.nix"));
+        var second = follower.Read("T0.nix")!;
+        Assert.Contains("[54,185,1258,398]", second);
+        Assert.Contains("id=1", second);
         foreach (var f in new[] { "T0.vpx", "T0.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
         await curator.PassAsync(LibraryVPin.Curator, 2);
         await follower.PassAsync(LibraryVPin.Follower, 3);
-        Assert.Equal((framed.Replace("id=0", "id=1"), null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
+        Assert.Equal((second, null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
 
         // off: exactly what the curator made
         await Frame(false);

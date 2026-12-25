@@ -562,6 +562,8 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     /// <returns>whether to look again later by itself</returns>
     internal async Task<bool> FollowerPassAsync(CancellationToken ct)
     {
+        // taken away first: its picture is gone already, and nothing further on is needed for it
+        bool again = !LibraryFrames.Wanted && !LibraryFrames.Keep(LibraryRecords.Load(), wanted: false, () => KeepGoing(ct));
         if (Interlocked.Read(ref _number) == 0) return false; // the curator's VPin has not published a list yet
         var store = LibraryStore.Load();
         var pick = await PickAsync(store, ct);
@@ -616,7 +618,6 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         var records = LibraryRecords.Load();
         InstallOutcome did;
         LibraryInstaller installer;
-        bool again = false;
         var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
         var changes = offers.Where(o => o.Mode == LibraryInstallModes.Changes).ToList();
         bool saidYes = changes.Any(o => o.Number == signed.Number);
@@ -670,7 +671,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
 
             bool install = !Manual || saidYes;
             did = await installer.RunAsync(list!, install, own.SelectMany(o => o.Places).ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
-            LibraryFrames.Keep(records, LibraryFrames.Wanted, () => KeepGoing(ct));
+            if (LibraryFrames.Wanted) again |= !LibraryFrames.Keep(records, wanted: true, () => KeepGoing(ct));
             if (did.Held is not null) Log.Warn($"[library] list {signed.Number}: {did.Held}: nothing is installed until the member says so in Discord");
 
             var listed = list!.Tables.Select(t => t.Files.First(f => f.Role == LibraryRoles.Table).Place).ToHashSet(StringComparer.OrdinalIgnoreCase);

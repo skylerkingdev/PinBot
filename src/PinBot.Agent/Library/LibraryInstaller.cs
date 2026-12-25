@@ -249,7 +249,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     {
         var info = new FileInfo(dest);
         if (!info.Exists) return Found.Missing;
-        if (LibraryFrames.Same(records, dest, f)) return Found.Same;
+        if (f.Role == LibraryRoles.Display) // PinBot's frame around it changes nothing about whose it is
+            return LibraryFrames.Sha256(dest).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase) ? Found.Same : Unchanged(dest) ? Found.Ours : Found.Theirs;
         if (info.Length == f.Size && cache.Get(dest, keepGoing).Sha256.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)) return Found.Same;
         return Unchanged(dest) ? Found.Ours : Found.Theirs;
     }
@@ -259,6 +260,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     {
         if (!records.Files.TryGetValue(path, out var rec)) return false;
         var info = new FileInfo(path);
+        if (rec.Role == LibraryRoles.Display) return info.Exists && LibraryFrames.Sha256(path).Equals(rec.Sha256, StringComparison.OrdinalIgnoreCase);
         if (!info.Exists || info.Length != rec.Size) return false;
         return info.LastWriteTimeUtc.Ticks == rec.Modified || cache.Get(path, keepGoing).Sha256 == rec.Sha256;
     }
