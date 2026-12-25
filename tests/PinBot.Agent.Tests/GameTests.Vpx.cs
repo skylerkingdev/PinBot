@@ -61,7 +61,9 @@ public sealed class FakeVpx : HttpMessageHandler
         using (var z = new ZipArchive(m, ZipArchiveMode.Create, leaveOpen: true))
             foreach (var (name, content) in Release.Prepend(new("plugins/", "")))
             {
-                using var s = z.CreateEntry(name).Open();
+                var entry = z.CreateEntry(name);
+                entry.LastWriteTime = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero); // packed again for each request: always the same bytes
+                using var s = entry.Open();
                 s.Write(Encoding.UTF8.GetBytes(content));
             }
         return m.ToArray();
