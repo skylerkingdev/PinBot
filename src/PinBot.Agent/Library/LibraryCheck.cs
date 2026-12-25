@@ -68,9 +68,10 @@ public static class LibraryCheck
             if (t.Files.Count(f => f?.Role == LibraryRoles.Rom) > 1) return $"{t.Name}: more than one ROM";
             if (!TableSettings.Valid(t)) return $"{t.Name}: a setting that isn't a table's, or a value VPX can't have";
             var table = t.Files.First(f => f.Role == LibraryRoles.Table).Place;
-            foreach (var f in t.Files)
+            foreach (var f in t.AllFiles())
             {
                 if (f is null) return $"{t.Name}: an empty file entry";
+                if (f.Role == LibraryRoles.Display != ReferenceEquals(f, t.Display)) return $"{t.Name}: '{f.Role}' is not listed where it belongs";
                 if (PlaceProblem(f.Place) is { } why) return $"{t.Name}: {why}";
                 if (LibraryRoles.Extensions(f.Role ?? "") is not { } allowed) return $"{t.Name}: unknown kind of file '{f.Role}'";
                 var ext = Path.GetExtension(f.Place);

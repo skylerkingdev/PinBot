@@ -13,6 +13,11 @@ public static class LibraryRoles
     public const string Sidecar = "sidecar";
     /// <summary>The table's <c>.ini</c> (view and options): placed only when the follower has none (its settings travel apart, <see cref="LibraryTable.Settings"/>).</summary>
     public const string Ini = "ini";
+    /// <summary>
+    /// The table's own score display layout for VPX 10.9 (<c>.nix</c>, same base name). A game with two displays shows
+    /// nothing on the score screen without it. Listed apart (<see cref="LibraryTable.Display"/>).
+    /// </summary>
+    public const string Display = "display";
     /// <summary>The ROM <c>.zip</c> the table uses. Its place is only its file name: each VPin puts it where its own PinMAME looks.</summary>
     public const string Rom = "rom";
     /// <summary>A colour file for that ROM (altcolor, Serum). Its place is <c>&lt;rom&gt;/&lt;file&gt;</c> under PinMAME's altcolor folder.</summary>
@@ -34,6 +39,7 @@ public static class LibraryRoles
         Table => [".vpx"],
         Sidecar => [".directb2s", ".vbs"],
         Ini => [".ini"],
+        Display => [".nix"],
         Rom => [".zip"],
         Color => [".pal", ".vni", ".pac", ".crz", ".cromc"],
         _ => null,
@@ -47,11 +53,18 @@ public sealed record LibraryFile(string Role, string Place, long Size, string Sh
 /// <summary>One table of the library and the files that belong to it.</summary>
 /// <param name="Levels">how loud the curator has set this table; left out of the text when they set nothing</param>
 /// <param name="Settings">the curator's views and options for this table (<see cref="TableSettings"/>); left out when there are none, ignored by a PinBot from before this</param>
+/// <param name="Display">the table's score display layout (<see cref="LibraryRoles.Display"/>), or null. Not among <paramref name="Files"/>: a PinBot from before this refuses a list with a kind of file it does not know there, and ignores this</param>
 public sealed record LibraryTable(string Name, IReadOnlyList<LibraryFile> Files,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     LibraryLevels? Levels = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyDictionary<string, string>? Settings = null);
+    IReadOnlyDictionary<string, string>? Settings = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    LibraryFile? Display = null)
+{
+    /// <summary>Every file of the table, its display layout included.</summary>
+    public IEnumerable<LibraryFile> AllFiles() => Display is null ? Files : Files.Append(Display);
+}
 
 /// <summary>
 /// A table's own volume settings in VPX (its <c>.ini</c>). Null: not set, so VPX plays that part at its full level.
@@ -72,7 +85,7 @@ public sealed record LibraryList(IReadOnlyList<LibraryTable> Tables,
     IReadOnlyList<LibraryFile>? Files = null)
 {
     /// <summary>Every file the list names: each table's, then those that belong to none.</summary>
-    public IEnumerable<LibraryFile> AllFiles() => Tables.SelectMany(t => t.Files).Concat(Files ?? []);
+    public IEnumerable<LibraryFile> AllFiles() => Tables.SelectMany(t => t.AllFiles()).Concat(Files ?? []);
 
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

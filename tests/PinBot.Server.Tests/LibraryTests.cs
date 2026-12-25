@@ -295,11 +295,14 @@ public class LibraryTests
 
         // a new list: only its files stay on the server
         // a playlist file is one more file of the list: it must be here before the list is published, and followers get it
-        var withPlaylist = new LibraryList(LibraryList.Parse(List("A", "C"))!.Tables,
+        // so is a table's score display layout, which the list names apart from the table's other files
+        var withPlaylist = new LibraryList(LibraryList.Parse(List("A", "C"))!.Tables
+                .Select(t => t.Name == "A" ? t with { Display = new LibraryFile(LibraryRoles.Display, "A.nix", Content("N").Length, ShaOf("N")) } : t).ToList(),
             [new LibraryFile(LibraryRoles.Playlist, "Lists/P.multiball-playlist.json", Content("P").Length, ShaOf("P"))]).ToJson();
         Assert.Equal(HttpStatusCode.Conflict, (await curator.PutAsJsonAsync(ListUrl, new LibraryPublishRequest(pub, UpdateSigning.SignLibrary(priv, 2, withPlaylist)))).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, withPlaylist), "A", "C", "P"));
-        Assert.Equal(new[] { ShaOf("A"), ShaOf("C"), ShaOf("P") }.Order(StringComparer.Ordinal), Kept(s));
+        Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 2, withPlaylist), "A", "C", "P", "N"));
+        Assert.Equal(new[] { ShaOf("A"), ShaOf("C"), ShaOf("P"), ShaOf("N") }.Order(StringComparer.Ordinal), Kept(s));
+        Assert.Equal(Content("N"), await follower.GetByteArrayAsync($"{FileUrl}/{ShaOf("N")}"));
         Assert.Equal(Content("P"), await follower.GetByteArrayAsync($"{FileUrl}/{ShaOf("P")}"));
         Assert.Contains("List 2: 2 tables", await Say(s, "pinbot-admin", "u9", Manager)); // a playlist is no table
         Assert.Equal(HttpStatusCode.NotFound, (await follower.GetAsync($"{FileUrl}/{ShaOf("B")}")).StatusCode);
