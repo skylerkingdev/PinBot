@@ -924,7 +924,15 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         if (FileIdentity.Of(tmp) is { } key) { e.PutBackKey = key; Save(e); }
         Fault("restore.tmp-written");
         if (!mayTouch(e.NvPath)) { File.Delete(tmp); Transition(e, CompState.PendingRestore, "its table started; will retry"); return; }
-        File.Move(tmp, e.NvPath, overwrite: true);
+        try { File.Move(tmp, e.NvPath, overwrite: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // another program has the file open: nothing was put back, and it is tried again in a minute
+            File.Delete(tmp);
+            e.PutBackKey = null;
+            Transition(e, CompState.PendingRestore, "the score file is in use; will retry");
+            throw;
+        }
         Replaced?.Invoke(e.NvPath);
         Fault("restore.moved");
 

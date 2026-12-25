@@ -360,6 +360,51 @@ public sealed partial class GameTests : IDisposable
         Assert.Equal(!openAgain, r.Watcher.MayTouch(r.NvPath));
     }
 
+    /// <summary>A game read late, with the next VPX open: it is judged by the VPX it was played in, which was open before the competition began.</summary>
+    [Fact]
+    public async Task A_game_read_late_is_not_counted_by_when_the_next_VPX_opened()
+    {
+        var r = new Rig();
+        r.Open(1);
+        await r.Step();
+        r.Skew += TimeSpan.FromMinutes(5);
+        r.Compete(); // began a minute ago
+        await r.Step();
+        r.Open(2);
+        await r.Step();
+        r.Save("SKY", 9_000_000_000);
+        r.Close(1);
+        using (new FileStream(Path.Combine(LocalState.Dir, "state.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await r.Watcher.PassAsync(default);
+        Assert.Equal(1, await r.Step());
+        Assert.Empty(r.Queued);
+    }
+
+    /// <summary>A game read late teaches nothing about the table of the next VPX, opened before that save or after it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_game_read_late_is_not_taken_for_one_of_the_next_VPXs_table(bool openedBefore)
+    {
+        var r = new Rig();
+        r.Compete();
+        await r.Step();
+        r.Open(1);
+        await r.Step();
+        var other = Path.Combine(Path.GetDirectoryName(r.Table)!, "Other.vpx"); // PinBot can't read a ROM from it
+        File.WriteAllText(other, "");
+        if (openedBefore) { r.Open(2, other); await r.Step(); }
+        r.Save("SKY", 9_000_000_000);
+        r.Skew += TimeSpan.FromSeconds(1);
+        if (!openedBefore) r.Open(2, other);
+        r.Close(1);
+        using (new FileStream(Path.Combine(LocalState.Dir, "state.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await r.Watcher.PassAsync(default);
+        Assert.Equal(1, await r.Step());
+        Assert.Equal([("SKY", 9_000_000_000L)], r.Queued);
+        Assert.DoesNotContain(other, LocalState.Load().Observed.Keys);
+    }
+
     /// <summary>PinBot's own state can't be written while a game ends: what the game taught is lost, its score is not.</summary>
     [Fact]
     public async Task A_state_file_that_can_not_be_written_costs_no_score()

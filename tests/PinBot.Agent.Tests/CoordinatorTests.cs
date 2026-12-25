@@ -412,6 +412,31 @@ public class CoordinatorTests
         Assert.Equal(r.Original, r.Live);
     }
 
+    /// <summary>Another program has the score file open and lets nobody replace it: nothing counts as put back, and it is done once it can be.</summary>
+    [Fact]
+    public void A_score_file_another_program_holds_is_restored_when_it_lets_go()
+    {
+        var r = new Rig();
+        r.Start(hours: 1);
+        var c = r.Coordinator();
+        r.Tick(c);
+        r.PlayGame("AVK", 800_000_000);
+        var played = r.Live;
+        r.Now = r.Now.AddHours(2);
+        using (new FileStream(r.NvPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            for (int i = 0; i < 2; i++)
+            {
+                r.Tick(c);
+                Assert.True(c.RetrySoon);
+                Assert.Equal((CompState.PendingRestore, (string?)null), (r.Entry().State, r.Entry().PutBackKey));
+                Assert.Empty(Directory.GetFiles(r.NvDir, "*.pinbot-tmp"));
+            }
+        Assert.Equal(played, r.Live);
+        r.Tick(c);
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+    }
+
     /// <summary>Something reads entry.json for a moment: the step waits for it and is written down at once.</summary>
     [Fact]
     public async Task A_journal_in_use_for_a_moment_is_waited_for()

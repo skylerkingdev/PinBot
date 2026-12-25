@@ -312,8 +312,9 @@ public sealed partial class SessionWatcher
             foreach (var path in before.ChangedFiles(NvramSnapshot.Stamp(before.Dirs))) _changed.TryAdd(path, Now());
         }
         int games = await ReadSavesAsync(ct);
-        // the saves of a VPX that closed are read: every game still running began after the oldest open VPX did
-        if (_vpx.Count > 0)
+        // the saves of a VPX that closed are read (while one is not, it is still judged by when that VPX opened): every
+        // game still running began after the oldest open VPX did
+        if (_vpx.Count > 0 && _changed.IsEmpty)
             _since = _vpx.Values.All(v => v.StartedUtc is not null) && _vpx.Values.Min(v => v.StartedUtc!.Value) is var oldest
                 ? _since is { } since && since > oldest ? since : oldest
                 : null;
@@ -416,10 +417,14 @@ public sealed partial class SessionWatcher
         QueueResults(game, o, problems, verdict);
         Learn(game); // after the score is safe
         _saved[path] = saved;
-        foreach (var v in _vpx.Values) v.Saves++;
+        foreach (var v in _vpx.Values.Where(v => !(v.StartedUtc > saved))) v.Saves++;
         // with one VPX open, its next game begins after this save
-        if (_vpx.Count == 1 && _vpx.Values.First().StartedUtc is { } started && started < saved) _since = saved;
+        if (SaverOf(saved)?.StartedUtc is { } started && started < saved) _since = saved;
     }
+
+    /// <summary>The only open VPX, when it can be the one that saved at that moment: it was open then, and none closed since.</summary>
+    Vpx? SaverOf(DateTime savedUtc) =>
+        _vpx.Count == 1 && _lastExit < savedUtc && _vpx.Values.First() is var v && !(v.StartedUtc > savedUtc) ? v : null;
 
     /// <summary>Durably queues every new, trusted, attributable entry that counts for a server competition.</summary>
     void QueueResults(Game game, RomOutcome o, List<string> problems, (string Id, bool Counts, string Text)? verdict)
@@ -549,7 +554,7 @@ public sealed partial class SessionWatcher
             : UsesFile(game.Rom, name);
 
         string? table = null;
-        if (_vpx.Count == 1 && _vpx.Values.First() is { Table: { } started, Saves: 0 } && Path.IsPathRooted(started) && File.Exists(started))
+        if (SaverOf(game.SavedUtc) is { Table: { } started, Saves: 0 } && Path.IsPathRooted(started) && File.Exists(started))
         {
             var info = _tables.FirstOrDefault(t => t.TablePath.Equals(started, StringComparison.OrdinalIgnoreCase));
             // a script that names its ROMs must name this one; one PinBot can't read a ROM from is taken at its word
