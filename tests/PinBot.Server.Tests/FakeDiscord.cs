@@ -84,9 +84,14 @@ public static class DiscordRequests
         ["data"] = new JsonObject
         {
             ["name"] = command,
-            ["options"] = new JsonArray(new JsonObject { ["type"] = 1, ["name"] = sub, ["options"] = options ?? [] }),
+            ["options"] = new JsonArray(Picked(sub, options ?? [])),
         },
     };
+
+    /// <summary>The picked command; "utils volume" is one inside a group.</summary>
+    static JsonObject Picked(string sub, JsonArray options) => sub.Split(' ') is [var group, var inner]
+        ? new JsonObject { ["type"] = 2, ["name"] = group, ["options"] = new JsonArray(Picked(inner, options)) }
+        : new JsonObject { ["type"] = 1, ["name"] = sub, ["options"] = options };
 
     public static JsonObject Opt(string name, JsonNode value, bool focused = false)
     {

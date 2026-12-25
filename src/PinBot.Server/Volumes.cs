@@ -9,7 +9,7 @@ using PinBot.Server.Discord;
 namespace PinBot.Server;
 
 /// <summary>
-/// /pinbot volume: a member's level is kept with their other choices (member_pref.volume; -1: off, NULL: never chosen)
+/// /pinbot utils volume: a member's level is kept with their other choices (member_pref.volume; -1: off, NULL: never chosen)
 /// and goes to their VPins for the score files made from then on. What to set once, on the tables already there, waits
 /// in volume_change until the VPin says it has noted it. The VPin does the writing, when it may.
 /// </summary>
@@ -41,7 +41,7 @@ public static class Volumes
     static async Task<string[]> MineAsync(NpgsqlConnection conn, string userId) => (await conn.QueryAsync<string>(
         $"SELECT c.id FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId", new { userId })).ToArray();
 
-    /// <summary>/pinbot volume level:&lt;0-100 or off&gt; [table:&lt;name&gt;]</summary>
+    /// <summary>/pinbot utils volume level:&lt;0-100 or off&gt; [table:&lt;name&gt;]</summary>
     public static async Task<IResult> CommandAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, string userId, CompetitionChanges changes)
     {
         var typed = args["level"]["value"]!.GetValue<string>().Trim().TrimEnd('%').TrimEnd();

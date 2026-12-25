@@ -152,7 +152,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     public string? LibraryRole { get; private set; }
     public string? LibraryNote { get; private set; }
 
-    /// <summary>What the member asked for with /pinbot volume, as of the last answer (null: a server that doesn't say).</summary>
+    /// <summary>What the member asked for with /pinbot utils volume, as of the last answer (null: a server that doesn't say).</summary>
     public VolumeSettings? Volume { get; private set; }
 
     /// <summary>The highest <see cref="VolumeChange"/> noted here (on disk: <see cref="ServerLink.VolumeTaken"/>).</summary>

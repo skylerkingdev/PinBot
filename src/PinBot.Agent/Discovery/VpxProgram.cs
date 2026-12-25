@@ -3,7 +3,7 @@ using PinBot.Contracts;
 
 namespace PinBot.Agent.Discovery;
 
-/// <summary>The one VPX of this PC that /pinbot vpx is about (docs/VPIN.md): its exact build, or why PinBot leaves it alone.</summary>
+/// <summary>The one VPX of this PC that /pinbot utils vpx is about (docs/VPIN.md): its exact build, or why PinBot leaves it alone.</summary>
 public sealed record VpxProgram(string Exe, VpxBuild? Build, string? Problem)
 {
     /// <summary>The program of VPX's standard 64-bit build for Windows, and a file that only the legacy build (with the old editor) has.</summary>

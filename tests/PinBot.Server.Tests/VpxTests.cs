@@ -8,7 +8,7 @@ using static PinBot.Server.Tests.DiscordRequests;
 
 namespace PinBot.Server.Tests;
 
-/// <summary>/pinbot vpx: who is offered what, and that one press is one update.</summary>
+/// <summary>/pinbot utils vpx: who is offered what, and that one press is one update.</summary>
 public class VpxTests
 {
     const string Old = "10.9.0.7447.aaaaaaaaa", New = "10.9.0.7482.60138bc76";
@@ -24,11 +24,11 @@ public class VpxTests
     }
 
     static async Task<(string Text, List<(string Label, string Id)> Buttons)> OpenAsync(TestServer s, string user) =>
-        Read(await AskAsync(s, Command("vpx", userId: user)));
+        Read(await AskAsync(s, Command("utils vpx", userId: user)));
 
     static async Task<(string Text, List<(string Label, string Id)> Buttons)> PressAsync(TestServer s, string id, string user, bool dm = false)
     {
-        var press = Command("vpx", userId: user, type: 3);
+        var press = Command("utils vpx", userId: user, type: 3);
         if (dm) // no server, no member
         {
             press.Remove("guild_id");

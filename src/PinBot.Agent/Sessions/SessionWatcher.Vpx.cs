@@ -4,7 +4,7 @@ using PinBot.Contracts;
 
 namespace PinBot.Agent.Sessions;
 
-/// <summary>/pinbot vpx on the VPin: updating VPX when its owner asked for it, between games (<see cref="VpxUpdater"/>).</summary>
+/// <summary>/pinbot utils vpx on the VPin: updating VPX when its owner asked for it, between games (<see cref="VpxUpdater"/>).</summary>
 public sealed partial class SessionWatcher
 {
     /// <summary>A VPX's own full version, from its exe.</summary>

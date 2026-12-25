@@ -438,7 +438,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var (inst, _, _) = Discover();
         // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release
         PluginLeftovers.Remove(inst.Setups, () => !SessionWatcher.VpxRunning());
-        // the VPX from before an update made with /pinbot vpx; the one in use stays as it is
+        // the VPX from before an update made with /pinbot utils vpx; the one in use stays as it is
         PinBot.Agent.Sync.VpxUpdater.ForgetAll();
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");

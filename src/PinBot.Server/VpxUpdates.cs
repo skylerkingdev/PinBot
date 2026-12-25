@@ -10,7 +10,7 @@ using PinBot.Server.Library;
 namespace PinBot.Server;
 
 /// <summary>
-/// /pinbot vpx: the member's VPX next to the curator's, and a button to update to exactly that one. The server only
+/// /pinbot utils vpx: the member's VPX next to the curator's, and a button to update to exactly that one. The server only
 /// names the build; the VPin gets it from VPX's own GitHub page, checks it, and installs it when no table is running.
 /// The request travels to the VPin like the other installs a member asks for (<see cref="SetupInstalls"/>).
 /// </summary>

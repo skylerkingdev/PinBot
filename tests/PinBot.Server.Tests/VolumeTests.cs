@@ -7,14 +7,14 @@ using static PinBot.Server.Tests.DiscordRequests;
 
 namespace PinBot.Server.Tests;
 
-/// <summary>/pinbot volume: what the member is told, and what their VPins and an automatic follower's are sent.</summary>
+/// <summary>/pinbot utils volume: what the member is told, and what their VPins and an automatic follower's are sent.</summary>
 public class VolumeTests
 {
     static async Task<string> Say(TestServer s, string user, string level, string? table = null)
     {
         var options = new JsonArray(Opt("level", level));
         if (table is not null) options.Add(Opt("table", table));
-        var data = await AskAsync(s, Command("volume", options, userId: user));
+        var data = await AskAsync(s, Command("utils volume", options, userId: user));
         Assert.True(IsEphemeral(data));
         return data["content"]!.GetValue<string>();
     }
@@ -72,7 +72,7 @@ public class VolumeTests
         var (id, cab, _) = await s.PairCabinetAsync("Garage", Table("Attack from Mars", "afm_113b", true), Table("The Addams Family", "taf_l7", true), Table("Black Knight 2000", "bk2k_l4", false));
         await OwnAsync(s, id, "u1");
         async Task<string[]> Choices(string typed, string user) =>
-            (await AskAsync(s, Command("volume", [Opt("table", typed, focused: true)], userId: user, type: 4)))["choices"]!.AsArray().Select(c => c!["value"]!.GetValue<string>()).ToArray();
+            (await AskAsync(s, Command("utils volume", [Opt("table", typed, focused: true)], userId: user, type: 4)))["choices"]!.AsArray().Select(c => c!["value"]!.GetValue<string>()).ToArray();
         Assert.Equal(["Attack from Mars", "The Addams Family"], await Choices("", "u1"));
         Assert.Equal(["The Addams Family"], await Choices("addams", "u1"));
         Assert.Empty(await Choices("", "u2"));
@@ -174,13 +174,13 @@ public class VolumeTests
         await Say(s, "u1", "70");
         Assert.Null((await Poll(cab)).Level); // not following
 
-        async Task<string> Follow(string how) => (await AskAsync(s, Command("library", [Opt("follow", how)], userId: "u2")))["content"]!.GetValue<string>();
-        Assert.DoesNotContain("/pinbot volume", await Follow("auto"));
+        async Task<string> Follow(string how) => (await AskAsync(s, Command("utils library", [Opt("follow", how)], userId: "u2")))["content"]!.GetValue<string>();
+        Assert.DoesNotContain("/pinbot utils volume", await Follow("auto"));
         var got = await Poll(cab);
         Assert.Equal(70, got.Level);
         Assert.Empty(got.Changes);
 
-        Assert.Contains("`/pinbot volume`", await Follow("manual"));
+        Assert.Contains("`/pinbot utils volume`", await Follow("manual"));
         Assert.Null((await Poll(cab)).Level);
 
         await Follow("auto");

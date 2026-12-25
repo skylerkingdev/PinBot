@@ -395,12 +395,12 @@ CREATE TABLE IF NOT EXISTS library_install (
 CREATE INDEX IF NOT EXISTS library_install_cabinet ON library_install (cabinet_id);
 
 -- v28: Library (docs/LIBRARY.md): what a follower's VPin could not do for the ROMs of the library's tables, shown by
--- /pinbot library: tables whose ROM it could not place, and tables that keep a ROM or colour file of the member's own.
+-- /pinbot utils library: tables whose ROM it could not place, and tables that keep a ROM or colour file of the member's own.
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_missing int NOT NULL DEFAULT 0;
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS rom_kept int NOT NULL DEFAULT 0;
 
 -- v29: Library (docs/LIBRARY.md): the tables the VPin's last report named as its member's own, of which the library has
--- another version ([{"place","name","sha"}], as in library_install). /pinbot library offers the library's version of
+-- another version ([{"place","name","sha"}], as in library_install). /pinbot utils library offers the library's version of
 -- one only while it is in here, so nothing is offered that the VPin no longer says. NULL: no report since this column.
 ALTER TABLE library_follow ADD COLUMN IF NOT EXISTS own jsonb;
 
@@ -416,7 +416,7 @@ CREATE TABLE IF NOT EXISTS library_folder (
     created_at_utc timestamptz NOT NULL
 );
 
--- v30: /pinbot volume: whether a VPin's PinBot can set a table's volume (NULL: one from before this), a member's level
+-- v30: /pinbot utils volume: whether a VPin's PinBot can set a table's volume (NULL: one from before this), a member's level
 -- for new tables (-1: off, NULL: never chosen), and what a VPin is still to set once on the tables it has (table_name
 -- NULL: all of them; level -1: nothing any more). A row goes when the VPin has noted it.
 ALTER TABLE installation ADD COLUMN IF NOT EXISTS volume boolean;
@@ -445,7 +445,7 @@ END $$;
 ALTER TABLE table_file ADD COLUMN IF NOT EXISTS options text;
 ALTER TABLE table_update ADD COLUMN IF NOT EXISTS options text;
 
--- v32: /pinbot vpx (docs/VPIN.md): the VPX of each VPin (its full version, or why PinBot doesn't update it; both NULL:
+-- v32: /pinbot utils vpx (docs/VPIN.md): the VPX of each VPin (its full version, or why PinBot doesn't update it; both NULL:
 -- not said), and the updates its owner asked for. content: the build to have, previous: the one before. A table of its
 -- own, not a new kind in setup_install: a server from before this one would not start over such rows (it sets that
 -- table's kinds again at every start). The ids come from there all the same: a VPin reports both kinds by id alone.

@@ -59,16 +59,18 @@ public static class Interactions
                 { "type": 3, "name": "fixes", "description": "When to share a table's script you change (a fix)", "required": false,
                   "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
                                { "name": "Never share, don't ask", "value": "never" } ] } ] },
-            { "type": 1, "name": "library", "description": "The community's table library: follow it, or see how your VPin compares (leave empty to see)",
+            { "type": 2, "name": "utils", "description": "Tools for your VPin: the table library, volume and Visual Pinball updates",
               "options": [
-                { "type": 3, "name": "follow", "description": "Whether your VPin follows the library", "required": false,
-                  "choices": [ { "name": "Follow, automatic", "value": "auto" }, { "name": "Follow, ask me first (manual)", "value": "manual" },
-                               { "name": "Stop following", "value": "stop" } ] } ] },
-            { "type": 1, "name": "volume", "description": "Set the volume of your tables, and of new ones PinBot prepares",
-              "options": [
-                { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
-                { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
-            { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" },
+                { "type": 1, "name": "library", "description": "The community's table library: follow it, or see how your VPin compares (leave empty to see)",
+                  "options": [
+                    { "type": 3, "name": "follow", "description": "Whether your VPin follows the library", "required": false,
+                      "choices": [ { "name": "Follow, automatic", "value": "auto" }, { "name": "Follow, ask me first (manual)", "value": "manual" },
+                                   { "name": "Stop following", "value": "stop" } ] } ] },
+                { "type": 1, "name": "volume", "description": "Set the volume of your tables, and of new ones PinBot prepares",
+                  "options": [
+                    { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
+                    { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
+                { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" } ] },
             { "type": 1, "name": "help", "description": "How PinBot works (only you see it)" }
           ]
         },
@@ -171,12 +173,12 @@ public static class Interactions
             var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
             if (clicker is null) return Results.BadRequest();
             await using var c = await db.OpenAsync();
-            // on the private /pinbot library answer: that answer is shown again, with what is left
+            // on the private /pinbot utils library answer: that answer is shown again, with what is left
             if (lib.StartsWith(Library.LibraryService.TakeButton + ":", StringComparison.Ordinal))
                 return await Library.LibraryCommands.TakeAsync(c, lib, clicker, library, now);
             return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
         }
-        // "Update" and "Undo" of /pinbot vpx: under its answer, and Undo on the direct message too
+        // "Update" and "Undo" of /pinbot utils vpx: under its answer, and Undo on the direct message too
         if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } vpx && vpx.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal))
         {
             var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
@@ -207,6 +209,8 @@ public static class Interactions
         }
 
         var sub = interaction["data"]!["options"]![0]!;
+        // a group (type 2, /pinbot utils) holds the command that was picked
+        if (sub["type"]?.GetValue<int>() == 2) sub = sub["options"]![0]!;
         var args = (sub["options"]?.AsArray() ?? []).ToDictionary(o => o!["name"]!.GetValue<string>(), o => o!);
 
         await using var conn = await db.OpenAsync();

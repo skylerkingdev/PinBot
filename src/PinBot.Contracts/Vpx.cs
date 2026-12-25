@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace PinBot.Contracts;
 
-/// <summary>The VPX of a VPin, for /pinbot vpx.</summary>
+/// <summary>The VPX of a VPin, for /pinbot utils vpx.</summary>
 /// <param name="Build">its full version as VPX itself says it (see <see cref="VpxBuild"/>), if it does</param>
 /// <param name="Problem">why PinBot doesn't update this VPX, or null</param>
 public sealed record VpxReport(string? Build, string? Problem);
