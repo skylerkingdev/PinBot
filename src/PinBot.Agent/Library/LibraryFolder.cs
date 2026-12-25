@@ -307,52 +307,69 @@ public static class PinMameFolders
     /// <summary>
     /// For a library table that <see cref="For"/> has no certain place for: its own <c>pinmame</c> folder, on a VPin that
     /// keeps its ROMs that way. VPX 10.9's plugin looks there before anything else, but then also keeps the table's
-    /// scores there, so this asks for proof and is null in any doubt: every other library table with a ROM that is here
-    /// has such a folder already; the table is alone in its folder, also in the list; it was never seen played; and
-    /// neither a ROM nor scores of it are in any PinMAME folder known here. A folder on a drive that is not there now
+    /// scores there, so this asks for proof and is null in any doubt: another library table here has such a folder; none
+    /// shows a sign of running from a shared one; the table is alone in its folder, also in the list; and there is no
+    /// sign that it ever ran from anywhere else. A PinMAME folder that is not known, or whose drive is not there now,
     /// can't be looked into, and one that can't be read is no answer either.
     /// </summary>
-    /// <param name="known">what PinBot knows of the table here, when it is here already</param>
-    public static PinMamePlace? NextToTable(LibraryList list, LibraryTable table, string root, Discovery.Installations inst, Discovery.TableInfo? known)
+    /// <param name="known">the tables PinBot knows here</param>
+    public static PinMamePlace? NextToTable(LibraryList list, LibraryTable table, string root, Discovery.Installations inst,
+        IReadOnlyList<Discovery.TableInfo> known, LibraryRecords records)
     {
-        static string PlaceOf(LibraryTable t) => t.Files.First(f => f.Role == LibraryRoles.Table).Place;
+        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        static LibraryFile TableOf(LibraryTable t) => t.Files.First(f => f.Role == LibraryRoles.Table);
         static string? RomOf(LibraryTable t) => t.Files.FirstOrDefault(f => f.Role == LibraryRoles.Rom)?.Place;
         try
         {
-            var vpx = LibraryFolder.FileAt(root, PlaceOf(table));
-            if (RomOf(table) is not { } zip || Path.GetDirectoryName(vpx) is not { } dir) return null;
+            var vpx = LibraryFolder.FileAt(root, TableOf(table).Place);
+            if (RomOf(table) is null || Path.GetDirectoryName(vpx) is not { } dir) return null;
             var setups = inst.Setups.Where(s => !s.TooOld).ToList(); // PinBot has nothing to do with an older VPX
             if (setups.Count == 0 || !setups.All(s => s.UsesPlugin)) return null;
-            if (known?.RomSource == Discovery.RomSource.Observed) return null;
+            var place = new PinMamePlace(Path.Combine(dir, "pinmame", "roms"), Path.Combine(dir, "pinmame", "altcolor"), Own: true);
+            if (Directory.Exists(place.RomsDir)) return place with { Own = false }; // every VPX that counts uses it already
+            // a relative PinMAMEPath may well work, and then the scores are in a folder PinBot can't look into
+            if (setups.Any(s => !s.NoPinMame && s.PinMameDir is null && s.NvramDir is null)) return null;
 
-            bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
             if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.vpx").Any(f => !Same(Path.GetFileName(f), Path.GetFileName(vpx)))) return null;
+            if (File.Exists(vpx) && !known.Any(k => Same(k.TablePath, vpx))) return null; // not looked at yet
+
+            var folders = setups.SelectMany(s => new[] { s.RomsDir, s.NvramDir, s.PinMameDir is { } p ? Path.Combine(p, "nvram") : null })
+                .Concat([inst.Registration?.RomsDir, inst.Registration?.NvramDir]).OfType<string>().Concat(inst.AllNvramDirs)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (folders.Any(f => !Directory.Exists(Path.GetPathRoot(f)))) return null;
+            folders.RemoveAll(f => !Directory.Exists(f));
+
             bool others = false;
             foreach (var other in list.Tables)
             {
-                var file = LibraryFolder.FileAt(root, PlaceOf(other));
+                var file = LibraryFolder.FileAt(root, TableOf(other).Place);
                 if (Same(file, vpx)) continue;
-                if (Same(Path.GetDirectoryName(file) ?? "", dir)) return null;
+                if (Same(Path.GetDirectoryName(file), dir)) return null;
                 if (RomOf(other) is null || !File.Exists(file)) continue;
-                if (Discovery.VpxSetups.TableLocalNvram(file) is null) return null;
-                others = true;
+                if (Discovery.VpxSetups.TableLocalNvram(file) is not null) others = true;
+                else if (RanElsewhere(other, file)) return null; // one that came without its ROM too proves nothing
             }
-            if (!others) return null;
+            return others && !RanElsewhere(table, vpx) ? place : null;
 
-            var roms = new[] { Path.GetFileNameWithoutExtension(zip), known?.Rom }.Concat(known?.ScriptRoms ?? []).OfType<string>()
-                .SelectMany(r => new[] { r, inst.ResolveAlias(r) }).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var folders = setups.SelectMany(s => new[] { s.RomsDir, s.NvramDir, s.PinMameDir is { } p ? Path.Combine(p, "nvram") : null })
-                .Concat([inst.Registration?.RomsDir, inst.Registration?.NvramDir]).OfType<string>().Concat(inst.AllNvramDirs)
-                .Distinct(StringComparer.OrdinalIgnoreCase);
-            foreach (var folder in folders)
+            // any sign that a table without a pinmame folder of its own runs, or ran, from a shared PinMAME folder
+            bool RanElsewhere(LibraryTable t, string file)
             {
-                if (!Directory.Exists(Path.GetPathRoot(folder))) return null;
-                if (!Directory.Exists(folder)) continue;
+                var zip = RomOf(t)!;
+                var rom = Path.GetFileNameWithoutExtension(zip);
+                // what is known of it here: at its place, at the one it had before the curator moved it, or by its ROM
+                var places = records.Files.Where(r => r.Value.Role == LibraryRoles.Table && Same(r.Value.Sha256, TableOf(t).Sha256))
+                    .Select(r => r.Key).Append(file).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var infos = known.Where(k => places.Contains(k.TablePath) || Same(k.Rom, rom) || k.ScriptRoms.Any(r => Same(r, rom))).ToList();
+                if (infos.Any(k => k.RomSource == Discovery.RomSource.Observed)) return true;
+                // the library had its ROM in a shared folder, which may be away for a moment
+                if (records.Files.Any(r => r.Value.Role == LibraryRoles.Rom && Same(Path.GetFileName(r.Key), zip)
+                        && !Same(Path.GetDirectoryName(r.Key), Path.Combine(Path.GetDirectoryName(LibraryFolder.FileAt(root, r.Value.Table))!, "pinmame", "roms")))) return true;
+                var roms = infos.SelectMany(k => k.ScriptRoms.Append(k.Rom)).OfType<string>().Append(rom)
+                    .SelectMany(r => new[] { r, inst.ResolveAlias(r) }).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 // "<rom>.nv", or "<rom> v2.nv" for a table that sets NVOffset (Inventory.NvFileName)
-                if (roms.Any(r => File.Exists(Path.Combine(folder, r + ".zip")) || File.Exists(Path.Combine(folder, r + ".nv"))
-                                  || Directory.EnumerateFiles(folder, r + " v*.nv").Any())) return null;
+                return folders.Any(d => roms.Any(r => File.Exists(Path.Combine(d, r + ".zip")) || File.Exists(Path.Combine(d, r + ".nv"))
+                                                      || Directory.EnumerateFiles(d, r + " v*.nv").Any()));
             }
-            return new(Path.Combine(dir, "pinmame", "roms"), Path.Combine(dir, "pinmame", "altcolor"), Own: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }

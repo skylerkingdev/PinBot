@@ -619,8 +619,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
             {
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 TellSettings = saidYes,
-                NextToTable = t => PinMameFolders.NextToTable(list!, t, dir, inst, tables?.Invoke().FirstOrDefault(k =>
-                    k.TablePath.Equals(LibraryFolder.FileAt(dir, t.Files.First(f => f.Role == LibraryRoles.Table).Place), StringComparison.OrdinalIgnoreCase))),
+                NextToTable = t => PinMameFolders.NextToTable(list!, t, dir, inst, tables?.Invoke() ?? [], records),
                 InCompetition = (vpx, roms) => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase)) is { } known
                     ? known.Rom is { } rom && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false)
                     : roms.Any(r => _heldRoms?.Contains(r) == true),
