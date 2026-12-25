@@ -864,6 +864,23 @@ public class LibraryWorkerTests
         Assert.False(Directory.Exists(shares.At("AFM/pinmame")) || Directory.Exists(shares.At("TZ/pinmame")));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Another_table_with_the_same_ROM_counts_only_when_it_was_played_from_a_shared_folder(bool own)
+    {
+        var (server, _) = await Games(("AFM/AFM.vpx", "afm_113b"), ("MM/MM.vpx", "mm_109c"), ("MM mod/MM mod.vpx", "mm_109c"));
+        var f = KeepsRomsNextToTables(server);
+        f.Put("MM/MM.vpx", "table mm_109c");
+        var nv = own ? f.At("MM/pinmame/nvram/mm_109c.nv") : @"C:\elsewhere\nvram\mm_109c.nv";
+        f.Known.Add(new TableInfo(f.At("MM/MM.vpx"), "mm_109c", RomSource.Observed, ["mm_109c"], "", nv, NvState.Resolved, [], false, null));
+        Has(f, "AFM/AFM.vpx", "table afm_113b", "afm_113b");
+        Has(f, "MM mod/MM mod.vpx", f.Read("MM/MM.vpx")!, "mm_109c");
+        await f.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(own ? "rom mm_109c" : null, f.Read("MM mod/pinmame/roms/mm_109c.zip"));
+        Assert.Equal(own ? "rom afm_113b" : null, f.Read("AFM/pinmame/roms/afm_113b.zip"));
+    }
+
     [Fact]
     public async Task The_one_table_in_a_shared_folder_stays_with_it_while_the_folder_is_away()
     {

@@ -360,7 +360,9 @@ public static class PinMameFolders
                 var places = records.Files.Where(r => r.Value.Role == LibraryRoles.Table && Same(r.Value.Sha256, TableOf(t).Sha256))
                     .Select(r => r.Key).Append(file).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var infos = known.Where(k => places.Contains(k.TablePath) || Same(k.Rom, rom) || k.ScriptRoms.Any(r => Same(r, rom))).ToList();
-                if (infos.Any(k => k.RomSource == Discovery.RomSource.Observed)) return true;
+                // seen played, unless that was another table with this ROM, from the pinmame folder next to it
+                if (infos.Any(k => k.RomSource == Discovery.RomSource.Observed
+                        && !(k.NvPath is { } nv && Same(Path.GetDirectoryName(nv), Path.Combine(Path.GetDirectoryName(k.TablePath)!, "pinmame", "nvram"))))) return true;
                 // the library had its ROM in a shared folder, which may be away for a moment
                 if (records.Files.Any(r => r.Value.Role == LibraryRoles.Rom && Same(Path.GetFileName(r.Key), zip)
                         && !Same(Path.GetDirectoryName(r.Key), Path.Combine(Path.GetDirectoryName(LibraryFolder.FileAt(root, r.Value.Table))!, "pinmame", "roms")))) return true;
