@@ -74,9 +74,11 @@ curator's is newer, there is an **Update** button. PinBot never updates VPX with
 - The change itself waits until no table is running, and takes a few seconds. PinBot sends you a direct message when it
   is done, or why it could not be done.
 - Only VPX's own program files are replaced. Your settings, tables, ROMs and high scores stay as they are, and so do
-  plugins and other files you added.
+  plugins and other files you added. If you edited one of VPX's own scripts, your edited copy is replaced too and kept in
+  the backup.
 - The replaced files are kept in the folder `pinbot-vpx-backup` inside your VPX folder. **Undo** in the direct message, or
   under `/pinbot vpx`, puts them back. Only the last update can be undone.
+  If you edited a replaced file since, your copy stays next to the old one, with `.pinbot-old` at the end of its name.
 - If the PC is switched off in the middle, PinBot puts the old version back the next time it runs.
 
 PinBot updates only the standard 64-bit version of VPX 10.9 or newer. If you have another build, or more than one VPX
@@ -121,8 +123,8 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 Close Visual Pinball, then open **Remove PinBot** in the Start menu. It asks once, and its window stays open so you
 can read what happened. It puts back your own high scores, unpairs, removes PinBot from Windows startup and the Start
 menu, and removes what an earlier release put into VPX. The kept copy of an older VPX (after `/pinbot vpx`) goes too; the
-VPX you use stays as it is. It refuses (and changes nothing) if Visual Pinball is open or a high-score table
-could not be put back; the window says why.
+VPX you use stays as it is. It refuses if Visual Pinball is open, a high-score table could not be put back, or an
+update of VPX was cut off and could not be put back; the window says why.
 
 The command `"%LOCALAPPDATA%\PinBot\pinbot.exe" uninstall` does the same without asking.
 

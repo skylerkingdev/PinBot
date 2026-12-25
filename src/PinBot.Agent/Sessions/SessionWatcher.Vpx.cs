@@ -26,16 +26,23 @@ public sealed partial class SessionWatcher
     {
         if (!_vpxUnfinished || !Quiet || Now() < _vpxNext) return;
         _vpxNext = Now() + RetryInterval;
-        try { _vpxUnfinished = !VpxUpdates.Recover(); }
+        try
+        {
+            bool half = VpxUpdates.Unfinished;
+            _vpxUnfinished = !VpxUpdates.Recover();
+            // VPX is back: it and its tables are looked for again (without its exe there was none), and the server hears its version
+            if (half && !VpxUpdates.Unfinished) _rediscover = _vpxLook = true;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[vpx] {ex.Message}"); }
     }
 
     /// <summary>The next step of an update or of taking one back. Null while there is nothing to report yet.</summary>
     SetupInstallResult? UpdateVpx(SetupInstall s, CancellationToken ct)
     {
-        if (_vpxUnfinished) return null;
         try
         {
+            if (_vpxUnfinished) return VpxUpdates.Unfinished
+                ? new("refused", "an earlier change of its VPX is not finished yet: a file is in use, or its drive is away. PinBot keeps trying") : null;
             if (VpxUpdates.Outcome(s) is { } known) return known; // done before, and the report did not get through
             if (s.UndoOf is { } undo) return VpxUpdates.Undo(undo, s.Id) ? Done(s) : null;
             if (_vpxComing is not { } coming)

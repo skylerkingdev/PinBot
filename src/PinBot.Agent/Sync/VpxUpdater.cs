@@ -52,6 +52,9 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
     static string Folder(Job j) => Path.Combine(j.Dir, BackupFolder, j.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
     static string New(Job j, Item f) => Path.Combine(Folder(j), "new", f.Path);
     static string Old(Job j, Item f) => Path.Combine(Folder(j), "old", f.Path);
+    /// <summary>What its owner made of a file since the update, while that is being taken back; then beside the old file, with this ending.</summary>
+    static string Mine(Job j, Item f) => Path.Combine(Folder(j), "mine", f.Path);
+    const string Kept = ".pinbot-old";
     static string Live(Job j, Item f) => Path.Combine(j.Dir, f.Path);
     static bool IsExe(Item f) => f.Path.Equals(VpxProgram.ExeName, StringComparison.OrdinalIgnoreCase);
 
@@ -69,8 +72,8 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         var zip = Path.Combine(LocalState.Dir, "vpx-update.zip.part");
         try
         {
-            Forgotten(here.Dir);
             Delete(Folder(job));
+            Save(job); // so that its folder is known, whatever happens
             Directory.CreateDirectory(Folder(job)); // also finds out whether PinBot may write here at all
             Log.Info($"[vpx] getting VPX {to.Text} from its GitHub page");
             await DownloadAsync(to, zip, ct);
@@ -80,7 +83,7 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         }
         catch (Exception ex)
         {
-            Delete(Folder(job));
+            Forget(job);
             throw ex switch
             {
                 Refused or OperationCanceledException when ex is Refused || ct.IsCancellationRequested => ex,
@@ -172,17 +175,28 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         NeedSpace(Folder(job), entries.Sum(e => e.Entry.Length) + Spare);
 
         var items = new List<Item>();
+        var whole = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (entry, name) in entries)
         {
             ct.ThrowIfCancellationRequested();
             var live = Path.Combine(job.Dir, name);
+            // the change is renames, which can't cross drives: a part of VPX that lies elsewhere is not PinBot's to change
+            for (var d = Path.GetDirectoryName(live)!; d.Length > job.Dir.TrimEnd('\\').Length; d = Path.GetDirectoryName(d)!)
+                if (whole.Add(d) && Directory.Exists(d) && new DirectoryInfo(d).LinkTarget is not null)
+                    throw new Refused($"the folder {Path.GetRelativePath(job.Dir, d)} in its VPX is a link to another place, so PinBot leaves that VPX alone");
             if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)) continue; // 130 MB for VPX's developers
             if (Directory.Exists(live)) throw new Refused($"there is a folder where VPX has a file: {name}");
             bool had = File.Exists(live);
             if (had && (Owners.Any(x => name.EndsWith(x, StringComparison.OrdinalIgnoreCase)) || Same(entry, live))) continue;
             var target = Path.Combine(Folder(job), "new", name);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            entry.ExtractToFile(target);
+            // on disk, not only in Windows' memory, before the old file gives up its place
+            using (var from = entry.Open())
+            using (var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                from.CopyTo(file);
+                file.Flush(flushToDisk: true);
+            }
             items.Add(new(name, had, Hash(target)));
         }
         if (VpxBuild.Parse(_buildOf(Path.Combine(Folder(job), "new", VpxProgram.ExeName))) != to)
@@ -240,24 +254,32 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         if (VpxProgram.At(exe, _buildOf) is not { Problem: null, Build: { } now } || now.ToString() != job.From
             || job.Files.Any(f => File.Exists(Live(job, f)) != f.Had || !File.Exists(New(job, f))))
         {
-            Delete(Folder(job));
+            Forget(job);
             throw new Refused("its VPX was changed while the update was being prepared. Run /pinbot vpx again");
         }
         Save(job = job with { Stage = Stage.Changing });
         try
         {
-            foreach (var f in job.Files.Where(f => f.Had).OrderByDescending(IsExe)) Move(Live(job, f), Old(job, f));
+            foreach (var f in job.Files.Where(f => f.Had).OrderByDescending(IsExe))
+            {
+                Move(Live(job, f), Old(job, f));
+                if (IsExe(f) && !noVpx()) throw new Opened(); // from here on none can start
+            }
             foreach (var f in job.Files.OrderBy(IsExe)) Move(New(job, f), Live(job, f));
             if (VpxBuild.Parse(_buildOf(exe))?.ToString() != job.To) throw new IOException("the new VPX could not be read back");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Log.Warn($"[vpx] the update failed ({ex.Message}); putting the old VPX back");
+            if (ex is not Opened) Log.Warn($"[vpx] the update failed ({ex.Message}); putting the old VPX back");
             var detail = $"a file could not be changed ({ex.Message})";
             Save(job = job with { Detail = detail });
             if (!PutBack(job)) throw new Refused($"{detail}, and the old VPX is not completely back yet: PinBot keeps trying. If VPX doesn't start, restart the PC");
-            Save(job with { Stage = Stage.Failed });
-            Delete(Folder(job));
+            if (ex is Opened)
+            {
+                Save(job with { Stage = Stage.Prepared, Detail = null });
+                return false;
+            }
+            Failed(job);
             throw new Refused($"{detail}. Your VPX is as it was");
         }
         Save(job with { Stage = Stage.Installed });
@@ -268,7 +290,13 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         return true;
     }
 
-    /// <summary>Puts back the VPX from before an update. False when a VPX is open; throws <see cref="Refused"/> when it can't be done.</summary>
+    /// <summary>A VPX started in the moment between looking and moving its exe away.</summary>
+    sealed class Opened() : IOException("a VPX was opened");
+
+    /// <summary>
+    /// Puts back the VPX from before an update. False when a VPX is open; throws <see cref="Refused"/> when it can't be
+    /// done, and then the updated VPX is whole again, so it can be played and Undo tried again.
+    /// </summary>
     public bool Undo(long id, long undoId)
     {
         if (!noVpx()) return false;
@@ -276,10 +304,17 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         if (VpxBuild.Parse(_buildOf(Path.Combine(job.Dir, VpxProgram.ExeName)))?.ToString() != job.To)
             throw new Refused("its VPX was changed since that update, so PinBot leaves it as it is");
         if (job.Files.Any(f => f.Had && !File.Exists(Old(job, f)))) throw new Refused("the backup from that update is no longer complete");
-        Save(job = job with { Stage = Stage.Undoing, UndoneBy = undoId });
-        if (!PutBack(job)) throw new Refused("the old VPX is not completely back yet: PinBot keeps trying. If VPX doesn't start, restart the PC");
-        Undone(job);
-        return true;
+        Save(job with { Stage = Stage.Undoing, UndoneBy = undoId });
+        if (PutBack(job with { Stage = Stage.Undoing }))
+        {
+            Undone(job with { UndoneBy = undoId });
+            return true;
+        }
+        if (!PutForward(job)) throw new Refused("a file is in use, and VPX is not complete at the moment: PinBot keeps trying. If VPX doesn't start, restart the PC");
+        Save(job);
+        Delete(Path.Combine(Folder(job), "new"));
+        if (!noVpx()) return false;
+        throw new Refused("a file of VPX is in use. VPX is still the updated version. Try Undo again under /pinbot vpx");
     }
 
     void Undone(Job job)
@@ -289,9 +324,15 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         Log.Good($"[vpx] VPX is back to {VpxBuild.Parse(job.From)?.Text}");
     }
 
+    static void Failed(Job job)
+    {
+        Save(job with { Stage = Stage.Failed });
+        Delete(Folder(job));
+    }
+
     /// <summary>
-    /// The old files back in place, told from where each file is now, so it can be done again after any interruption.
-    /// The exe leaves first and comes back last. A file its owner changed since stays as it is.
+    /// The old files back in place, told from where each file is now, so it can be done again after any interruption:
+    /// each move is one rename, so every file is in exactly one place. The exe leaves first and comes back last.
     /// </summary>
     bool PutBack(Job job)
     {
@@ -299,46 +340,84 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         {
             foreach (var f in job.Files.OrderByDescending(IsExe))
             {
-                // still at "new": it never got to its place. Not ours by its content: its owner's
-                if (File.Exists(New(job, f)) || !File.Exists(Live(job, f)) || Hash(Live(job, f)) != f.Sha256) continue;
-                if (f.Had && !File.Exists(Old(job, f))) continue; // already back, and the same as the release's
-                Move(Live(job, f), New(job, f));
+                bool live = File.Exists(Live(job, f));
+                if (f.Had ? !File.Exists(Old(job, f)) : File.Exists(New(job, f))) continue; // never replaced, or back already
+                if (live)
+                {
+                    // changed by its owner since the update: a file PinBot added is theirs now, and what they made of
+                    // one it replaced is kept beside the old one. During the update itself no one else changes a file:
+                    // another content then is damage
+                    bool theirs = job.Stage == Stage.Undoing && Hash(Live(job, f)) != f.Sha256;
+                    if (theirs && !f.Had) continue;
+                    Move(Live(job, f), theirs ? Mine(job, f) : New(job, f));
+                }
+                if (IsExe(f) && !noVpx()) throw new Opened();
             }
-            foreach (var f in job.Files.Where(f => f.Had).OrderBy(IsExe))
-                if (File.Exists(Old(job, f)) && !File.Exists(Live(job, f))) Move(Old(job, f), Live(job, f));
+            foreach (var f in job.Files.Where(f => f.Had && File.Exists(Old(job, f))).OrderBy(IsExe)) Move(Old(job, f), Live(job, f));
+            foreach (var f in job.Files.Where(f => File.Exists(Mine(job, f)))) Move(Mine(job, f), Live(job, f) + Kept, overwrite: true);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Log.Error($"[vpx] the old VPX is not completely back yet ({ex.Message}); trying again in a minute. Its files are in {Folder(job)}");
+            Log.Error($"[vpx] the old VPX could not be put back ({ex.Message}). Its files are in {Folder(job)}");
             return false;
         }
     }
 
+    /// <summary>An Undo that could not finish: the updated files in place again, the exe last.</summary>
+    bool PutForward(Job job)
+    {
+        try
+        {
+            foreach (var f in job.Files.OrderBy(IsExe))
+            {
+                var updated = File.Exists(New(job, f)) ? New(job, f) : Mine(job, f);
+                if (!File.Exists(updated)) continue; // it never left
+                if (f.Had && !File.Exists(Old(job, f))) Move(Live(job, f), Old(job, f));
+                Move(updated, Live(job, f));
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Error($"[vpx] VPX is not complete at the moment ({ex.Message}); trying again in a minute. Its files are in {Folder(job)}");
+            return false;
+        }
+    }
+
+    /// <summary>Whether a change of VPX is still half done (<see cref="Recover"/> could not finish it yet).</summary>
+    public bool Unfinished => Jobs().Any(j => j.Stage is Stage.Changing or Stage.Undoing);
+
     /// <summary>
     /// Finishes what was interrupted (PinBot or the PC stopped in the middle, or a file was in use): the VPX from before
-    /// is put back. Returns false when something is still to be done.
+    /// is put back. Returns false when something is still to be done. Not while an update is being prepared.
     /// </summary>
     public bool Recover()
     {
         bool done = true;
-        foreach (var job in Jobs().Where(j => j.Stage is Stage.Changing or Stage.Undoing))
+        foreach (var job in Jobs())
         {
+            if (job.Stage == Stage.Prepared) { Forget(job); continue; } // never began
+            if (job.Stage is not (Stage.Changing or Stage.Undoing)) continue;
             if (!Directory.Exists(job.Dir))
             {
                 // the whole VPX is gone, or only its drive is away: then it is finished when that is back
                 if (Directory.Exists(Path.GetPathRoot(job.Dir))) Forget(job); else done = false;
                 continue;
             }
+            // its owner could not start VPX and installed another one over it: that one is left alone
+            if (VpxBuild.Parse(_buildOf(Path.Combine(job.Dir, VpxProgram.ExeName)))?.ToString() is { } now && now != job.From && now != job.To)
+            {
+                Failed(job with { Detail = "VPX was installed anew meanwhile" });
+                continue;
+            }
             if (!noVpx() || !PutBack(job)) { done = false; continue; }
             if (job.Stage == Stage.Undoing) { Undone(job); continue; }
-            Save(job with { Stage = Stage.Failed, Detail = job.Detail ?? "the update was interrupted" });
-            Delete(Folder(job));
+            Failed(job with { Detail = job.Detail ?? "the update was interrupted" });
             Log.Warn($"[vpx] an update that did not finish was taken back: VPX is as it was ({VpxBuild.Parse(job.From)?.Text})");
         }
         return done;
     }
-
     /// <summary>
     /// What became of this request if PinBot already did it, for a report that did not get through. The version is
     /// compared too: a server put back from a backup counts its requests from an earlier number again.
@@ -381,7 +460,7 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
             JsonSerializer.Serialize(fs, job);
             fs.Flush(flushToDisk: true);
         }
-        File.Move(tmp, JobPath(job.Id), overwrite: true);
+        Native.Rename(tmp, JobPath(job.Id), overwrite: true); // on disk before the first file of VPX moves
     }
 
     static void Forget(Job job)
@@ -390,19 +469,9 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         try { File.Delete(JobPath(job.Id)); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>Folders of updates that never began (PinBot stopped while getting one ready).</summary>
-    static void Forgotten(string vpxDir)
+    /// <summary>PinBot leaves this PC, with nothing half done (<see cref="Recover"/>): the kept old version goes too.</summary>
+    public static void ForgetAll()
     {
-        var all = Path.Combine(vpxDir, BackupFolder);
-        if (!Directory.Exists(all)) return;
-        foreach (var dir in Directory.GetDirectories(all))
-            if (long.TryParse(Path.GetFileName(dir), out var id) && !File.Exists(JobPath(id))) Delete(dir);
-    }
-
-    /// <summary>PinBot leaves this PC: the kept old version goes too. Not while an update is half done.</summary>
-    public void ForgetAll()
-    {
-        if (!Recover()) return;
         foreach (var job in Jobs())
         {
             Forget(job);
@@ -411,18 +480,17 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         }
     }
 
-    void Move(string from, string to)
+    void Move(string from, string to, bool overwrite = false)
     {
         BeforeMove?.Invoke(from);
         Directory.CreateDirectory(Path.GetDirectoryName(to)!);
         for (int attempt = 1; ; attempt++)
         {
             // a virus scanner may hold a file for a moment
-            try { File.Move(from, to); return; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5 && File.Exists(from) && !File.Exists(to)) { Thread.Sleep(200); }
+            try { Native.Rename(from, to, overwrite); return; }
+            catch (IOException) when (attempt < 5 && File.Exists(from) && (overwrite || !File.Exists(to))) { Thread.Sleep(200); }
         }
     }
-
     /// <summary>Deletes a folder PinBot made. What can't go now is left for the next time.</summary>
     static void Delete(string dir)
     {

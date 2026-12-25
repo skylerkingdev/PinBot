@@ -34,6 +34,24 @@ public static class Native
         SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PowerThrottlingState>());
     }
 
+    /// <summary>
+    /// Renames a file on its drive, and returns once Windows has that on disk: a power cut later doesn't take it back.
+    /// Never a copy to another drive, so the file is always whole and in one place. Any failure is an <see cref="IOException"/>.
+    /// </summary>
+    public static void Rename(string from, string to, bool overwrite = false)
+    {
+        if (!MoveFileEx(Long(from), Long(to), WriteThrough | (overwrite ? ReplaceExisting : 0)))
+            throw new IOException($"{Path.GetFileName(from)}: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError()).TrimEnd('.')}");
+    }
+
+    static string Long(string path) => (path = Path.GetFullPath(path)).StartsWith(@"\\", StringComparison.Ordinal) ? path : @"\\?\" + path;
+
+    const uint ReplaceExisting = 0x1, WriteThrough = 0x8;
+
+    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool MoveFileEx(string from, string to, uint flags);
+
     /// <summary>After a burst of work (startup, a finished game): give memory back to Windows.</summary>
     public static void TrimMemory()
     {

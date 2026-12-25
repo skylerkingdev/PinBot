@@ -337,7 +337,7 @@ ALTER TABLE table_update ADD CONSTRAINT table_update_kind_check CHECK (kind IN (
 ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS base text;
 ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS target text;
 ALTER TABLE setup_install DROP CONSTRAINT IF EXISTS setup_install_kind_check;
-ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix', 'settings', 'vpx')); -- 'settings': v31, 'vpx': v32
+ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix', 'settings')); -- 'settings': v31
 ALTER TABLE member_pref ADD COLUMN IF NOT EXISTS share_fixes text NOT NULL DEFAULT 'ask' CHECK (share_fixes IN ('ask', 'always', 'never'));
 
 -- v25: Library, step 1 (docs/LIBRARY.md). Off until a manager picks the curator's VPin (setting library_curator).
@@ -445,7 +445,23 @@ END $$;
 ALTER TABLE table_file ADD COLUMN IF NOT EXISTS options text;
 ALTER TABLE table_update ADD COLUMN IF NOT EXISTS options text;
 
--- v32: /pinbot vpx: the VPX of each VPin (its full version, or why PinBot doesn't update it; both NULL: not said). An
--- update, and taking it back, is a setup_install of kind 'vpx' (content: the build to have, previous: the one before).
+-- v32: /pinbot vpx (docs/VPIN.md): the VPX of each VPin (its full version, or why PinBot doesn't update it; both NULL:
+-- not said), and the updates its owner asked for. content: the build to have, previous: the one before. A table of its
+-- own, not a new kind in setup_install: a server from before this one would not start over such rows (it sets that
+-- table's kinds again at every start). The ids come from there all the same: a VPin reports both kinds by id alone.
 ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS vpx_build text;
 ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS vpx_problem text;
+CREATE TABLE IF NOT EXISTS vpx_update (
+    id               bigint PRIMARY KEY DEFAULT nextval('setup_install_id_seq'),
+    undo_of          bigint REFERENCES vpx_update (id),
+    cabinet_id       text NOT NULL REFERENCES cabinet (id),
+    content          text NOT NULL,
+    requested_by     text NOT NULL,
+    requested_at_utc timestamptz NOT NULL,
+    state            text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'installed', 'refused', 'expired')),
+    detail           text,
+    previous         text,
+    done_at_utc      timestamptz,
+    notified_at_utc  timestamptz
+);
+CREATE INDEX IF NOT EXISTS vpx_update_cabinet ON vpx_update (cabinet_id);

@@ -396,6 +396,13 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             Log.Error("PinBot is running and did not stop. Close its window (taskbar) and try again.");
             return 1;
         }
+        // an update of VPX that was cut off: put back before anything else, or no one ever would
+        using (var http = new HttpClient())
+            if (!new PinBot.Agent.Sync.VpxUpdater(http, () => !SessionWatcher.VpxRunning()).Recover())
+            {
+                Log.Error("Your VPX is not completely back after an update (a file is in use, or its drive is away), so PinBot stays installed. Restart the PC and try again.");
+                return 1;
+            }
         // where the tables are now, so a file whose table moved is followed, and one whose table is gone is closed
         // (the original kept in PinBot's folder) instead of holding PinBot here for good. Looked up first: if that
         // fails, nothing has been ended yet.
@@ -426,7 +433,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release
         PluginLeftovers.Remove(inst.Setups, () => !SessionWatcher.VpxRunning());
         // the VPX from before an update made with /pinbot vpx; the one in use stays as it is
-        using (var http = new HttpClient()) new PinBot.Agent.Sync.VpxUpdater(http, () => !SessionWatcher.VpxRunning()).ForgetAll();
+        PinBot.Agent.Sync.VpxUpdater.ForgetAll();
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");
         else if (told == false) Log.Out("The server could not be told. It leaves this VPin out by itself after 30 days without contact.");

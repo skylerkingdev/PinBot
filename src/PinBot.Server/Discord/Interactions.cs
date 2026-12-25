@@ -176,6 +176,14 @@ public static class Interactions
                 return await Library.LibraryCommands.TakeAsync(c, lib, clicker, library, now);
             return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
         }
+        // "Update" and "Undo" of /pinbot vpx: under its answer, and Undo on the direct message too
+        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } vpx && vpx.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal))
+        {
+            var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
+            if (clicker is null) return Results.BadRequest();
+            await using var c = await db.OpenAsync();
+            return await VpxUpdates.ButtonAsync(c, vpx, clicker, library, changes, now);
+        }
         if (interaction["guild_id"]?.GetValue<string>() != discord.GuildId) return Reply("PinBot is not set up for this server.", ephemeral: true);
 
         var member = interaction["member"]!;
@@ -189,7 +197,6 @@ public static class Interactions
             var id = interaction["data"]?["custom_id"]?.GetValue<string>() ?? "";
             if (id == StartCancel) return Update("Not started.");
             await using var c = await db.OpenAsync();
-            if (id.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal)) return await VpxUpdates.ButtonAsync(c, id, caller.UserId, library, changes, now);
             if (id.StartsWith(GamesPagePrefix, StringComparison.Ordinal) && int.TryParse(id[GamesPagePrefix.Length..], out var page))
                 return await GamesAsync(c, now, options, caller, page, update: true);
             // "start:<game>:<hours>" from the "Start anyway" button

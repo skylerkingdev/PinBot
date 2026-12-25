@@ -15,7 +15,7 @@ public static class SetupInstalls
     public const string Use = "tu:usepov", UseFix = "tu:usefix", Go = "tu:povgo", GoFix = "tu:fixgo", Undo = "tu:povundo";
     /// <summary>An install a VPin hasn't picked up in this long is dropped (the member is told).</summary>
     public static readonly TimeSpan Within = TimeSpan.FromDays(7);
-    const int MaxDetail = 300;
+    internal const int MaxDetail = 300;
 
     public static JsonObject UseButtonRow(long updateId, string label = "Use this POV", string kind = "pov") => new()
     {
@@ -166,9 +166,7 @@ public static class SetupInstalls
             VALUES (@Kind, 'undo', @Id, @UpdateId, @CabinetId, @TableName, @Mode, @content, @Target, @userId, @now)
             """, new { r.Kind, r.Id, r.UpdateId, r.CabinetId, r.TableName, r.Mode, content = r.Kind == "fix" ? "" : r.Previous ?? "", r.Target, userId, now });
         changes.Notify();
-        return r.Kind == VpxUpdates.Kind
-            ? "⏳ Putting your old VPX back: done the next time no table is running on that VPin, and PinBot DMs you."
-            : r.Kind == "fix"
+        return r.Kind == "fix"
             ? "⏳ Taking the fix back: done the next time no table is running on that VPin, and PinBot DMs you."
             : $"⏳ Putting your own {(r.Kind == "pov" ? "view" : "settings")} back: done the next time no table is running on that VPin, and PinBot DMs you.";
     }
@@ -177,14 +175,15 @@ public static class SetupInstalls
 
     public static async Task<int> PendingCountAsync(NpgsqlConnection conn, string cabinet, DateTime now) =>
         await conn.ExecuteScalarAsync<int>("""
-            SELECT count(*) FROM setup_install WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since
+            SELECT (SELECT count(*) FROM setup_install WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since)
+                 + (SELECT count(*) FROM vpx_update WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since)
             """, new { cabinet, since = now - Within });
 
     public static async Task<List<SetupInstall>> PendingAsync(NpgsqlConnection conn, string cabinet, DateTime now) =>
         (await conn.QueryAsync<SetupInstall>("""
             SELECT id, kind, table_name AS "table", mode, content, base, target, undo_of FROM setup_install
             WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since ORDER BY id
-            """, new { cabinet, since = now - Within })).ToList();
+            """, new { cabinet, since = now - Within })).Concat(await VpxUpdates.PendingAsync(conn, cabinet, now)).ToList();
 
     static string? Hash(string? h) => h is { Length: 64 } && h.All(char.IsAsciiHexDigit) ? h.ToLowerInvariant() : null;
 
@@ -199,20 +198,17 @@ public static class SetupInstalls
         var row = await conn.QuerySingleOrDefaultAsync<(string Kind, string TableName, string? Mode)?>("""
             SELECT kind, table_name, mode FROM setup_install WHERE id = @id AND cabinet_id = @cabinet AND state = 'pending' FOR UPDATE
             """, new { id, cabinet }, tx);
-        if (row is not { } r) return false;
+        if (row is not { } r) return await VpxUpdates.ReportAsync(conn, tx, cabinet, id, result, now);
         var detail = result.Detail is { } d ? (d.Length > MaxDetail ? d[..MaxDetail] : d) : null;
         var previous = r.Kind switch
         {
             "pov" => TableUpdates.CleanPov(r.Mode, result.Previous),
             "settings" => TableSettings.Text(TableSettings.Parse(result.Previous, out _)),
-            VpxUpdates.Kind => VpxBuild.Parse(result.Previous)?.ToString(),
             _ => Hash(result.Previous),
         };
         await conn.ExecuteAsync("""
             UPDATE setup_install SET state = @State, detail = @detail, previous = @previous, done_at_utc = @now WHERE id = @id
             """, new { result.State, detail, previous, now, id }, tx);
-        if (result.State == "installed" && r.Kind == VpxUpdates.Kind)
-            await VpxUpdates.RecordAsync(conn, tx, cabinet, new(result.Now, null));
         if (result.State == "installed" && r.Kind == "pov")
             await conn.ExecuteAsync("""
                 UPDATE table_file SET pov = @pov WHERE cabinet_id = @cabinet AND table_name = @TableName AND pov_mode = @Mode
@@ -245,7 +241,7 @@ public static class SetupInstalls
     // ---------------- telling the member ----------------
 
     sealed record Done(long Id, string Kind, string Action, string State, string? Detail, string RequestedBy, string CabinetName, string? Title,
-        string? Version, string? Mode, string? Sharer, string Content, string? Previous);
+        string? Version, string? Mode, string? Sharer);
 
     /// <summary>DMs each member whose install finished, failed or expired (once), with Undo after an install.</summary>
     public static async Task NotifyAsync(NpgsqlConnection conn, IDiscordApi api, ILogger log, DateTime now, CancellationToken ct)
@@ -255,7 +251,7 @@ public static class SetupInstalls
             """, new { now, since = now - Within });
         var done = (await conn.QueryAsync<Done>("""
             SELECT i.id, i.kind, i.action, i.state, i.detail, i.requested_by, c.name AS cabinet_name, COALESCE(u.name, i.table_name) AS title,
-                   u.version, i.mode, u.owner_user_id AS sharer, i.content, i.previous
+                   u.version, i.mode, u.owner_user_id AS sharer
             FROM setup_install i JOIN cabinet c ON c.id = i.cabinet_id LEFT JOIN table_update u ON u.id = i.update_id
             WHERE i.state IN ('installed', 'refused', 'expired') AND i.notified_at_utc IS NULL ORDER BY i.id
             """)).ToList();
@@ -267,7 +263,7 @@ public static class SetupInstalls
             var what = d.Kind == "fix" ? "script fix" : d.Kind == "pov" ? $"{Mode(d.Mode)} POV" : d.Mode is null ? "settings" : $"{Mode(d.Mode)} POV and settings";
             var own = d.Kind == "settings" ? "settings" : "view";
             var message = new JsonObject { ["allowed_mentions"] = DiscordMessages.NoPings() };
-            message["content"] = d.Kind == VpxUpdates.Kind ? VpxUpdates.Notice(cab, d.Action == "undo", d.State, d.Detail, d.Content, d.Previous) : (d.Action, d.State) switch
+            message["content"] = (d.Action, d.State) switch
             {
                 ("install", "installed") => $"✅ Installed {whose} {what} for **{title}**{(d.Version is { } v ? $" v{Interactions.Md(v)}" : "")} on **{cab}**. " +
                                             (d.Kind == "fix" ? "Undo takes it back." : $"Undo puts your own {own} back."),

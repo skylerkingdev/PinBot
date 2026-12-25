@@ -210,11 +210,117 @@ public sealed partial class GameTests
         Assert.EndsWith("2", Assert.Single(vpx.Backups));
         Assert.Contains("no longer kept", Assert.Throws<VpxUpdater.Refused>(() => vpx.Updater().Undo(1, 3)).Message);
         var files = vpx.Files();
-        vpx.Updater().ForgetAll();
+        VpxUpdater.ForgetAll();
         Assert.False(Directory.Exists(Path.Combine(vpx.Dir, VpxUpdater.BackupFolder)));
         Assert.Equal(files, vpx.Files());
     }
 
+    /// <summary>Undo moves the exe away first: a file that stays in use must not leave the owner without VPX.</summary>
+    [Fact]
+    public async Task An_Undo_that_a_file_in_use_stops_leaves_the_updated_VPX_whole_and_can_be_tried_again()
+    {
+        long id = 0;
+        foreach (var name in new[] { VpxProgram.ExeName, @"plugins\pinmame\pinmame64.dll", @"plugins\new\new.dll", @"scripts\core.vbs" })
+        {
+            var vpx = new FakeVpx();
+            var before = vpx.Files();
+            await UpdateAsync(vpx, ++id);
+            vpx.Put("scripts/core.vbs", "edited by its owner");
+            var updated = vpx.Files();
+            using (new FileStream(Path.Combine(vpx.Dir, name), FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert.Contains("still the updated version", Assert.Throws<VpxUpdater.Refused>(() => vpx.Updater().Undo(id, 1000 + id)).Message);
+            Assert.Equal(updated, vpx.Files());
+            Assert.False(vpx.Updater().Unfinished);
+            Assert.True(vpx.Updater().Undo(id, 2000 + id));
+            before[@"scripts\core.vbs.pinbot-old"] = "edited by its owner"; // the old file is back, and theirs is not lost
+            Assert.Equal(before, vpx.Files());
+        }
+        // stopped once at any other step
+        for (int at = 1; ; at++)
+        {
+            var vpx = new FakeVpx();
+            await UpdateAsync(vpx, ++id);
+            var updated = vpx.Files();
+            int n = 0;
+            try { Assert.True(vpx.Updater(_ => { if (++n == at) throw new IOException("in use"); }).Undo(id, 1000 + id)); }
+            catch (VpxUpdater.Refused) { Assert.Equal(updated, vpx.Files()); continue; }
+            Assert.Equal(8, at);
+            return;
+        }
+    }
+
+    [Fact]
+    public async Task A_new_file_that_was_damaged_by_the_power_cut_is_not_taken_for_the_owners()
+    {
+        var vpx = new FakeVpx();
+        var before = vpx.Files();
+        var job = await vpx.Updater().PrepareAsync(1, FakeVpx.New, vpx.Here, default);
+        int n = 0;
+        Assert.Throws<InvalidOperationException>(() => vpx.Updater(_ => { if (++n == 7) throw new InvalidOperationException("the power went"); }).Install(job));
+        foreach (var name in new[] { "plugins/pinmame/pinmame64.dll", "plugins/new/new.dll", "scripts/core.vbs" }) vpx.Put(name, "\0\0\0");
+        Assert.True(vpx.Updater().Unfinished);
+        Assert.True(vpx.Updater().Recover());
+        Assert.Equal(before, vpx.Files());
+    }
+
+    [Fact]
+    public async Task A_VPX_its_owner_installed_over_a_half_done_update_is_left_alone()
+    {
+        var vpx = new FakeVpx();
+        var job = await vpx.Updater().PrepareAsync(1, FakeVpx.New, vpx.Here, default);
+        int n = 0;
+        Assert.Throws<InvalidOperationException>(() => vpx.Updater(_ => { if (++n == 5) throw new InvalidOperationException("the power went"); }).Install(job));
+        vpx.Put(VpxProgram.ExeName, "10.9.1.8000.bbbbbbbbb");
+        vpx.Put("scripts/core.vbs", "newer core");
+        var now = vpx.Files();
+        Assert.True(vpx.Updater().Recover());
+        Assert.Equal(now, vpx.Files());
+        Assert.Empty(vpx.Backups);
+    }
+
+    [Fact]
+    public async Task A_VPX_that_starts_at_the_last_moment_keeps_its_files_and_the_update_waits()
+    {
+        var vpx = new FakeVpx();
+        var before = vpx.Files();
+        var job = await vpx.Updater().PrepareAsync(1, FakeVpx.New, vpx.Here, default);
+        int asked = 0;
+        Assert.False(vpx.Updater(noVpx: () => ++asked != 2).Install(job)); // closed when asked first, open right after the exe left
+        Assert.Equal(before, vpx.Files());
+        Assert.True(vpx.Updater().Install(job));
+        var updated = vpx.Files();
+        asked = 0;
+        Assert.False(vpx.Updater(noVpx: () => ++asked == 1).Undo(1, 2));
+        Assert.Equal(updated, vpx.Files());
+        Assert.True(vpx.Updater().Undo(1, 2));
+        Assert.Equal(before, vpx.Files());
+    }
+
+    [Fact]
+    public async Task What_PinBot_only_began_to_prepare_is_cleaned_up()
+    {
+        var vpx = new FakeVpx();
+        var before = vpx.Files();
+        await vpx.Updater().PrepareAsync(1, FakeVpx.New, vpx.Here, default); // and PinBot stops here
+        Assert.Single(vpx.Backups);
+        Assert.True(vpx.Updater().Recover());
+        Assert.Empty(vpx.Backups);
+        Assert.Equal(before, vpx.Files());
+    }
+
+    [Fact]
+    public async Task A_VPX_with_a_part_that_lies_elsewhere_is_left_alone()
+    {
+        var vpx = new FakeVpx();
+        var elsewhere = Path.Combine(TestData.TempDir(), "scripts");
+        Directory.Move(Path.Combine(vpx.Dir, "scripts"), elsewhere);
+        using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{Path.Combine(vpx.Dir, "scripts")}\" \"{elsewhere}\"") { CreateNoWindow = true, RedirectStandardOutput = true })!)
+            await mk.WaitForExitAsync();
+        var ex = await Assert.ThrowsAsync<VpxUpdater.Refused>(() => vpx.Updater().PrepareAsync(1, FakeVpx.New, vpx.Here, default));
+        Assert.Contains("is a link to another place", ex.Message);
+        Assert.Equal("old core", File.ReadAllText(Path.Combine(elsewhere, "core.vbs")));
+        Directory.Delete(Path.Combine(vpx.Dir, "scripts")); // the link only
+    }
     /// <summary>What GitHub answers, each wrong in one way, and what the owner reads.</summary>
     static readonly (string Why, Action<FakeVpx> Wrong)[] NotTheRelease =
     [
