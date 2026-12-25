@@ -122,10 +122,9 @@ ALTER TABLE cabinet      ADD COLUMN IF NOT EXISTS paired_by       text;
 ALTER TABLE cabinet      ADD COLUMN IF NOT EXISTS paired_by_name  text;
 ALTER TABLE pairing_code ADD COLUMN IF NOT EXISTS created_by_name text;
 
--- v6: close competitions as soon as no cabinet can still deliver a result. A cabinet reports when it has nothing left
--- to upload; a competition is final once every cabinet with the game did so after its deadline (or a manager closes it).
-ALTER TABLE cabinet     ADD COLUMN IF NOT EXISTS caught_up_at_utc  timestamptz;
-ALTER TABLE competition ADD COLUMN IF NOT EXISTS finalized_at_utc  timestamptz;
+-- v6: closed competitions early, which is no longer done: its columns go
+ALTER TABLE cabinet     DROP COLUMN IF EXISTS caught_up_at_utc;
+ALTER TABLE competition DROP COLUMN IF EXISTS finalized_at_utc;
 
 -- v7: the leaderboard message is pinned while a competition runs: NULL (not pinned), 'pinned', 'unpinned', or
 -- 'denied' (the bot may not pin in that channel; not retried for this competition)

@@ -60,6 +60,7 @@ On startup and every tick, unfinished journal entries are reconciled from the li
 | BackedUp | the competition file (possibly played since) | Ready: the swap had completed |
 | BackedUp | neither, by hash and content | **NeedsRecovery** |
 | Restoring | the original | Restored |
+| Restoring | the very file PinBot put back, with games played on it since | Restored; those games stay |
 | Restoring | anything else, with the backup verified | restore retried |
 | any | backup missing or changed | **NeedsRecovery**; nothing overwritten |
 | — | `entry.json` unreadable | **NeedsRecovery**; that folder is left alone |

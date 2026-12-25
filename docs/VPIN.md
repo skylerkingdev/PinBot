@@ -52,7 +52,7 @@ When you move or rename your table folder, or give each table a folder of its ow
 
 PinBot puts nothing into VPX and changes none of its settings, unless you ask for the [frame](#a-frame-around-the-score-display) or a [VPX update](#updating-vpx). It only watches the folders where PinMAME saves score files. When a table stops, PinMAME saves that table's score file, and PinBot reads it. So every game is read on its own, also when you play one table after another from VPX's own wheel without closing VPX.
 
-If you leave VPX open on its own wheel, three things wait until you close it. PinBot updates and library changes wait until VPX is closed; closing it once, or restarting the PC, lets them through.
+If you leave VPX open on its own wheel, three things wait until you close it. Closing it once, or restarting the PC, lets them through.
 
 - A new competition's table is prepared, and a finished one is put back, when VPX is closed. A table you play in the meantime is handled right after that game. [NVRAM-SAFETY.md](NVRAM-SAFETY.md) says what that means for a game played in between.
 - PinBot updates itself.

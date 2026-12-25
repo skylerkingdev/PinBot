@@ -241,12 +241,13 @@ public sealed partial class SessionWatcher
                 if (v.Table is { } t && Path.IsPathRooted(t)) { own.Add(setup?.NvramFor(t)); own.AddRange(Inventory.NvramDirsFor(t, inst)); }
                 WatchAlso(own.OfType<string>());
             }
-            if (_vpx.Count == 0)
+            if (_before is not null) _before.Include(_allDirs, maps); // also kept without a VPX: a save of the last one is not read yet
+            else
             {
                 _before = NvramSnapshot.Capture(_allDirs, [], maps);
                 _since = v.StartedUtc;
             }
-            else if (_since is { } since && (v.StartedUtc is not { } started || started < since)) _since = v.StartedUtc;
+            if (_since is { } since && (v.StartedUtc is not { } started || started < since)) _since = v.StartedUtc;
             _vpx[pid] = v;
             Log.Info($"VPX open    pid={pid}{(setup is null ? "" : $" {setup.VersionText}")}{(v.Table is null ? "" : $" table={v.Table}")}; " +
                      $"{Plural.Of(_before!.Bytes.Count, "score file")} kept to compare ({_vpx.Count} VPX open)");
@@ -304,14 +305,16 @@ public sealed partial class SessionWatcher
     internal async Task<(int Games, bool Closed)> PassAsync(CancellationToken ct)
     {
         bool closed = Poll();
+        SaveResults(); // those the disk did not take before
         if ((closed || _lookAtFolders) && _before is { } before)
         {
             _lookAtFolders = false;
             foreach (var path in before.ChangedFiles(NvramSnapshot.Stamp(before.Dirs))) _changed.TryAdd(path, Now());
         }
         int games = await ReadSavesAsync(ct);
-        // the saves of a VPX that closed are read: every game still running began after the oldest open VPX did
-        if (_vpx.Count > 0)
+        // the saves of a VPX that closed are read (while one is not, it is still judged by when that VPX opened): every
+        // game still running began after the oldest open VPX did
+        if (_vpx.Count > 0 && _changed.IsEmpty)
             _since = _vpx.Values.All(v => v.StartedUtc is not null) && _vpx.Values.Min(v => v.StartedUtc!.Value) is var oldest
                 ? _since is { } since && since > oldest ? since : oldest
                 : null;
@@ -350,9 +353,35 @@ public sealed partial class SessionWatcher
             .OrderBy(kv => kv.Value).ToList();
         if (saves.Count == 0) return 0;
         bool whole = await NvramSnapshot.WaitUntilWrittenAsync(saves.Select(kv => kv.Key).ToList(), maps, SettleStep, TimeSpan.FromSeconds(30), ct);
-        foreach (var (path, seen) in saves) ReadSave(before, path, seen, whole);
-        return saves.Count;
+        int read = 0;
+        foreach (var (path, seen) in saves)
+        {
+            // a file that is in use for a moment (the score file, state.json, the journal) must not cost the game, nor the
+            // other games their turn. Nothing is reported before all of it was read, so no game is ever reported twice
+            for (int tries = 1; ; tries++)
+            {
+                try { ReadSave(before, path, seen, whole); read++; _unreadTold.Remove(path); break; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (tries == ReadTries)
+                    {
+                        // it stays to be read at the next pass, and its file is not replaced before that (MayTouch)
+                        _changed.TryAdd(path, seen);
+                        if (_unreadTold.Add(path)) Log.Error($"{path}: this game can't be read yet, tried again: {ex.Message}");
+                        break;
+                    }
+                    await Task.Delay(SettleStep, ct);
+                }
+            }
+        }
+        return read;
     }
+
+    /// <summary>Score files with a game that could not be read yet: said once.</summary>
+    readonly HashSet<string> _unreadTold = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How often a save is tried to be read, <see cref="SettleStep"/> apart.</summary>
+    const int ReadTries = 5;
 
     /// <summary>One save: what it changed, whether that counts for a competition, and what it teaches about its table.</summary>
     void ReadSave(NvramSnapshot before, string path, DateTime seenUtc, bool whole)
@@ -372,26 +401,30 @@ public sealed partial class SessionWatcher
 
         // a file PinBot wrote while a VPX was open: was that overwritten by a game that had read the file before?
         string? overwritten = null;
-        if (_check.Remove(path, out int times) && times == 0 && nvram?.Recheck(path) is { } found)
+        if (_check.TryGetValue(path, out int times) && times == 0 && nvram?.Recheck(path) is { } found)
         {
             overwritten = found;
             _check[path] = 1; // see ScoreFileReplaced: found twice in a row it is the ROM itself (DetectRejection)
             problems.Add(found);
         }
+        else _check.Remove(path);
 
         var verdict = overwritten is null ? CompetitionVerdict(path, saved) : null;
         if (overwritten is null && o.Diff?.SuspectedReset == true) DetectRejection(game, o, before.Bytes.GetValueOrDefault(path));
-        Learn(game);
+        // from here on this is what the file held before the next game: nothing below reads this one again
+        before.Hold(path, stamp, o.After is null ? null : bytes);
         Print(game, o, problems, verdict);
         QueueResults(game, o, problems, verdict);
-
-        // from here on this is what the file held before the next game
-        before.Hold(path, stamp, o.After is null ? null : bytes);
+        Learn(game); // after the score is safe
         _saved[path] = saved;
-        foreach (var v in _vpx.Values) v.Saves++;
+        foreach (var v in _vpx.Values.Where(v => !(v.StartedUtc > saved))) v.Saves++;
         // with one VPX open, its next game begins after this save
-        if (_vpx.Count == 1 && _vpx.Values.First().StartedUtc is { } started && started < saved) _since = saved;
+        if (SaverOf(saved)?.StartedUtc is { } started && started < saved) _since = saved;
     }
+
+    /// <summary>The only open VPX, when it can be the one that saved at that moment: it was open then, and none closed since.</summary>
+    Vpx? SaverOf(DateTime savedUtc) =>
+        _vpx.Count == 1 && _lastExit < savedUtc && _vpx.Values.First() is var v && !(v.StartedUtc > savedUtc) ? v : null;
 
     /// <summary>Durably queues every new, trusted, attributable entry that counts for a server competition.</summary>
     void QueueResults(Game game, RomOutcome o, List<string> problems, (string Id, bool Counts, string Text)? verdict)
@@ -400,11 +433,33 @@ public sealed partial class SessionWatcher
         if (verdict is not { Counts: true } v || !long.TryParse(v.Id, out var competitionId)) return;
         foreach (var e in o.Diff.NewEntries.Where(e => e.Initials != null && e.Score > 0))
         {
-            var ev = new ResultEvent(Guid.NewGuid(), competitionId, game.Id, o.Rom, e.Initials!, e.Score!.Value, ServerTime(game.SavedUtc), MemoryMaps.ParserVersion);
-            outbox.Enqueue(ev);
+            _unsaved.Add(new ResultEvent(Guid.NewGuid(), competitionId, game.Id, o.Rom, e.Initials!, e.Score!.Value, ServerTime(game.SavedUtc), MemoryMaps.ParserVersion));
             _resultsWaiting = true;
-            Log.Info($"[sync] queued {e.Initials} {e.Score:N0} for competition {competitionId} (event {ev.EventId})");
         }
+        SaveResults();
+    }
+
+    /// <summary>Results that are not in the outbox yet. Each keeps its id, so the server counts it once however often it is written.</summary>
+    readonly List<ResultEvent> _unsaved = [];
+    bool _unsavedTold;
+
+    /// <summary>Writes them to the outbox. What the disk does not take now (full, a file in use) stays, for the next pass.</summary>
+    void SaveResults()
+    {
+        while (outbox is not null && _unsaved.Count > 0)
+        {
+            var ev = _unsaved[0];
+            try { outbox.Enqueue(ev); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!_unsavedTold) Log.Error($"[sync] {ev.Initials} {ev.Score:N0} can't be saved yet, tried again: {ex.Message}");
+                _unsavedTold = true;
+                return;
+            }
+            _unsaved.RemoveAt(0);
+            Log.Info($"[sync] queued {ev.Initials} {ev.Score:N0} for competition {ev.CompetitionId} (event {ev.EventId})");
+        }
+        _unsavedTold = false;
     }
 
     /// <summary>The competition for this NVRAM file that was running at that moment (it had begun, not ended), if any.</summary>
@@ -454,15 +509,15 @@ public sealed partial class SessionWatcher
         if (RejectedRom.Applies(LocalState.Load(), o.Rom, Sync.AutoUpdate.Version)) return;
 
         var now = DateTime.UtcNow;
-        var dir = Path.Combine(LocalState.Dir, "diagnostics", $"{o.Rom}-{now:yyyyMMddTHHmmss}");
+        var dir = Path.Combine(LocalState.Dir, "diagnostics", $"{o.Rom}-{game.SavedUtc:yyyyMMddTHHmmss}"); // one folder, however often this is tried
         try
         {
             Directory.CreateDirectory(dir);
             if (competitionFile is not null) File.WriteAllBytes(Path.Combine(dir, "competition-file.nv"), competitionFile);
             if (HighScoreReader.ReadShared(o.NvPath).Bytes is { } after) File.WriteAllBytes(Path.Combine(dir, "after-game.nv"), after);
-            if (File.Exists(owner.BackupPath)) File.Copy(owner.BackupPath, Path.Combine(dir, "original.nv"), overwrite: true);
+            if (File.Exists(owner.BackupPath) && !File.Exists(Path.Combine(dir, "original.nv"))) File.Copy(owner.BackupPath, Path.Combine(dir, "original.nv"));
         }
-        catch (IOException ex) { Log.Warn($"[{game.Id}] some diagnostic files could not be saved: {ex.Message}"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[{game.Id}] some diagnostic files could not be saved: {ex.Message}"); }
 
         LocalState.Update(st =>
         {
@@ -499,7 +554,7 @@ public sealed partial class SessionWatcher
             : UsesFile(game.Rom, name);
 
         string? table = null;
-        if (_vpx.Count == 1 && _vpx.Values.First() is { Table: { } started, Saves: 0 } && Path.IsPathRooted(started) && File.Exists(started))
+        if (SaverOf(game.SavedUtc) is { Table: { } started, Saves: 0 } && Path.IsPathRooted(started) && File.Exists(started))
         {
             var info = _tables.FirstOrDefault(t => t.TablePath.Equals(started, StringComparison.OrdinalIgnoreCase));
             // a script that names its ROMs must name this one; one PinBot can't read a ROM from is taken at its word
@@ -523,7 +578,7 @@ public sealed partial class SessionWatcher
         var assoc = new ObservedAssociation(game.Rom, game.NvPath, DateTime.UtcNow);
         state.Observed[table] = assoc;
         try { LocalState.Update(st => st.Observed[table] = assoc); }
-        catch (IOException ex) { Log.Warn($"[{game.Id}] what this game showed could not be saved: {ex.Message}"); return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[{game.Id}] what this game showed could not be saved: {ex.Message}"); return; }
         var script = _tables.FirstOrDefault(t => t.TablePath.Equals(table, StringComparison.OrdinalIgnoreCase))?.ScriptRoms ?? [];
         var note = script.Count == 1 && !script[0].Equals(game.Rom, StringComparison.OrdinalIgnoreCase) ? $" (script said {script[0]})" : "";
         Log.Good($"[{game.Id}] learned: {Path.GetFileName(table)} -> {game.Rom} @ {game.NvPath}{note}");

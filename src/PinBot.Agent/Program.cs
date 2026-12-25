@@ -154,7 +154,7 @@ try
                 // VPin the curator's or a follower, and nothing it does can hold up the loop below
                 var libraryHttp = link.CreateClient();
                 libraryHttp.Timeout = TimeSpan.FromMinutes(2);
-                var worker = library = new PinBot.Agent.Library.LibraryWorker(libraryHttp, inst, () => running?.Tables ?? tables);
+                var worker = library = new PinBot.Agent.Library.LibraryWorker(libraryHttp, () => running?.Installed ?? inst, () => running?.Tables ?? tables);
                 libraryTask = Task.Run(() => worker.RunAsync(cts.Token));
             }
             else PinBot.Agent.Sync.CabinetStatus.Remove();

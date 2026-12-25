@@ -621,8 +621,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             foreach (var table in records.Files.Where(r => InFolder(r.Value.Role) && !wanted.Contains(r.Key) && !used.Contains(r.Key)).ToList()
                          .GroupBy(r => r.Value.Table, StringComparer.OrdinalIgnoreCase))
             {
-                var vpx = LibraryFolder.FileAt(_root, table.Key);
-                bool theirs = File.Exists(vpx) && !Unchanged(vpx);
+                bool theirs = TableIsTheirs(table.Key);
                 foreach (var (path, rec) in table)
                 {
                     if (theirs || !File.Exists(path) || !Unchanged(path)) // the member's own now: left alone, but for PinBot's frame
@@ -663,17 +662,21 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         return new InstallOutcome(new LibraryComparison(toGet, differ, same), added, updated, removed, waiting, own, problem, _later, held);
     }
 
+    /// <summary>Whether the .vpx at this place of the library is the member's own by now: then the files beside it stay with it.</summary>
+    bool TableIsTheirs(string place) => LibraryFolder.FileAt(_root, place) is var vpx && File.Exists(vpx) && !Unchanged(vpx);
+
     /// <summary>Gets a table's files ready next to their destinations, then swaps them in together. Returns whether the table only moved.</summary>
     async Task<bool> PlaceAsync(Plan plan, HashSet<string> wanted, HashSet<string> used, CancellationToken ct, bool asked = false)
     {
-        // a file this VPin already has under another name is moved (its old place left the library) or copied, never downloaded
+        // a file this VPin already has under another name is moved (its old place left the library) or copied, never
+        // downloaded. One beside a table that is the member's own by now is copied: it stays with that table
         long toWrite = 0;
         foreach (var item in plan.Place)
         {
             var local = records.Files.Where(r => r.Value.Role != LibraryRoles.Display && r.Value.Sha256.Equals(item.File.Sha256, StringComparison.OrdinalIgnoreCase)
                     && !r.Key.Equals(item.Dest, StringComparison.OrdinalIgnoreCase) && !used.Contains(r.Key) && Unchanged(r.Key))
                 .Select(r => r.Key).OrderBy(wanted.Contains).FirstOrDefault();
-            if (local is not null && !wanted.Contains(local) && SameDrive(local, item.Dest) && InFolder(item.File.Role))
+            if (local is not null && !wanted.Contains(local) && SameDrive(local, item.Dest) && InFolder(item.File.Role) && !TableIsTheirs(records.Files[local].Table))
             {
                 item.MoveFrom = local;
                 used.Add(local);

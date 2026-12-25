@@ -432,7 +432,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             return 1;
         }
         bool? told = LocalState.Load().Server is { } link ? Setup.Unpair(link) : null;
-        LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; s.Volume = null; s.VolumesToSet.Clear(); });
+        LocalState.Update(s => { s.Server = null; s.ServerRefusedUtc = null; s.Competitions = []; s.Volume = null; s.VolumesToSet.Clear(); s.SetupsDone.Clear(); });
         Setup.RemoveShortcuts();
         PinBot.Agent.Sync.CabinetStatus.Remove();
         var (inst, _, _) = Discover();

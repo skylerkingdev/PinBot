@@ -186,7 +186,7 @@ public static class Setup
     /// </summary>
     internal static void Paired(LocalState s, Sync.ServerLink link)
     {
-        if (s.Server is not { } old || old.Url != link.Url || old.CabinetId != link.CabinetId) s.Competitions = [];
+        if (s.Server is not { } old || old.Url != link.Url || old.CabinetId != link.CabinetId) (s.Competitions, s.SetupsDone) = ([], []);
         s.Server = link;
         s.ServerRefusedUtc = null;
         s.Volume = null;

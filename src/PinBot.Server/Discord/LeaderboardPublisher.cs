@@ -312,7 +312,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     internal static string Ordinal(int n) => n + ((n % 100) is 11 or 12 or 13 ? "th" : (n % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" });
 
     /// <summary>A cabinet with the competition's game, and how far it is (null state: it has not reported yet).</summary>
-    public sealed record CabinetReadiness(string Cabinet, string? Owner, string? State, string? Detail, bool Online);
+    public sealed record CabinetReadiness(string Cabinet, string? State, string? Detail, bool Online);
 
     static readonly TimeSpan OnlineWithin = TimeSpan.FromMinutes(2); // cabinets check in at least every 25-60 s
 
@@ -339,7 +339,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
             WHERE {Players.TakesPart("cab")}
             ORDER BY cab.name
             """, new { c.Id, c.CanonicalGameId, rejected = PinBot.Contracts.CompetitionStates.RomRejected, refused = PinBot.Contracts.CompetitionStates.Refused }))
-        .Select(r => new CabinetReadiness(labels.GetValueOrDefault(r.Id, r.Name), null, r.State, r.Detail, r.Seen is { } s && now - DateTime.SpecifyKind(s, DateTimeKind.Utc) < OnlineWithin))
+        .Select(r => new CabinetReadiness(labels.GetValueOrDefault(r.Id, r.Name), r.State, r.Detail, r.Seen is { } s && now - DateTime.SpecifyKind(s, DateTimeKind.Utc) < OnlineWithin))
         .OrderBy(r => r.Cabinet, StringComparer.OrdinalIgnoreCase)
         .ToList();
     }
@@ -347,7 +347,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// <summary>"🟢 Ready on …" lines for a running competition, so players know when and where they can play.</summary>
     static string ReadinessLines(IReadOnlyList<CabinetReadiness> cabinets)
     {
-        string Name(CabinetReadiness r) => $"{Interactions.Md(r.Cabinet)}{(r.Owner is { } o ? $" ({Interactions.Md(Players.StripTag(o))})" : "")}";
+        string Name(CabinetReadiness r) => Interactions.Md(r.Cabinet);
         var sb = new StringBuilder();
         var ready = cabinets.Where(r => r.State == PinBot.Contracts.CompetitionStates.Ready).ToList();
         var refused = cabinets.Where(r => r.State == PinBot.Contracts.CompetitionStates.Refused).ToList();

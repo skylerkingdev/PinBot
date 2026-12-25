@@ -24,7 +24,7 @@ public sealed class DiscordBackground(DiscordOptions discord, IDiscordApi api, L
     /// Sends the command definitions until Discord has them: the server may start before the network (a NAS reboot), and
     /// a release that changes a command must not wait for the next restart.
     /// </summary>
-    async Task RegisterCommandsAsync(CancellationToken stop)
+    internal async Task RegisterCommandsAsync(CancellationToken stop)
     {
         for (var wait = TimeSpan.FromSeconds(15); !stop.IsCancellationRequested; wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, TimeSpan.FromMinutes(10).Ticks)))
         {
@@ -35,7 +35,7 @@ public sealed class DiscordBackground(DiscordOptions discord, IDiscordApi api, L
                 return;
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is DiscordRestException or HttpRequestException or TaskCanceledException)
+            catch (Exception ex) // anything at all (also an answer that is not Discord's): it is tried again
             {
                 log.LogError("Discord: registering commands failed: {Message}; trying again in {Wait}", ex.Message, wait);
             }

@@ -36,9 +36,9 @@ a small group of friends who play one curated collection.
 | Who | Command | What it does |
 |---|---|---|
 | Admin | `/pinbot-admin library curator:<VPin>` | Turns Library on with that VPin as the curator's. Answers with the setup step when the server has no library folder yet |
-| Admin | `/pinbot-admin library off` | Turns it off everywhere; tables already copied stay where they are |
-| Member | `/pinbot utils library follow mode:<auto\|manual>` | That member's VPin follows the library |
-| Member | `/pinbot utils library unfollow` | Stops following. The tables stay and become the member's own |
+| Admin | `/pinbot-admin library off:True` | Turns it off everywhere; tables already copied stay where they are |
+| Member | `/pinbot utils library follow:<auto\|manual>` | That member's VPin follows the library |
+| Member | `/pinbot utils library follow:stop` | Stops following. The tables stay and become the member's own |
 | Member | `/pinbot utils volume` | How loud their tables are. An automatic follower who never chose gets the curator's level, for new tables only. The signed list says nothing about it |
 | Member | `/pinbot utils vpx` | Their VPX next to the curator's, and a button to update to that version ([VPIN.md](VPIN.md#updating-vpx)). Works without following the library |
 | Member | `/pinbot utils library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library". Also a button for each table the member kept as their own, to take the library's version later |

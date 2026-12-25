@@ -274,6 +274,22 @@ public class RevisionTests
         Assert.Equal(["Cirqus Voltaire (Bally 1997) · cv_14 · Den", "Cirqus Voltaire (Bally 1997) · cv_20h · VPin"], choices);
     }
 
+    /// <summary>Columns nothing uses go at the start. (A server put back to an older release adds them again itself.)</summary>
+    [Fact]
+    public async Task Columns_of_an_older_release_that_nothing_uses_are_removed()
+    {
+        await using var s = await TestServer.StartAsync();
+        const string Old = "SELECT count(*) FROM information_schema.columns WHERE column_name IN ('caught_up_at_utc', 'finalized_at_utc')";
+        Assert.Equal(0, await s.CountAsync(Old));
+        Assert.Equal(2, await s.CountAsync($"""
+            ALTER TABLE cabinet     ADD COLUMN IF NOT EXISTS caught_up_at_utc  timestamptz;
+            ALTER TABLE competition ADD COLUMN IF NOT EXISTS finalized_at_utc  timestamptz;
+            {Old}
+            """)); // what the release before did at its start
+        await s.RestartAsync();
+        Assert.Equal(0, await s.CountAsync(Old));
+    }
+
     [Fact]
     public async Task Automatic_revision_links_are_removed_once_and_manual_aliases_kept()
     {

@@ -466,7 +466,7 @@ public class LibraryWorkerTests
                 false => new VpxSetup(launch, new Version(10, 9), null, true, null, "test", [Tables], "PinMAMEPath is empty and VPinMAME is not registered", NoPinMame: true),
                 null => new VpxSetup(launch, null, null, false, Path.Combine(PinMame, "nvram"), "test", [Tables], null, PinMame, Roms),
             };
-            Worker = new LibraryWorker(server.Client(), new Installations([], [Tables], [], [], SetupList: setups?.Invoke(Tables, PinMame) ?? [setup]), () => Known);
+            Worker = new LibraryWorker(server.Client(), () => new Installations([], [Tables], [], [], SetupList: setups?.Invoke(Tables, PinMame) ?? [setup]), () => Known);
             Worker.SetIdle(true);
         }
 
@@ -1981,6 +1981,38 @@ public class LibraryWorkerTests
         Assert.False(follower.In(() => LibraryRecords.Load().Files.ContainsKey(follower.At("T1.directb2s"))));
     }
 
+    /// <summary>The curator moves a table whose .vpx the member changed: the member's table keeps the files beside it, and the library's comes to its new place whole.</summary>
+    [Fact]
+    public async Task A_table_the_curator_moves_leaves_the_files_beside_the_members_own_version()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 1; i <= 6; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        string[] beside = ["T1.directb2s", "T1.vbs", "T1.nix"];
+        foreach (var f in beside) curator.Put(f, "the library's " + f);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        follower.Put("T1.vpx", "the member's own version of table 1");
+
+        Directory.CreateDirectory(curator.At("Williams"));
+        foreach (var f in beside.Append("T1.vpx")) File.Move(curator.At(f), curator.At("Williams/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        Assert.Equal(2, server.Published!.List.Number);
+        var downloads = server.Downloads;
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+
+        Assert.Equal("the member's own version of table 1", follower.Read("T1.vpx"));
+        Assert.Equal("table 1", follower.Read("Williams/T1.vpx"));
+        foreach (var f in beside)
+        {
+            Assert.Equal("the library's " + f, follower.Read(f));
+            Assert.Equal("the library's " + f, follower.Read("Williams/" + f));
+        }
+        Assert.Equal(2, server.Downloads - downloads); // the table, and the layout: the one here may have PinBot's frame in it. The others were here already
+        Assert.Empty(follower.Backups());
+    }
+
     [Fact]
     public async Task An_answer_for_a_table_that_has_left_the_library_does_not_say_it_was_installed()
     {
@@ -2781,7 +2813,7 @@ public class LibraryWorkerTests
         Environment.SetEnvironmentVariable("PINBOT_HOME", home);
         try
         {
-            var curator = new LibraryWorker(server.Client(), new Installations([], [a, b], [], []));
+            var curator = new LibraryWorker(server.Client(), () => new Installations([], [a, b], [], []));
             curator.SetIdle(true);
             curator.Notify(0, LibraryVPin.Curator);
             await curator.CuratorPassAsync(default);
@@ -2806,7 +2838,7 @@ public class LibraryWorkerTests
             // a follower says the same, and installs nothing meanwhile
             Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
             server.FolderAnswer = null;
-            var follower = new LibraryWorker(server.Client(), new Installations([], [a, b], [], []));
+            var follower = new LibraryWorker(server.Client(), () => new Installations([], [a, b], [], []));
             follower.SetIdle(true);
             follower.Notify(1, LibraryVPin.Follower, "auto:0");
             await follower.FollowerPassAsync(default);
@@ -2834,7 +2866,7 @@ public class LibraryWorkerTests
         Environment.SetEnvironmentVariable("PINBOT_HOME", home);
         try
         {
-            var worker = new LibraryWorker(server.Client(), new Installations([], [a, b], [], [])) { StoreLook = TimeSpan.FromMilliseconds(100) };
+            var worker = new LibraryWorker(server.Client(), () => new Installations([], [a, b], [], [])) { StoreLook = TimeSpan.FromMilliseconds(100) };
             worker.SetIdle(true);
             using var cts = new CancellationTokenSource();
             var run = worker.RunAsync(cts.Token);
@@ -2858,6 +2890,39 @@ public class LibraryWorkerTests
             Assert.Contains("1 of 1 tables would be removed", server.Reports[^1].Problem);
             var kept = LibraryStore.Load();
             Assert.Equal((b, 1L), (kept.Folder, kept.Number));
+        }
+        finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
+    }
+
+    /// <summary>A follower whose drive or share comes after PinBot started: looked for again by itself, and with the folders known by then.</summary>
+    [Fact]
+    public async Task A_follower_whose_folder_was_away_goes_on_when_it_is_there()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        var before = Environment.GetEnvironmentVariable("PINBOT_HOME");
+        Environment.SetEnvironmentVariable("PINBOT_HOME", TestData.TempDir());
+        try
+        {
+            var drive = Path.Combine(TestData.TempDir(), "Tables");
+            var here = new Installations([], [], [], []);
+            var worker = new LibraryWorker(server.Client(), () => here) { StoreLook = TimeSpan.FromMilliseconds(50), AwayAgain = TimeSpan.FromMilliseconds(200) };
+            worker.SetIdle(true);
+            using var cts = new CancellationTokenSource();
+            var run = worker.RunAsync(cts.Token);
+            using var stopped = new Stopper(cts, run);
+            worker.Notify(1, LibraryVPin.Follower, "auto:0");
+            for (int i = 0; i < 100 && server.Reports.Count == 0; i++) await Task.Delay(50);
+            Assert.NotNull(server.Reports[^1].Problem);
+            await Task.Delay(500);
+            Assert.Equal(0, server.Downloads);
+
+            Directory.CreateDirectory(drive);
+            here = new Installations([], [drive], [], []);
+            for (int i = 0; i < 100 && !File.Exists(Path.Combine(drive, "A.vpx")); i++) await Task.Delay(50);
+            Assert.Equal("table A", File.ReadAllText(Path.Combine(drive, "A.vpx")));
         }
         finally { Environment.SetEnvironmentVariable("PINBOT_HOME", before); }
     }
@@ -2957,7 +3022,7 @@ public class LibraryWorkerTests
         Environment.SetEnvironmentVariable("PINBOT_HOME", home);
         try
         {
-            var worker = new LibraryWorker(down, new Installations([], [tables], [], []));
+            var worker = new LibraryWorker(down, () => new Installations([], [tables], [], []));
             using var cts = new CancellationTokenSource();
             var run = worker.RunAsync(cts.Token);
             worker.SetIdle(true);

@@ -143,8 +143,9 @@ public sealed class LibraryStore
 /// ever hands it values (<see cref="Notify"/>, <see cref="SetIdle"/>, <see cref="FolderChanged"/>), none of which can
 /// block or throw.
 /// </summary>
+/// <param name="installed">the VPX setups and table folders as PinBot knows them now (a drive can come later)</param>
 /// <param name="tables">the VPin's tables as PinBot knows them now (the curator's VPin reads each table's ROM from it)</param>
-public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst, Func<IReadOnlyList<Discovery.TableInfo>>? tables = null)
+public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations> installed, Func<IReadOnlyList<Discovery.TableInfo>>? tables = null)
 {
     /// <summary>After the folder changed, this long before it is read: the wait table updates use (a copy still in progress).</summary>
     public static readonly TimeSpan Settle = TimeSpan.FromSeconds(45);
@@ -152,6 +153,8 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(5);
     /// <summary>Something waits (a ROM held for a competition, a file in use): looked at again after this long.</summary>
     static readonly TimeSpan LaterAfter = TimeSpan.FromMinutes(10);
+    /// <summary>A follower's library folder is away: looked for again after this long.</summary>
+    public TimeSpan AwayAgain { get; init; } = LaterAfter;
     /// <summary>Files go up and come down in pieces this size: each is one short request, and a table can start between any two.</summary>
     public const int PartBytes = 4 * 1024 * 1024;
 
@@ -187,6 +190,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     long _number;
     volatile bool _idle;
     volatile bool _due;
+    bool _away;
     long _settleUntilTicks;
     /// <summary>While a follower's pass runs, and this long after one that changed table files, a changed table file is its own doing.</summary>
     public static readonly TimeSpan OwnChanges = TimeSpan.FromSeconds(90);
@@ -290,7 +294,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     public async Task RunAsync(CancellationToken ct)
     {
         var notBefore = DateTime.MinValue;
-        var lookAgain = DateTime.MaxValue; // the curator's VPin: when its folder is next read by itself
+        var lookAgain = DateTime.MaxValue; // the curator's VPin, and one whose folder is away: when it is next read by itself
         string? lastFailure = null;
         while (!ct.IsCancellationRequested)
         {
@@ -299,7 +303,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                 var settle = new DateTime(Interlocked.Read(ref _settleUntilTicks), DateTimeKind.Utc);
                 var start = settle > notBefore ? settle : notBefore;
                 // nothing to do without a part in the library; otherwise a pass when due, idle and settled; the curator's
-                // VPin also looks at its folder every hour
+                // VPin also looks at its folder every hour, and a follower for one that is away (a drive, a share)
                 // with nothing due, only library.json is looked at now and then (a folder chosen with pinbot scan); a
                 // follower otherwise works only when something changed
                 bool nothingDue = _role is not null && !_due;
@@ -317,18 +321,18 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
                             Log.Info("[library] the library folder was chosen on this VPin: looking again");
                             _due = true;
                         }
-                        else if (_role == LibraryVPin.Curator && DateTime.UtcNow >= lookAgain) _due = true;
+                        else if ((_role == LibraryVPin.Curator || _away) && DateTime.UtcNow >= lookAgain) _due = true;
                     }
                     _vpxStarted = false;
                     continue; // decide again with what is true now
                 }
                 if (_role is not { } role) continue;
-                _due = false;
-                lookAgain = DateTime.UtcNow + Again;
+                _due = _away = false;
                 _folderSeen = LibraryStore.Load().Folder; // what this pass works with: only another choice is news
                 try
                 {
                     bool later = role == LibraryVPin.Curator ? await CuratorPassAsync(ct) : await FollowerPassAsync(ct);
+                    lookAgain = DateTime.UtcNow + (_away ? AwayAgain : Again);
                     lastFailure = null;
                     notBefore = DateTime.MinValue;
                     if (later)
@@ -369,7 +373,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     {
         var info = known.FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase));
         if (info?.Rom is not { Length: > 0 } rom || info.RomSource is not (Discovery.RomSource.Observed or Discovery.RomSource.Script)) return null;
-        return PinMameFolders.For(vpx, inst) is { } place ? (rom, place) : null;
+        return PinMameFolders.For(vpx, installed()) is { } place ? (rom, place) : null;
     }
 
     /// <summary>
@@ -380,6 +384,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     async Task<FolderPick> PickAsync(LibraryStore store, CancellationToken ct)
     {
         _folderSeen = store.Folder;
+        var inst = installed();
         var pick = LibraryFolder.Pick(inst.TableDirs, store.Folder, inst.Setups.SelectMany(s => s.TableDirs));
         if (pick.Dir is not null || pick.Choices is not { Count: > 1 } choices) return pick;
         using var r = await http.GetAsync("api/v1/agent/library/folder", ct);
@@ -572,6 +577,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         if (pick.Dir is { } found && !Directory.Exists(found)) pick = new(null, $"the library folder {found} can't be reached");
         if (pick.Dir is not { } dir)
         {
+            _away = pick.Choices is null; // with folders to choose from, it is the owner's answer that is waited for
             if (JsonSerializer.Serialize(new LibraryReport(Interlocked.Read(ref _number), Problem: pick.Problem, Folders: pick.Choices)) != _reported)
                 Log.Warn($"[library] {pick.Problem}");
             await ReportOnceAsync(new LibraryReport(Interlocked.Read(ref _number), Problem: pick.Problem, Folders: pick.Choices), ct);
@@ -627,6 +633,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
         Interlocked.Exchange(ref _ownChangesUntilTicks, DateTime.MaxValue.Ticks);
         try
         {
+            var inst = installed();
             installer = new LibraryInstaller(dir, records, cache, () => KeepGoing(ct), vpx => PinMameFolders.For(vpx, inst),
                 (file, tmp, c) => FetchAsync(file, tmp, c))
             {

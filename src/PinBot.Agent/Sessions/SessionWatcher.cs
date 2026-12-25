@@ -26,6 +26,9 @@ public sealed partial class SessionWatcher(
     /// <summary>The tables as known now. The list is never changed, only replaced, so another task may read it.</summary>
     public IReadOnlyList<TableInfo> Tables => _tables;
 
+    /// <summary>What was found on this PC, as known now: replaced as a whole when it is looked for again.</summary>
+    public Installations Installed => inst;
+
     static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(60);
     static readonly TimeSpan MaxSyncBackoff = TimeSpan.FromMinutes(2); // the server is back within minutes after an update
     DateTime _nextSync = DateTime.MinValue; // MaxValue: nothing to send or fetch until something happens
@@ -69,8 +72,8 @@ public sealed partial class SessionWatcher(
             if (_syncFailures > 0) Log.Good("[sync] server reachable again");
             _syncFailures = 0;
             if (_refused) { _refused = _refusedTold = false; try { LocalState.Update(s => { s.ServerRefusedUtc = null; }); } catch (IOException) { } }
-            _resultsWaiting = left > 0;
-            _nextSync = left > 0 || !_liveConnection ? DateTime.UtcNow + RetryInterval : DateTime.MaxValue;
+            _resultsWaiting = left > 0 || _unsaved.Count > 0;
+            _nextSync = _resultsWaiting || !_liveConnection ? DateTime.UtcNow + RetryInterval : DateTime.MaxValue;
             if (left > 0) Log.Warn($"[sync] {Plural.Of(left, "result")} still queued");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
@@ -101,6 +104,24 @@ public sealed partial class SessionWatcher(
     bool _refused = state.ServerRefusedUtc is not null, _refusedTold;
 
     volatile bool _setupsPending;
+
+    /// <summary>Installs the server does not know of yet (<see cref="LocalState.SetupsDone"/>).</summary>
+    readonly Dictionary<long, SetupInstallResult> _setupsDone = new(state.SetupsDone);
+
+    void NoteSetups(Action<Dictionary<long, SetupInstallResult>> change)
+    {
+        change(_setupsDone);
+        try
+        {
+            LocalState.Update(s =>
+            {
+                if (s.Server?.ProtectedCredential != _link?.ProtectedCredential) return false; // paired again meanwhile: not that server's
+                change(s.SetupsDone);
+                return true;
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[setups] remembered only until PinBot restarts: {ex.Message}"); }
+    }
 
     static readonly SetupInstallResult NotNow = new("refused", "a competition on this game is running on this VPin: try again after it ends");
 
@@ -169,6 +190,8 @@ public sealed partial class SessionWatcher(
             _setupsPending = true; // next pass
             return;
         }
+        if (_setupsDone.Keys.Except(pending.Select(s => s.Id)).ToList() is { Count: > 0 } settled) // the report had got through after all
+            NoteSetups(done => { foreach (var id in settled) done.Remove(id); });
         foreach (var s in pending)
         {
             if (s.Kind == "vpx")
@@ -182,7 +205,9 @@ public sealed partial class SessionWatcher(
             // the copy whose description the server has (the preferred one when several VPX installs have the table)
             var table = Inventory.SharedByName(_tables).FirstOrDefault(g => g[0].Name.Equals(s.Table, StringComparison.OrdinalIgnoreCase))?[0];
             SetupInstallResult result;
-            if (s.Kind is not ("pov" or "fix" or "settings")) result = new("refused", $"this PinBot can't install a {s.Kind} yet");
+            // done before, and the report did not get through. Installed again, what is here now would pass for the member's own
+            if (_setupsDone.TryGetValue(s.Id, out var earlier)) result = earlier;
+            else if (s.Kind is not ("pov" or "fix" or "settings")) result = new("refused", $"this PinBot can't install a {s.Kind} yet");
             else if (table is null || !File.Exists(table.TablePath)) result = new("refused", "the table isn't on this VPin any more");
             else if (s.Kind == "fix") result = InstallFix(table, s);
             else if (s.Kind == "settings") result = InstallSettings(table, s, inst.ViewMode);
@@ -201,8 +226,10 @@ public sealed partial class SessionWatcher(
                 }
             }
             if (result.State == "refused") Log.Warn($"[setups] not installed for {s.Table}: {result.Detail}");
+            else if (earlier is null) NoteSetups(done => done[s.Id] = result);
             try { await sync.ReportSetupAsync(s.Id, result, ct); }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { _setupsPending = true; return; }
+            if (_setupsDone.ContainsKey(s.Id)) NoteSetups(done => done.Remove(s.Id));
             // the server now knows this view: refresh the table here too, so it isn't announced as the member's own change
             if (result.State == "installed" && table is not null)
             {
@@ -286,6 +313,7 @@ public sealed partial class SessionWatcher(
         // file, and only a file that was saved a moment ago is touched then
         if (nvram is null || (_vpx.Count == 0 && now - _lastExit < QuietPeriod) || (!_tickSoon && now < _nextTick)) return;
         _tickSoon = false;
+        _nextTick = now + RetryInterval; // if this pass fails: not again at once, and what comes after it in the loop has its turn
         _romsToStart = _volumesToSet = true; // what an unfinished competition held back may go on now
         var comps = LocalState.Load().Competitions;
         nvram.Tick(comps);
@@ -293,6 +321,9 @@ public sealed partial class SessionWatcher(
         var entries = nvram.LoadEntries();
         _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), now);
         if (nvram.RetrySoon) _nextTick = Min(_nextTick, now + RetryInterval);
+        // the player's own file may be back already, and only the journal does not say so yet: settled at the next wake,
+        // before a game is played on it
+        if (entries.Any(e => e.State == Nvram.CompState.Restoring)) _nextTick = now;
         // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
         // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
         library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)
@@ -562,6 +593,7 @@ public sealed partial class SessionWatcher(
         _scoreWatchers = WatchScoreFolders();
         _absent = null;
         _tickSoon = true;
+        library?.FolderChanged(); // its folder may be one of those that came back
     }
 
     /// <summary>
@@ -960,7 +992,7 @@ public sealed partial class SessionWatcher(
             {
                 if (_vpx.Count > 0 && _vpx.Values.All(v => v.Handle != null))
                     // a VPX is open: asleep until it closes, a score file is saved, or a competition arrives
-                    await WaitForExitOrWakeAsync(_resultsWaiting ? RetryInterval : null, ct);
+                    await WaitForExitOrWakeAsync(_resultsWaiting || !_changed.IsEmpty ? RetryInterval : null, ct);
                 else
                     await _wake.WaitAsync(PollInterval, ct);
 

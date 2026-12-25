@@ -452,7 +452,7 @@ public static class Interactions
         ["type"] = 2, ["style"] = 2, ["label"] = label, ["custom_id"] = $"{GamesPagePrefix}{page}", ["disabled"] = disabled,
     };
 
-    /// <summary>The game lines split into pages that fit an embed (4096 characters), whole lines only.</summary>
+    /// <summary>Lines (each with its line end) split into pages that fit an embed (4096 characters), whole lines only.</summary>
     internal static List<string> GamePages(IEnumerable<string> lines, int limit = 3800)
     {
         var pages = new List<string>();
@@ -488,7 +488,20 @@ public static class Interactions
         }
         var cabinets = await CabinetLinesAsync(conn, now, discord);
         if (cabinets.Length > 0) sb.Append("\n**VPins**\n").Append(cabinets);
-        return Reply(sb.ToString().TrimEnd(), ephemeral: true);
+        // an embed holds twice what a message does; what does not even fit there is counted
+        var lines = sb.ToString().TrimEnd().Split('\n');
+        var shown = GamePages(lines.Select(l => l + "\n"))[0].TrimEnd();
+        int left = lines.Length - shown.Split('\n').Length;
+        return Json(new JsonObject
+        {
+            ["type"] = 4,
+            ["data"] = new JsonObject
+            {
+                ["flags"] = Ephemeral,
+                ["allowed_mentions"] = DiscordMessages.NoPings(),
+                ["embeds"] = new JsonArray(new JsonObject { ["description"] = left > 0 ? $"{shown}\n_…and {Plural.Of(left, "more line")}_" : shown }),
+            },
+        });
     }
 
     /// <summary>

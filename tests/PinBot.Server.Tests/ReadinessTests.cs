@@ -20,6 +20,11 @@ public class ReadinessTests
         var waiting = Competitions(cab, $"?known={known}&wait=20");
         await Task.Delay(500);
         Assert.False(waiting.IsCompleted); // nothing changed: the server holds the request
+        // and no database connection with it: many VPins wait like this all day
+        for (int i = 0; i < 50 && await Connections() > 0; i++) await Task.Delay(100);
+        Assert.Equal(0, await Connections());
+        Assert.False(waiting.IsCompleted);
+        Task<long> Connections() => s.CountAsync("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()");
 
         await AskAsync(s, Command("start", [Opt("game", "afm_113b")]));
         var answer = await waiting.WaitAsync(TimeSpan.FromSeconds(5)); // returns right after /pinbot start
@@ -101,7 +106,7 @@ public class ReadinessTests
         Assert.Contains("Old · ⚠️ needs a one-time manual update", lines);
         Assert.Contains("/download/pinbot.exe", lines);
         Assert.Matches("Silent · .*version not reported yet", lines);
-        Assert.Contains("**VPins**", (await AskAsync(s, Command("status")))["content"]!.GetValue<string>());
+        Assert.Contains("**VPins**", FakeDiscord.Body(await AskAsync(s, Command("status"))));
     }
 
     /// <summary>A cabinet tells the server when a VPX opens and when none is open any more: shown as VPX open.</summary>

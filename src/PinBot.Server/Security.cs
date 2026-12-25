@@ -52,10 +52,12 @@ public static class Security
         if (credential is null) return Results.Unauthorized();
         var db = http.RequestServices.GetRequiredService<Db>();
         var now = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
-        await using var conn = await db.OpenAsync();
-        var id = await conn.ExecuteScalarAsync<string?>(
-            "UPDATE cabinet SET last_seen_at_utc = @now WHERE credential_hash = @h AND revoked_at_utc IS NULL RETURNING id",
-            new { now, h = Sha256(credential) });
+        string? id;
+        // given back before the request goes on: a waiting VPin must not hold a database connection all the while
+        await using (var conn = await db.OpenAsync())
+            id = await conn.ExecuteScalarAsync<string?>(
+                "UPDATE cabinet SET last_seen_at_utc = @now WHERE credential_hash = @h AND revoked_at_utc IS NULL RETURNING id",
+                new { now, h = Sha256(credential) });
         if (id is null) return Results.Unauthorized();
         http.Items["cabinet"] = id;
         return await next(ctx);
