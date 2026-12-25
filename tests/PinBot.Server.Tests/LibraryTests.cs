@@ -63,7 +63,7 @@ public class LibraryTests
         cab.GetFromJsonAsync<AgentCompetitionsResponse>($"{ApiV1.Prefix}/agent/competitions");
 
     static async Task<string> Say(TestServer s, string command, string userId, ulong permissions, params System.Text.Json.Nodes.JsonObject[] options) =>
-        (await AskAsync(s, Command("library", new(options), userId: userId, permissions: permissions, command: command)))["content"]!.GetValue<string>();
+        (await AskAsync(s, Command(command == "pinbot" ? "utils library" : "library", new(options), userId: userId, permissions: permissions, command: command)))["content"]!.GetValue<string>();
 
     static async Task OwnAsync(TestServer s, string cabinet, string user)
     {
@@ -158,7 +158,7 @@ public class LibraryTests
         Assert.Equal(HttpStatusCode.Conflict, (await curator.PutAsJsonAsync(ListUrl, new LibraryPublishRequest(pub, UpdateSigning.SignLibrary(priv, 2, List("A"))))).StatusCode);
         Assert.Equal(three, (await follower.GetFromJsonAsync<LibraryListResponse>(ListUrl))!.List);
 
-        // the follower's comparison shows on /pinbot library, with the key's short form
+        // the follower's comparison shows on /pinbot utils library, with the key's short form
         Assert.Contains("not up to date with the newest list yet", await Say(s, "pinbot", "u2", 0));
         Assert.Equal(HttpStatusCode.NoContent, (await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(3, ToGet: 3, Differ: 2, Same: 1))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await other.PutAsJsonAsync(ReportUrl, new LibraryReport(3, 1, 1, 1))).StatusCode);
@@ -755,7 +755,7 @@ public class LibraryTests
                 : []);
         async Task<(string Content, List<(string Label, string Id)> Buttons)> StatusAsync(string user)
         {
-            var data = await AskAsync(s, Command("library", new(), userId: user, permissions: 0, command: "pinbot"));
+            var data = await AskAsync(s, Command("utils library", new(), userId: user, permissions: 0, command: "pinbot"));
             Assert.True(IsEphemeral(data)); // only the member sees it
             return Shown(data);
         }
@@ -788,7 +788,7 @@ public class LibraryTests
         Assert.Empty(buttons);
 
         // after "Not now" the status names them, with a button for each
-        Assert.Equal("Left as it is. `/pinbot library` shows how your VPin compares with the library, and has a button to take the library's version later.",
+        Assert.Equal("Left as it is. `/pinbot utils library` shows how your VPin compares with the library, and has a button to take the library's version later.",
             await PressAsync(s, question.Buttons[1], "u2"));
         (text, buttons) = await StatusAsync("u2");
         Assert.Contains("**Garage** keeps your own version of 2 tables.", text);
@@ -908,7 +908,7 @@ public class LibraryTests
         await den.PutAsJsonAsync(ReportUrl, new LibraryReport(2, ToGet: 2, Waiting: 2));
         await library.NotifyOnceAsync(default);
         var changes = Question("u3", "the library changed").Buttons;
-        Assert.Equal("Left as it is. `/pinbot library` shows how your VPin compares with the library.", await PressAsync(s, changes[1], "u3"));
+        Assert.Equal("Left as it is. `/pinbot utils library` shows how your VPin compares with the library.", await PressAsync(s, changes[1], "u3"));
         Assert.Contains("already answered", await PressAsync(s, changes[0], "u3"));
         Assert.Empty((await StatusAsync("u3")).Buttons);
         Assert.Empty((await den.GetFromJsonAsync<LibraryInstallsResponse>(InstallsUrl))!.Installs);

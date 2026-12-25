@@ -41,7 +41,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
     public const string ShowPicks = "tu:fix";
     /// <summary>On a question about several tables: which table the dropdowns are for.</summary>
     public const string Which = "tu:which";
-    /// <summary>/pinbot updates: the member's shared posts (pick one to fix its VPS links), then its dropdowns.</summary>
+    /// <summary>/pinbot utils updates: the member's shared posts (pick one to fix its VPS links), then its dropdowns.</summary>
     public const string FixPost = "tu:fixpost", FixPick = "tu:fixpick";
 
     /// <summary>A question's dropdown: "tu:pick:table:&lt;update id&gt;" (or, on questions sent before ids, "tu:pick:table").</summary>
@@ -72,6 +72,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         await CloseQuestionsAsync(conn, now, ct);
         await CompletePostsAsync(conn, ct);
         await SetupInstalls.NotifyAsync(conn, api, log, now, ct);
+        await VpxUpdates.NotifyAsync(conn, api, log, now, ct);
         var (updatesChannel, setupsChannel) = await ChannelsAsync(conn);
         if (updatesChannel is null && setupsChannel is null) return; // the feature is off
 
@@ -312,21 +313,21 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
             case Always:
                 await SetPrefAsync(conn, userId, "always", cls);
                 await conn.ExecuteAsync("UPDATE table_update SET state = 'approved', decided_at_utc = @now WHERE id = ANY(@ids)", new { now, ids });
-                return $"✅ Shared in {where}. From now on your {setting} shared automatically (change it with `/pinbot updates`).";
+                return $"✅ Shared in {where}. From now on your {setting} shared automatically (change it with `/pinbot utils updates`).";
             case Skip:
                 await SetStateAsync(conn, ids, "skipped", now);
                 return "👍 Not shared.";
             case Never:
                 await SetPrefAsync(conn, userId, "never", cls);
                 await SetStateAsync(conn, ids, "skipped", now);
-                return "👍 Not shared, and PinBot won't ask again (change it with `/pinbot updates`).";
+                return "👍 Not shared, and PinBot won't ask again (change it with `/pinbot utils updates`).";
             default:
                 return null;
         }
     }
 
     /// <summary>
-    /// The latest table changes PinBot noticed on the member's VPins, and what became of each: for /pinbot updates, so
+    /// The latest table changes PinBot noticed on the member's VPins, and what became of each: for /pinbot utils updates, so
     /// a member can see why something was or wasn't shared.
     /// </summary>
     public static async Task<string> RecentAsync(NpgsqlConnection conn, string userId)
@@ -443,7 +444,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
 
     const int MaxFixable = 25;
 
-    /// <summary>For /pinbot updates: a dropdown of the member's shared posts, to fix one's VPS links. Null when there are none.</summary>
+    /// <summary>For /pinbot utils updates: a dropdown of the member's shared posts, to fix one's VPS links. Null when there are none.</summary>
     public static async Task<JsonObject?> FixMenuAsync(NpgsqlConnection conn, string userId)
     {
         var posts = (await conn.QueryAsync<TableUpdateRow>($"""
@@ -476,7 +477,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
             WHERE u.id = @id AND u.owner_user_id = @userId AND u.state = 'shared' AND u.post_message_id IS NOT NULL
             """, new { id, userId });
 
-    /// <summary>A post picked from the /pinbot updates menu: its VPS entries, with dropdowns. Null if it isn't the member's.</summary>
+    /// <summary>A post picked from the /pinbot utils updates menu: its VPS entries, with dropdowns. Null if it isn't the member's.</summary>
     public static async Task<JsonObject?> FixPostAsync(NpgsqlConnection conn, string? value, string userId, Vps.VpsIndex? index) =>
         long.TryParse(value, out var id) && await SharedPostAsync(conn, id, userId) is { } u ? Editor(u, index, null) : null;
 

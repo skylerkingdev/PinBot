@@ -125,6 +125,10 @@ try
                 Log.Error("PinBot is already running on this PC (see 'pinbot status').");
                 return 1;
             }
+            // an update of VPX that was cut off: put back before VPX is looked for, or it (and its tables) would not be found
+            using (var none = new HttpClient())
+                try { new PinBot.Agent.Sync.VpxUpdater(none, () => !SessionWatcher.VpxRunning()).Recover(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[vpx] {ex.Message}"); }
             var (inst, tables, state) = commands.Discover();
             commands.PrintInventory(inst, tables);
             using var cts = new CancellationTokenSource();

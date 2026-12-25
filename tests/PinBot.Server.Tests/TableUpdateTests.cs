@@ -149,7 +149,7 @@ public class TableUpdateFlowTests
         var (s, cab) = await SetupAsync();
         await using var _ = s;
         var publisher = s.Service<TableUpdatePublisher>();
-        var always = await AskAsync(s, Command("updates", [Opt("share", "always")], userId: Owner));
+        var always = await AskAsync(s, Command("utils updates", [Opt("share", "always")], userId: Owner));
         Assert.Contains("always shared", always["content"]!.GetValue<string>());
         await ReportAsync(cab, File24("2.4.1"));
         s.Clock.Advance(TimeSpan.FromMinutes(3));
@@ -157,7 +157,7 @@ public class TableUpdateFlowTests
         Assert.Empty(In(s, "dm-" + Owner));
         Assert.Single(In(s, "chanU"));
 
-        await AskAsync(s, Command("updates", [Opt("share", "never")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("share", "never")], userId: Owner));
         await ReportAsync(cab, File24("2.5"));
         s.Clock.Advance(TimeSpan.FromMinutes(3));
         await publisher.RunOnceAsync(default);
@@ -221,7 +221,7 @@ public class TableUpdateFlowTests
         var (s, cab) = await SetupAsync(vps: new FakeVpsSource { Fail = new HttpRequestException("down") });
         await using var _ = s;
         await Assert.ThrowsAsync<HttpRequestException>(() => s.Service<PinBot.Server.Vps.VpsCatalog>().RefreshAsync(default));
-        await AskAsync(s, Command("updates", [Opt("share", "always")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("share", "always")], userId: Owner));
         await ReportAsync(cab, File24("2.4.1"));
         s.Clock.Advance(TimeSpan.FromMinutes(3));
         await s.Service<TableUpdatePublisher>().RunOnceAsync(default);
@@ -363,18 +363,18 @@ public class TableUpdateFlowTests
         var (s, cab) = await SetupAsync(vps: new FakeVpsSource { Database = Catalog });
         await using var _ = s;
         await s.Service<PinBot.Server.Vps.VpsCatalog>().RefreshAsync(default);
-        await AskAsync(s, Command("updates", [Opt("share", "always")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("share", "always")], userId: Owner));
         await ReportAsync(cab, File24("2.0"), Transformers());
         s.Clock.Advance(TimeSpan.FromMinutes(3));
         await s.Service<TableUpdatePublisher>().RunOnceAsync(default);
         var (postId, post) = Assert.Single(In(s, "chanU"));
         Assert.Contains("not identified on VPS", post["embeds"]![0]!["fields"]![0]!["value"]!.GetValue<string>());
 
-        var reply = await AskAsync(s, Command("updates", userId: Owner));
+        var reply = await AskAsync(s, Command("utils updates", userId: Owner));
         var menu = reply["components"]![0]!["components"]![0]!;
         Assert.Equal(TableUpdatePublisher.FixPost, menu["custom_id"]!.GetValue<string>());
         var id = menu["options"]![0]!["value"]!.GetValue<string>();
-        Assert.Null((await AskAsync(s, Command("updates", userId: "999")))["components"]); // nothing of theirs to fix
+        Assert.Null((await AskAsync(s, Command("utils updates", userId: "999")))["components"]); // nothing of theirs to fix
 
         Assert.Contains("isn't yours", (await SelectAsync(s, TableUpdatePublisher.FixPost, id, userId: "999"))["content"]!.GetValue<string>());
         var editor = await SelectAsync(s, TableUpdatePublisher.FixPost, id);
@@ -424,7 +424,7 @@ public class TableUpdateFlowTests
         Assert.EndsWith("\n```ini\n[TableOverride]\nViewCabFOV = 45\nViewCabMode = 2\n```", description);
         Assert.Empty(In(s, "chanU"));
 
-        var settings = (await AskAsync(s, Command("updates", userId: Owner)))["content"]!.GetValue<string>();
+        var settings = (await AskAsync(s, Command("utils updates", userId: Owner)))["content"]!.GetValue<string>();
         Assert.Contains("Your POVs and table settings are **always shared**", settings);
         Assert.Contains("cabinet POV changed", settings);
     }
@@ -444,7 +444,7 @@ public class TableUpdateFlowTests
         await ReportAsync(otherCab, WithPov(File24("2.4.1"), null));
 
         // Skyler shares a cabinet POV
-        await AskAsync(s, Command("updates", [Opt("povs", "always")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("povs", "always")], userId: Owner));
         await ReportAsync(cab, WithPov(File24("2.0"), null));
         await ReportAsync(cab, WithPov(File24("2.0"), "ViewCabMode = 2\nViewCabScaleX = 1.2"));
         s.Clock.Advance(TimeSpan.FromMinutes(3));
@@ -573,7 +573,7 @@ public class TableUpdateFlowTests
         var (friendCabId, friendCab, _) = await s.PairCabinetAsync("Den");
         await ExecAsync(s, $"UPDATE cabinet SET paired_by = '{Friend}' WHERE id = '{friendCabId}'");
         await ReportAsync(friendCab, WithPov(File24("2.0"), "ViewCabFOV = 60") with { Options = "" });
-        await AskAsync(s, Command("updates", [Opt("povs", "always")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("povs", "always")], userId: Owner));
         await ReportAsync(cab, WithPov(File24("2.0"), null) with { Options = "" });
         await ReportAsync(cab, WithPov(File24("2.0"), "ViewCabMode = 2\nViewCabFOV = 45") with { Options = "TableOption/A `x` = 1" });
         s.Clock.Advance(TimeSpan.FromMinutes(3));
@@ -720,7 +720,7 @@ public class TableUpdateFlowTests
     {
         var (s, cab) = await SetupAsync();
         await using var _ = s;
-        await AskAsync(s, Command("updates", [Opt("share", "always")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("share", "always")], userId: Owner));
         var noB2s = File24("2.4.1") with { BackglassName = null, BackglassAuthor = null, BackglassDmdType = null };
         await ReportAsync(cab, noB2s);
         await ReportAsync(cab, File24("2.4.1")); // the .directb2s arrives a moment later: same version, no new update
@@ -737,7 +737,7 @@ public class TableUpdateFlowTests
         var (s, cab) = await SetupAsync();
         await using var _ = s;
         var publisher = s.Service<TableUpdatePublisher>();
-        await AskAsync(s, Command("updates", [Opt("share", "always")], userId: Owner));
+        await AskAsync(s, Command("utils updates", [Opt("share", "always")], userId: Owner));
         var noB2s = File24("2.4.1") with { BackglassName = null, BackglassAuthor = null, BackglassDmdType = null };
         await ReportAsync(cab, noB2s);
         s.Clock.Advance(TimeSpan.FromMinutes(3));
@@ -796,7 +796,7 @@ public class TableUpdateFlowTests
         Assert.Contains("(no longer on the VPin)", closed["content"]!.GetValue<string>());
         Assert.Empty(closed["components"]!.AsArray());
         Assert.Contains("already answered", await PressAsync(s, DmPress(TableUpdatePublisher.Share, dmId)));
-        Assert.Contains("removed from the VPin before you answered", (await AskAsync(s, Command("updates", userId: Owner)))["content"]!.GetValue<string>());
+        Assert.Contains("removed from the VPin before you answered", (await AskAsync(s, Command("utils updates", userId: Owner)))["content"]!.GetValue<string>());
         await publisher.RunOnceAsync(default);
         Assert.Empty(In(s, "chanU"));
     }
@@ -832,15 +832,15 @@ public class TableUpdateFlowTests
     {
         var (s, cab) = await SetupAsync();
         await using var _ = s;
-        var none = (await AskAsync(s, Command("updates", userId: Owner)))["content"]!.GetValue<string>();
+        var none = (await AskAsync(s, Command("utils updates", userId: Owner)))["content"]!.GetValue<string>();
         Assert.Contains("**Garage**: tables last reported", none);
         Assert.Contains("No new table or version noticed", none);
 
         await ReportAsync(cab, File24("2.4.1"));
-        var waiting = (await AskAsync(s, Command("updates", userId: Owner)))["content"]!.GetValue<string>();
+        var waiting = (await AskAsync(s, Command("utils updates", userId: Owner)))["content"]!.GetValue<string>();
         Assert.Contains("**24 (Stern 2009)** updated, 2.0 → **2.4.1**", waiting);
         Assert.Contains("about to ask you", waiting);
-        Assert.Contains("No VPin is linked to you", (await AskAsync(s, Command("updates", userId: "999")))["content"]!.GetValue<string>());
+        Assert.Contains("No VPin is linked to you", (await AskAsync(s, Command("utils updates", userId: "999")))["content"]!.GetValue<string>());
     }
 
     [Fact]

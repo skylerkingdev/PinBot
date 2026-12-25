@@ -9,7 +9,7 @@ namespace PinBot.Server.Library;
 
 /// <summary>
 /// The library's Discord commands (docs/LIBRARY.md): <c>/pinbot-admin library</c> for managers and
-/// <c>/pinbot library</c> for members. Every answer is private, and nothing is ever posted in a channel.
+/// <c>/pinbot utils library</c> for members. Every answer is private, and nothing is ever posted in a channel.
 /// </summary>
 public static class LibraryCommands
 {
@@ -34,7 +34,7 @@ public static class LibraryCommands
             if (library.Current.Curator != picked) await library.SetCuratorAsync(conn, picked);
             return Interactions.Reply(
                 $"📚 The library is **on**. The curator's VPin is **{Interactions.Md(name)}**: when no table is running it lists its tables and sends them to this server.\n" +
-                "Members follow with `/pinbot library follow:`. Their VPins then get the same tables and keep them up to date.\n" +
+                "Members follow with `/pinbot utils library follow:`. Their VPins then get the same tables and keep them up to date.\n" +
                 "This server now keeps and sends the library's table files, to its own paired VPins only. You are responsible for what it keeps and sends.",
                 ephemeral: true);
         }
@@ -97,7 +97,7 @@ public static class LibraryCommands
     }
 
     /// <summary>
-    /// /pinbot library [follow:auto|manual|stop]: the member's VPins follow the library or stop, then how each compares
+    /// /pinbot utils library [follow:auto|manual|stop]: the member's VPins follow the library or stop, then how each compares
     /// with it ("3 tables to get, 2 differ from the library").
     /// </summary>
     public static async Task<IResult> MemberAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, string userId, LibraryService library, DateTime now)
@@ -115,7 +115,7 @@ public static class LibraryCommands
                 var n = await library.FollowAsync(conn, userId, choice, now);
                 saved = n == 0 ? "Your VPin is the curator's: it is the library, so it has nothing to follow.\n"
                     : choice == "manual"
-                        ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables. Set how loud your tables are with `/pinbot volume`.\n"
+                        ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables. Set how loud your tables are with `/pinbot utils volume`.\n"
                         : "✅ Following. Your VPin gets the library's tables by itself when no table is running. A table you changed yourself is never replaced without asking.\n";
             }
             else if (choice == "stop")
@@ -133,7 +133,7 @@ public static class LibraryCommands
         $"SELECT c.id, c.name FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name", new { userId })).ToList();
 
     /// <summary>
-    /// "Use the library's version" under /pinbot library, for a table the member kept as their own: the VPin installs
+    /// "Use the library's version" under /pinbot utils library, for a table the member kept as their own: the VPin installs
     /// it as after Install, and the answer is shown again with what is left. Only the VPin's owner gets anywhere.
     /// </summary>
     public static async Task<IResult> TakeAsync(NpgsqlConnection conn, string id, string userId, LibraryService library, DateTime now)
@@ -149,7 +149,7 @@ public static class LibraryCommands
         return Interactions.Update(content, buttons);
     }
 
-    /// <summary>The most tables that get a button under /pinbot library: Discord shows five rows of five.</summary>
+    /// <summary>The most tables that get a button under /pinbot utils library: Discord shows five rows of five.</summary>
     internal const int MaxTake = 25;
 
     /// <summary>How each of the member's VPins compares with the library, and a button for each table they kept as their own.</summary>
@@ -165,7 +165,7 @@ public static class LibraryCommands
         {
             var cab = $"**{Interactions.Md(name)}**";
             if (id == state.Curator) sb.AppendLine($"{cab} is the curator's VPin: its tables are the library.");
-            else if (!follows.TryGetValue(id, out var row)) sb.AppendLine($"{cab} doesn't follow the library. Follow with `/pinbot library follow:`.");
+            else if (!follows.TryGetValue(id, out var row)) sb.AppendLine($"{cab} doesn't follow the library. Follow with `/pinbot utils library follow:`.");
             else
             {
                 var mode = row.Mode == "manual" ? "manual" : "automatic";

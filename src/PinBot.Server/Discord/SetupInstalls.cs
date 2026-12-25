@@ -15,7 +15,7 @@ public static class SetupInstalls
     public const string Use = "tu:usepov", UseFix = "tu:usefix", Go = "tu:povgo", GoFix = "tu:fixgo", Undo = "tu:povundo";
     /// <summary>An install a VPin hasn't picked up in this long is dropped (the member is told).</summary>
     public static readonly TimeSpan Within = TimeSpan.FromDays(7);
-    const int MaxDetail = 300;
+    internal const int MaxDetail = 300;
 
     public static JsonObject UseButtonRow(long updateId, string label = "Use this POV", string kind = "pov") => new()
     {
@@ -175,14 +175,15 @@ public static class SetupInstalls
 
     public static async Task<int> PendingCountAsync(NpgsqlConnection conn, string cabinet, DateTime now) =>
         await conn.ExecuteScalarAsync<int>("""
-            SELECT count(*) FROM setup_install WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since
+            SELECT (SELECT count(*) FROM setup_install WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since)
+                 + (SELECT count(*) FROM vpx_update WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since)
             """, new { cabinet, since = now - Within });
 
     public static async Task<List<SetupInstall>> PendingAsync(NpgsqlConnection conn, string cabinet, DateTime now) =>
         (await conn.QueryAsync<SetupInstall>("""
             SELECT id, kind, table_name AS "table", mode, content, base, target, undo_of FROM setup_install
             WHERE cabinet_id = @cabinet AND state = 'pending' AND requested_at_utc >= @since ORDER BY id
-            """, new { cabinet, since = now - Within })).ToList();
+            """, new { cabinet, since = now - Within })).Concat(await VpxUpdates.PendingAsync(conn, cabinet, now)).ToList();
 
     static string? Hash(string? h) => h is { Length: 64 } && h.All(char.IsAsciiHexDigit) ? h.ToLowerInvariant() : null;
 
@@ -197,7 +198,7 @@ public static class SetupInstalls
         var row = await conn.QuerySingleOrDefaultAsync<(string Kind, string TableName, string? Mode)?>("""
             SELECT kind, table_name, mode FROM setup_install WHERE id = @id AND cabinet_id = @cabinet AND state = 'pending' FOR UPDATE
             """, new { id, cabinet }, tx);
-        if (row is not { } r) return false;
+        if (row is not { } r) return await VpxUpdates.ReportAsync(conn, tx, cabinet, id, result, now);
         var detail = result.Detail is { } d ? (d.Length > MaxDetail ? d[..MaxDetail] : d) : null;
         var previous = r.Kind switch
         {

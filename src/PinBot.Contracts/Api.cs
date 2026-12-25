@@ -38,8 +38,9 @@ public sealed record TableFile(
 /// <summary>
 /// Replaces the cabinet's whole inventory. <see cref="Files"/> (newer agents) lists every table file, including tables
 /// without a ROM; servers that predate it ignore it, and a missing list leaves the server's copy as it was.
+/// <see cref="Vpx"/> is the VPX there (null: none found, or an agent that doesn't say).
 /// </summary>
-public sealed record InventoryRequest(IReadOnlyList<InventoryTable> Tables, string AgentVersion, IReadOnlyList<TableFile>? Files = null);
+public sealed record InventoryRequest(IReadOnlyList<InventoryTable> Tables, string AgentVersion, IReadOnlyList<TableFile>? Files = null, VpxReport? Vpx = null);
 
 public sealed record InventoryResponse(int Tables, int EligibleRoms);
 
@@ -80,7 +81,7 @@ public sealed record ChallengeAnswer(bool Ok, string Message, bool Ask = false);
 /// <param name="Library">the number of the library's current list (docs/LIBRARY.md); 0: off, or none published yet</param>
 /// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
 /// <param name="LibraryNote">changes when this cabinet should look at the library again (its mode, an answer given in Discord)</param>
-/// <param name="Volume">what its member asked for with /pinbot volume</param>
+/// <param name="Volume">what its member asked for with /pinbot utils volume</param>
 /// <param name="Ended">over since less than a day, with final standings: only to show. Apart from the others, so nothing prepares or restores a file for them</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
     int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null, IReadOnlyList<AgentCompetition>? Ended = null);
@@ -102,6 +103,7 @@ public static class LibraryVPin
 /// is the view keys for <paramref name="Mode"/> ("" puts the table's own view back).
 /// Kind "settings": <paramref name="Content"/> is <see cref="TableSettings"/> text, options and volume levels, and the view for <paramref name="Mode"/> if any.
 /// Kind "fix": <paramref name="Content"/> is a unified diff from script <paramref name="Base"/> to <paramref name="Target"/>.
+/// Kind "vpx": <paramref name="Content"/> is the <see cref="VpxBuild"/> to update VPX itself to (no table).
 /// An undo names the install it takes back (<paramref name="UndoOf"/>).</summary>
 public sealed record SetupInstall(long Id, string Kind, string Table, string? Mode, string Content, string? Base = null, string? Target = null,
     long? UndoOf = null);

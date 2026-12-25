@@ -261,7 +261,7 @@ public sealed partial class SessionWatcher
             catch (InvalidOperationException) { }
             v.Handle?.Dispose();
             if (at > _lastExit) _lastExit = at;
-            closed = true;
+            closed = _vpxLook = true;
             Log.Info($"VPX closed  pid={v.Pid}{(v.Saves == 0 ? "; no score file was saved while it was open (a table without a ROM, or VPX did not close normally)" : "")}");
         }
         return closed;

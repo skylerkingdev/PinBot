@@ -37,10 +37,11 @@ a small group of friends who play one curated collection.
 |---|---|---|
 | Admin | `/pinbot-admin library curator:<VPin>` | Turns Library on with that VPin as the curator's. Answers with the setup step when the server has no library folder yet |
 | Admin | `/pinbot-admin library off` | Turns it off everywhere; tables already copied stay where they are |
-| Member | `/pinbot library follow mode:<auto\|manual>` | That member's VPin follows the library |
-| Member | `/pinbot library unfollow` | Stops following. The tables stay and become the member's own |
-| Member | `/pinbot volume` | How loud their tables are. An automatic follower who never chose gets the curator's level, for new tables only. The signed list says nothing about it |
-| Member | `/pinbot library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library". Also a button for each table the member kept as their own, to take the library's version later |
+| Member | `/pinbot utils library follow mode:<auto\|manual>` | That member's VPin follows the library |
+| Member | `/pinbot utils library unfollow` | Stops following. The tables stay and become the member's own |
+| Member | `/pinbot utils volume` | How loud their tables are. An automatic follower who never chose gets the curator's level, for new tables only. The signed list says nothing about it |
+| Member | `/pinbot utils vpx` | Their VPX next to the curator's, and a button to update to that version ([VPIN.md](VPIN.md#updating-vpx)). Works without following the library |
+| Member | `/pinbot utils library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library". Also a button for each table the member kept as their own, to take the library's version later |
 
 - **Automatic** (the default): changes install by themselves while Visual Pinball is closed, followed by a short DM
   ("Added 2 tables, updated 1").
@@ -187,7 +188,7 @@ the library placed. The server stores those as the table's known state and start
 ## Build order
 
 1. **The list only.** The curator setting, the curator's key and signed list (the server stores only the list), the
-   library folder, following, and `/pinbot library` showing "3 to get, 2 differ". Nothing is
+   library folder, following, and `/pinbot utils library` showing "3 to get, 2 differ". Nothing is
    hosted and nothing is written to any VPin; it proves signing, trust, folders and adoption.
 2. **Files.** The server's library folder and limits, uploads, downloads, installing whole tables, backups, moves and
    removals.
@@ -201,8 +202,8 @@ starting mid-download), then between two real VPins.
 
 Built as designed, except:
 
-- **Commands.** Discord does not allow `/pinbot library` to be both a command and a group of commands. So it is one
-  command: `/pinbot library` shows the state, and `/pinbot library follow:<auto|manual|stop>` follows or stops.
+- **Commands.** Discord allows no commands below `/pinbot utils library`. So it is one command:
+  `/pinbot utils library` shows the state, and `/pinbot utils library follow:<auto|manual|stop>` follows or stops.
   The manager's is `/pinbot-admin library`, with `curator:<VPin>` or `off:True`.
 - **Following** covers every VPin the member paired, except the curator's own.
 - **What is listed.** Each table's `.vpx`, its `.directb2s` and `.vbs` beside it, and its `.ini`. The `.ini` is
@@ -210,7 +211,7 @@ Built as designed, except:
   not listed yet: they come with step 2 and 4. A follower refuses a list with a kind of file it does not know.
 - **The library folder** is chosen by itself when the VPin has one table folder. With several, see "The library
   folder on a VPin with several table folders" below.
-- **A list that lost much** is not published, and `/pinbot library` says why. There is no direct message and no way
+- **A list that lost much** is not published, and `/pinbot utils library` says why. There is no direct message and no way
   to confirm it yet: the list goes out again once the tables are back or fewer than a fifth are gone.
 - **A changed curator key** is taken from the server and written to the VPin's log. Members are not told in a
   direct message yet.
@@ -256,13 +257,13 @@ Built as designed, except:
   next to its tables. A relative `PinMAMEPath` stays "not certain": nothing is placed and nothing is made.
 - **When such a table moves in the library**, the folder PinBot made stays where it was, with its high scores.
   The table starts fresh at its new place, as it does on the curator's VPin.
-- **A ROM or colour file that is already there with other content** is left alone. `/pinbot library` says how
+- **A ROM or colour file that is already there with other content** is left alone. `/pinbot utils library` says how
   many tables that is, and how many came without their ROM (added with step 4).
 - **Backups** are `library-backups\<date-time>\…` in the library folder (and in the ROM folder for a replaced
   ROM). Each file gets `.pinbot-bak` added to its name, so nothing takes it for a table. A backup is deleted
   after 30 days, or earlier when the folder is over 20 GB. It is never deleted in its first 7 days, and the
   newest one never. When a table's old files would not fit, that table is not replaced or removed, and
-  `/pinbot library` says why. The member can delete older backups to go on sooner.
+  `/pinbot utils library` says why. The member can delete older backups to go on sooner.
 - **The record** of placed and adopted files is `library-files.json` in PinBot's own folder. A file counts as
   unchanged by its size and time, and is read again only when the time differs.
 - **A member's own table** is left alone and counted as "differs" (the offer came with step 3).
@@ -296,7 +297,7 @@ Built as designed, except:
   use (after `VPMAlias.txt`), what was known is kept, so the table stays in its competitions. It is forgotten
   only when the script names another ROM or can't be read, or when the table was removed; then the table must be
   played once before it can be in a competition again.
-- **Taking the library's version later.** After **Not now**, or a question nobody answered, `/pinbot library` says
+- **Taking the library's version later.** After **Not now**, or a question nobody answered, `/pinbot utils library` says
   "**Garage** keeps your own version of 2 tables" and has a button for each, with the table's name on it. The
   button does what **Install** does, for that one table. The member's version goes to the backups on the VPin,
   and the "installed" message with **Undo** follows as usual. After Undo the table is offered again. So is a
@@ -312,7 +313,7 @@ Built as designed, except:
   - The buttons need one report from the VPin after the server got this. The release that brought it also
     restarts PinBot on every VPin, and a VPin reports again when it starts.
   - A list's changes in manual mode are not offered this way: the next list asks again.
-- **Not built:** a line on `/pinbot library` for questions that are still open.
+- **Not built:** a line on `/pinbot utils library` for questions that are still open.
 
 ### Step 4 as built
 
@@ -324,7 +325,7 @@ Built as designed, except:
   curator's copy changes and moved to the backups when it leaves the list, both only while it is still the file
   the library placed. One the member has at that path with other content, or changed later, is theirs and stays.
 - **No table** is touched or counted because of a playlist file. It never makes a table "the member's own", and
-  it is in none of the numbers on `/pinbot library`.
+  it is in none of the numbers on `/pinbot utils library`.
 - **Manual mode:** playlist files come with the member's next yes. A list in which only playlist files changed
   asks no question, so those wait for the next list that changes a table.
 - **The curator's VPin** notices a changed playlist file at its next look at the folder: within the hour, or
@@ -333,7 +334,7 @@ Built as designed, except:
   released together. A VPin whose PinBot is older than the library does not follow at all until it has updated
   itself. So no follower can meet a list it does not understand today.
 - **A later new kind** would be refused whole by VPins that do not know it, as built in step 1: no table of that
-  list is installed there. Such a VPin reports the refusal once, shows it on `/pinbot library`, sends no message,
+  list is installed there. Such a VPin reports the refusal once, shows it on `/pinbot utils library`, sends no message,
   and does not try again by itself. It gets the list when its PinBot has updated and the server next tells it of a
   list or a change. Until then it keeps the tables it has.
 
@@ -399,7 +400,7 @@ is written to `library.json` and never changes by itself.
 
 When PinBot can't tell:
 
-- The VPin installs and publishes nothing. It tells the server its folders (at most 5), and `/pinbot library`
+- The VPin installs and publishes nothing. It tells the server its folders (at most 5), and `/pinbot utils library`
   shows why it waits.
 - The server sends the member who paired the VPin one direct message with the folders, one button each. Only that
   member can answer. The same folders are never asked about twice. A VPin paired before pairing went through

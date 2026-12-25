@@ -524,7 +524,7 @@ public sealed class LibraryWorker(HttpClient http, Discovery.Installations inst,
     }
 
     /// <summary>
-    /// Logs why a list is held back and tells the server (shown by /pinbot library); null takes it back. With
+    /// Logs why a list is held back and tells the server (shown by /pinbot utils library); null takes it back. With
     /// <paramref name="confirm"/> (the held list's hash) the curator is asked in Discord whether to publish it anyway.
     /// </summary>
     /// <param name="folders">the table folders the VPin's owner is asked to choose the library's from</param>

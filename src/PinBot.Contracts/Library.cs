@@ -121,7 +121,7 @@ public sealed record LibraryListResponse(string? PublicKey, SignedLibraryList? L
 
 /// <summary>
 /// What a VPin found. A follower: how its tables compare with list <paramref name="Number"/>. The curator: only
-/// <paramref name="Problem"/>, when a list was held back. Shown by <c>/pinbot library</c>.
+/// <paramref name="Problem"/>, when a list was held back. Shown by <c>/pinbot utils library</c>.
 /// </summary>
 /// <param name="ToGet">tables the VPin doesn't have</param>
 /// <param name="Differ">tables it has with other content</param>

@@ -396,6 +396,19 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             Log.Error("PinBot is running and did not stop. Close its window (taskbar) and try again.");
             return 1;
         }
+        // an update of VPX that was cut off: put back before anything else, or no one ever would
+        using (var http = new HttpClient())
+            if (!new PinBot.Agent.Sync.VpxUpdater(http, () => !SessionWatcher.VpxRunning()).Recover())
+            {
+                // a drive that never comes back must not keep PinBot here for good
+                if (PinBot.Agent.Sync.VpxUpdater.Away() is { } away)
+                    Log.Warn($"An update of VPX in {away} was cut off, and that drive is not connected. If you still use it, install VPX there again; its old files are in {Path.Combine(away, PinBot.Agent.Sync.VpxUpdater.BackupFolder)}.");
+                else
+                {
+                    Log.Error("Your VPX is not completely back after an update (a file is in use), so PinBot stays installed. Restart the PC and try again.");
+                    return 1;
+                }
+            }
         // where the tables are now, so a file whose table moved is followed, and one whose table is gone is closed
         // (the original kept in PinBot's folder) instead of holding PinBot here for good. Looked up first: if that
         // fails, nothing has been ended yet.
@@ -425,6 +438,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var (inst, _, _) = Discover();
         // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release
         PluginLeftovers.Remove(inst.Setups, () => !SessionWatcher.VpxRunning());
+        // the VPX from before an update made with /pinbot utils vpx; the one in use stays as it is
+        PinBot.Agent.Sync.VpxUpdater.ForgetAll();
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");
         else if (told == false) Log.Out("The server could not be told. It leaves this VPin out by itself after 30 days without contact.");

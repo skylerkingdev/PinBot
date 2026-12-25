@@ -138,6 +138,6 @@ public class InfoTests
         var body = FakeDiscord.Body(s.Discord.Messages[guideId].Message);
         Assert.Contains("**Share your setup**", body);
         Assert.Contains("tables in <#chanU>", body);
-        Assert.Contains("`/pinbot updates`", FakeDiscord.Body((await AskAsync(s, Command("help")))));
+        Assert.Contains("`/pinbot utils updates`", FakeDiscord.Body((await AskAsync(s, Command("help")))));
     }
 }

@@ -122,7 +122,7 @@ or extras arriving later still join the update, or its post for a day, so the wa
   question. Share is never blocked: unidentified rows are posted as "not identified on VPS".
 - **The choice is remembered** per cabinet, table file and version in `table_vps_choice`, so the same file is never
   asked about again.
-- **Fixing a post after sharing:** `/pinbot updates` lists the member's shared posts in a dropdown. Picking one shows
+- **Fixing a post after sharing:** `/pinbot utils updates` lists the member's shared posts in a dropdown. Picking one shows
   its entry dropdowns; a pick is remembered like one in the DM, and the post in the updates channel is edited to link
   the right entries. Only the member's own posts.
 - **A post is completed for a day.** Members often add the backglass (or colorization, alt sound) a few minutes after
@@ -132,7 +132,7 @@ or extras arriving later still join the update, or its post for a day, so the wa
   merges two files' updates. It only recognizes a renamed file: a file that is gone and one that appeared for the same
   game, whose open update follows the new name.
 - New `member_pref(discord_user_id, share_updates)`: `ask` (default), `always`, `never`.
-  `/pinbot updates share:<always|ask|never>` changes it.
+  `/pinbot utils updates share:<always|ask|never>` changes it.
 - If a DM can't be delivered (DMs closed), the update stays unshared. It is never posted without a choice.
 - The updates channel is set with `/pinbot-admin channels updates:#…`. **With no channel set, the feature is off**:
   no DMs and no posts.
@@ -235,10 +235,10 @@ Table names, author names and VPS fields are data from strangers. Discord markdo
 1. Agent: read `TableInfo` metadata, cache it, add the optional fields to the inventory and include no-ROM tables.
 2. Server: detect updates (silent baseline, version comparison, batching) with the `table_update` and `member_pref`
    tables.
-3. Discord: updates channel setting, DM with buttons, `/pinbot updates`, the channel post without links.
+3. Discord: updates channel setting, DM with buttons, `/pinbot utils updates`, the channel post without links.
 4. VPS catalog: the fetch loop, sanity checks, Postgres snapshot, and matching that adds the exact-entry links.
 5. DM confirm: the dropdowns (one table, several tables, and "Wrong match?" when PinBot is sure), `table_vps_choice`,
-   and fixing a shared post from `/pinbot updates`.
+   and fixing a shared post from `/pinbot utils updates`.
 
 Steps 1–3 ship a complete feature with no VPS at all. Steps 4–5 make the posts point at exact entries. Shared POVs and
 script fixes come after, as a [later phase](#later-phase-shared-povs-settings-and-script-fixes).
@@ -265,7 +265,7 @@ is posted. Status: built, and tested on a real VPin (2026-11-04: X-Files, cabine
   A new table or version is a table update instead (its POV comes with it). A POV changed again before the member
   answers replaces the earlier one. A POV change never replaces a table update.
 - **Asked:** the same DM, settle time, buttons, 7-day expiry and closing. A POV DM is separate from a table DM, and
-  POVs have their own setting, `/pinbot updates povs:<ask|always|never>`, so someone who always shares tables isn't
+  POVs have their own setting, `/pinbot utils updates povs:<ask|always|never>`, so someone who always shares tables isn't
   posting every camera tweak.
 - **Posted** in the setups channel, or the updates channel when unset: "Skyler shared a **cabinet** POV for this
   table", with the table version and its VPS entry (as in update posts), and the view keys as a code block to paste
@@ -346,7 +346,7 @@ script silently or to everyone: each member sees the whole change and installs i
    lines are sent, with the hash of the script they apply to; never the whole script. More than 400 changed lines or
    16 KB is a new version of the table, not a fix: nothing is offered.
 2. **The same DM:** "24 (Stern 2009): script changed (12 lines)". Script fixes have their own setting,
-   `/pinbot updates fixes:<ask|always|never>`, and go to the setups channel like POVs.
+   `/pinbot utils updates fixes:<ask|always|never>`, and go to the setups channel like POVs.
 3. **The post** shows the changed lines as a `diff` code block, and says the fix installs only on exactly the script
    it was made from, as a `.vbs`. **"Use this fix"** appears only when the whole change fits in the post, so a member
    always sees all of what they install.

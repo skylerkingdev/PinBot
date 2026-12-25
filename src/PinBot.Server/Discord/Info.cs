@@ -157,14 +157,14 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
             • `/pinbot pair` (only you see the reply): download **pinbot.exe**, double-click it, paste the line. It runs by itself from then on.
             • Your own high scores are backed up before a competition and put back after it.
             • PinBot and every connected VPin update themselves; this channel says when, and what changed.
-            • `/pinbot volume`: set how loud your tables are, all at once or one by one.
+            • `/pinbot utils volume`: set how loud your tables are, all at once or one by one. `/pinbot utils vpx`: update Visual Pinball to the curator's version.
             • Not working? Open **PinBot** in the Start menu of your VPin to see what it is doing. **PinBot report** there makes a zip for a bug report.
             {(updatesChannel is null ? "" : $"""
 
             **Share your setup**
             • Install a table, change its view (POV) or settings, or fix its script, and PinBot asks you in a DM whether to share it (tables in <#{updatesChannel}>), with the exact VPS links.
             • **Use this POV** / **Use this fix** under a post installs it on your VPin if it has exactly that table, with an **Undo**. Read a fix before you install it: a script runs on your PC.
-            • `/pinbot updates`: share always, never, or ask me (tables, POVs with settings, and fixes separately).
+            • `/pinbot utils updates`: share always, never, or ask me (tables, POVs with settings, and fixes separately).
             """)}
             """;
         return new JsonObject
