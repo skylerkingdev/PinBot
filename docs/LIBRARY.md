@@ -40,6 +40,7 @@ a small group of friends who play one curated collection.
 | Member | `/pinbot library follow mode:<auto\|manual>` | That member's VPin follows the library |
 | Member | `/pinbot library unfollow` | Stops following. The tables stay and become the member's own |
 | Member | `/pinbot volume` | How loud their tables are. An automatic follower who never chose gets the curator's level, for new tables only. The signed list says nothing about it |
+| Member | `/pinbot vpx` | Their VPX next to the curator's, and a button to update to that version ([VPIN.md](VPIN.md#updating-vpx)). Works without following the library |
 | Member | `/pinbot library` | Whether the VPin is up to date: "3 tables to get, 2 differ from the library". Also a button for each table the member kept as their own, to take the library's version later |
 
 - **Automatic** (the default): changes install by themselves while Visual Pinball is closed, followed by a short DM

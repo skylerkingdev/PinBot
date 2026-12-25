@@ -38,8 +38,9 @@ public sealed record TableFile(
 /// <summary>
 /// Replaces the cabinet's whole inventory. <see cref="Files"/> (newer agents) lists every table file, including tables
 /// without a ROM; servers that predate it ignore it, and a missing list leaves the server's copy as it was.
+/// <see cref="Vpx"/> is the VPX there (null: none found, or an agent that doesn't say).
 /// </summary>
-public sealed record InventoryRequest(IReadOnlyList<InventoryTable> Tables, string AgentVersion, IReadOnlyList<TableFile>? Files = null);
+public sealed record InventoryRequest(IReadOnlyList<InventoryTable> Tables, string AgentVersion, IReadOnlyList<TableFile>? Files = null, VpxReport? Vpx = null);
 
 public sealed record InventoryResponse(int Tables, int EligibleRoms);
 
@@ -102,6 +103,7 @@ public static class LibraryVPin
 /// is the view keys for <paramref name="Mode"/> ("" puts the table's own view back).
 /// Kind "settings": <paramref name="Content"/> is <see cref="TableSettings"/> text, options and volume levels, and the view for <paramref name="Mode"/> if any.
 /// Kind "fix": <paramref name="Content"/> is a unified diff from script <paramref name="Base"/> to <paramref name="Target"/>.
+/// Kind "vpx": <paramref name="Content"/> is the <see cref="VpxBuild"/> to update VPX itself to (no table).
 /// An undo names the install it takes back (<paramref name="UndoOf"/>).</summary>
 public sealed record SetupInstall(long Id, string Kind, string Table, string? Mode, string Content, string? Base = null, string? Target = null,
     long? UndoOf = null);

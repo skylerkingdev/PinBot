@@ -337,7 +337,7 @@ ALTER TABLE table_update ADD CONSTRAINT table_update_kind_check CHECK (kind IN (
 ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS base text;
 ALTER TABLE setup_install ADD COLUMN IF NOT EXISTS target text;
 ALTER TABLE setup_install DROP CONSTRAINT IF EXISTS setup_install_kind_check;
-ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix', 'settings')); -- 'settings': v31
+ALTER TABLE setup_install ADD CONSTRAINT setup_install_kind_check CHECK (kind IN ('pov', 'fix', 'settings', 'vpx')); -- 'settings': v31, 'vpx': v32
 ALTER TABLE member_pref ADD COLUMN IF NOT EXISTS share_fixes text NOT NULL DEFAULT 'ask' CHECK (share_fixes IN ('ask', 'always', 'never'));
 
 -- v25: Library, step 1 (docs/LIBRARY.md). Off until a manager picks the curator's VPin (setting library_curator).
@@ -444,3 +444,8 @@ DO $$ BEGIN
 END $$;
 ALTER TABLE table_file ADD COLUMN IF NOT EXISTS options text;
 ALTER TABLE table_update ADD COLUMN IF NOT EXISTS options text;
+
+-- v32: /pinbot vpx: the VPX of each VPin (its full version, or why PinBot doesn't update it; both NULL: not said). An
+-- update, and taking it back, is a setup_install of kind 'vpx' (content: the build to have, previous: the one before).
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS vpx_build text;
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS vpx_problem text;

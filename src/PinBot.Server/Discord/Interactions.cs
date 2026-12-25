@@ -68,6 +68,7 @@ public static class Interactions
               "options": [
                 { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
                 { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
+            { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" },
             { "type": 1, "name": "help", "description": "How PinBot works (only you see it)" }
           ]
         },
@@ -188,6 +189,7 @@ public static class Interactions
             var id = interaction["data"]?["custom_id"]?.GetValue<string>() ?? "";
             if (id == StartCancel) return Update("Not started.");
             await using var c = await db.OpenAsync();
+            if (id.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal)) return await VpxUpdates.ButtonAsync(c, id, caller.UserId, library, changes, now);
             if (id.StartsWith(GamesPagePrefix, StringComparison.Ordinal) && int.TryParse(id[GamesPagePrefix.Length..], out var page))
                 return await GamesAsync(c, now, options, caller, page, update: true);
             // "start:<game>:<hours>" from the "Start anyway" button
@@ -218,6 +220,7 @@ public static class Interactions
             (_, "pair") => await PairAsync(conn, caller, now, options, discord),
             (_, "guest") => await GuestAsync(conn, args, caller, now, options, publisher),
             (_, "updates") => await UpdatesAsync(conn, args, caller),
+            (_, "vpx") => await VpxUpdates.CommandAsync(conn, caller.UserId, library, now),
             (_, "volume") => await Volumes.CommandAsync(conn, args, caller.UserId, changes),
             _ => Reply("Unknown command.", ephemeral: true),
         };

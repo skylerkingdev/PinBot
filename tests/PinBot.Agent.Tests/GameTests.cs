@@ -30,6 +30,8 @@ public sealed partial class GameTests : IDisposable
         public TimeSpan Skew = TimeSpan.Zero;
         /// <summary>The server, for a test that needs one (then <see cref="Restart"/>).</summary>
         public AgentSync? Sync;
+        /// <summary>VPX's GitHub page, for a test that updates VPX.</summary>
+        public HttpClient? GitHub;
         public NvramCoordinator Nvram = null!;
         public Outbox Outbox = null!;
         public SessionWatcher Watcher = null!;
@@ -84,8 +86,9 @@ public sealed partial class GameTests : IDisposable
         {
             Nvram = new NvramCoordinator(Path.Combine(Root, "journal"), TestData.Maps, nv => Watcher.MayTouch(nv), () => Now);
             Outbox = new Outbox(Path.Combine(Root, "outbox"));
-            Watcher = new SessionWatcher(TestData.Maps, Inst, Tables, LocalState.Load(), Nvram, Sync, Outbox)
+            Watcher = new SessionWatcher(TestData.Maps, Inst, Tables, LocalState.Load(), Nvram, Sync, Outbox, github: GitHub)
             {
+                VpxBuildOf = FakeVpx.BuildOf,
                 RunningVpx = () => [.. Running],
                 OpenVpx = pid => new SessionWatcher.Vpx { Pid = pid, StartedUtc = _started[pid], CommandLine = CommandLines.GetValueOrDefault(pid), Exe = Path.Combine(Root, "vpx", "VPinballX64.exe") },
                 Now = () => Now,

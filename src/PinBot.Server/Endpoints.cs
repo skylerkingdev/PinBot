@@ -96,6 +96,7 @@ public static class Endpoints
                 INSERT INTO installation (cabinet_id, table_name, rom_id, eligible, reason, volume, reported_at_utc)
                 VALUES (@cabinet, @table, @rom, @Eligible, @Reason, @Volume, @now)
                 """, rows, tx);
+            await VpxUpdates.RecordAsync(conn, tx, cabinet, req.Vpx);
             await tx.CommitAsync();
             // table files as they describe themselves (newer agents only), for table-update posts. Separate from the
             // competition inventory above, which is already saved: a problem here never costs a cabinet its competitions.

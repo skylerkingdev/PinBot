@@ -128,9 +128,15 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         // otherwise with the next push: the server keeps what it has when they are left out
         var files = FilesToSend(list, out var complete);
         if (!complete) Log.Warn("[sync] table files not sent this time: the library's records can't be read just now");
-        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, complete ? files : null), ct);
+        var vpx = Vpx?.Invoke();
+        var r = await http.PutAsJsonAsync($"api/v1/agent/inventory", new InventoryRequest(Inventory(list, LocalState.Load()), AgentVersion, complete ? files : null, vpx), ct);
         r.EnsureSuccessStatusCode();
+        VpxSent = vpx;
     }
+
+    /// <summary>This VPin's VPX as it is now, sent along with the inventory, and what was sent last.</summary>
+    public Func<VpxReport?>? Vpx { get; set; }
+    public VpxReport? VpxSent { get; private set; }
 
     /// <summary>The newest agent release the server offered at the last <see cref="PullCompetitionsAsync"/> (0: none).</summary>
     public long LatestRelease { get; private set; }

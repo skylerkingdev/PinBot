@@ -170,7 +170,7 @@ public static class TableUpdates
         {
             var installed = (await conn.QueryAsync<(string Kind, string TableName, string? Mode, string What)>("""
                 SELECT kind, table_name, mode, CASE kind WHEN 'fix' THEN COALESCE(CASE action WHEN 'undo' THEN previous ELSE target END, '') ELSE content END
-                FROM setup_install WHERE cabinet_id = @cabinet AND state = 'installed' AND done_at_utc >= @since
+                FROM setup_install WHERE cabinet_id = @cabinet AND kind <> 'vpx' AND state = 'installed' AND done_at_utc >= @since
                 """, new { cabinet, since = now - TimeSpan.FromDays(30) }, tx)).ToList();
             changes.RemoveAll(c => c.Kind == "fix" && installed.Any(i => (i.Kind, i.TableName, i.What) == ("fix", c.File.Table, c.File.ScriptHash)));
             var settings = installed.Where(i => i.Kind != "fix").Select(i => (Table: i.TableName, Set: i.Kind == "settings" ? TableSettings.Parse(i.What, out _)

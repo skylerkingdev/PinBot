@@ -18,7 +18,7 @@ namespace PinBot.Agent.Sessions;
 public sealed partial class SessionWatcher(
     MemoryMaps maps, Installations inst, IReadOnlyList<TableInfo> initialTables, LocalState state,
     Nvram.NvramCoordinator? nvram = null, Sync.AgentSync? sync = null, Sync.Outbox? outbox = null, Sync.AutoUpdate? updater = null,
-    Discovery.TableScriptCache? scriptCache = null, Library.LibraryWorker? library = null)
+    Discovery.TableScriptCache? scriptCache = null, Library.LibraryWorker? library = null, HttpClient? github = null)
 {
     /// <summary>The cabinet's tables; replaced as a whole when one is added, changed or played for the first time.</summary>
     volatile IReadOnlyList<TableInfo> _tables = initialTables;
@@ -170,6 +170,14 @@ public sealed partial class SessionWatcher(
         }
         foreach (var s in pending)
         {
+            if (s.Kind == "vpx")
+            {
+                if (UpdateVpx(s, ct) is not { } did) continue; // being prepared: asked again when it is ready
+                if (did.State == "refused") Log.Warn($"[vpx] not done: {did.Detail}");
+                try { await sync.ReportSetupAsync(s.Id, did, ct); }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { _setupsPending = true; return; }
+                continue;
+            }
             // the copy whose description the server has (the preferred one when several VPX installs have the table)
             var table = Inventory.SharedByName(_tables).FirstOrDefault(g => g[0].Name.Equals(s.Table, StringComparison.OrdinalIgnoreCase))?[0];
             SetupInstallResult result;
@@ -909,7 +917,11 @@ public sealed partial class SessionWatcher(
     /// <summary>Connects the coordinator to this loop: it runs on this loop's thread.</summary>
     internal void Attach()
     {
-        if (sync is not null) sync.VolumeTaken = _link?.VolumeTaken ?? 0;
+        if (sync is not null)
+        {
+            sync.VolumeTaken = _link?.VolumeTaken ?? 0;
+            sync.Vpx = () => VpxHere()?.Report;
+        }
         if (nvram is null) return;
         nvram.Replaced = ScoreFileReplaced;
         nvram.TargetCheck = c => TargetProblem(c, _tables, Refreshed(inst, AppData));
@@ -986,12 +998,14 @@ public sealed partial class SessionWatcher(
 
         // no VPX open: each step checks in-memory flags first and touches disk or network only when due
         ApplyLibraryChanges();
+        RecoverVpx();
         CheckRoots();
         Rediscover();
         RefreshTables();
         PrepareRoms(ct);
         RefreshTables(); // those that just got their score file
         SetVolumes();
+        LookAtVpx();
         InventoryDue();
         await MaybeSyncAsync(now: false, ct);
         RemovePluginLeftovers();
