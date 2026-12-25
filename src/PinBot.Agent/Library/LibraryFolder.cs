@@ -222,6 +222,7 @@ public static class LibraryFolder
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".directb2s"));
                 Add(LibraryRoles.Sidecar, Path.ChangeExtension(vpx, ".vbs"));
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
+                Add(LibraryRoles.Display, Path.ChangeExtension(vpx, ".nix"));
                 (levels, settings) = TableSettings.ForList(Discovery.TableIni.Read(Path.ChangeExtension(vpx, ".ini")));
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
@@ -235,7 +236,9 @@ public static class LibraryFolder
                 }
             }
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
-            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings));
+            var display = files.Find(f => f.Role == LibraryRoles.Display);
+            if (display is not null) files.Remove(display);
+            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display));
         }
         // playlist files belong to no table; PinBot never reads what is in them
         var loose = new List<LibraryFile>();

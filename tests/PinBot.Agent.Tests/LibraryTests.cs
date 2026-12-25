@@ -106,6 +106,16 @@ public class LibraryListTests
         Assert.Contains("can't be", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Sidecar, "T.vpx.bat"))));
         Assert.Contains("unknown kind", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), ("playlist", "All.multiball-playlist.json"))));
 
+        // the score display layout has an entry of its own, and nothing else may stand there
+        static string? Display(string role, string place) => LibraryCheck.ListProblem(
+            new([new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "S/T.vpx", 1, Sha)], Display: new LibraryFile(role, place, 1, Sha))]));
+        Assert.Null(Display(LibraryRoles.Display, "S/T.nix"));
+        Assert.Contains("can't be", Display(LibraryRoles.Display, "S/T.exe"));
+        Assert.Contains("not next to its table", Display(LibraryRoles.Display, "S/Other.nix"));
+        Assert.Contains("leaves its folder", Display(LibraryRoles.Display, "../T.nix"));
+        Assert.Contains("where it belongs", Display(LibraryRoles.Sidecar, "S/T.vbs"));
+        Assert.Contains("where it belongs", LibraryCheck.ListProblem(One((LibraryRoles.Table, "T.vpx"), (LibraryRoles.Display, "T.nix"))));
+
         // PinMAME's files are named by role, not by a place under the library folder
         Assert.Null(LibraryCheck.ListProblem(One((LibraryRoles.Table, "S/T.vpx"), (LibraryRoles.Rom, "afm_113b.zip"),
             (LibraryRoles.Color, "afm_113b/pin2dmd.pal"), (LibraryRoles.Color, "afm_113b/afm_113b.cRZ"))));
@@ -1142,6 +1152,137 @@ public class LibraryWorkerTests
         // switched to automatic: it gets the table
         await follower.PassAsync(LibraryVPin.Follower, 1, "auto:0");
         Assert.Equal("table B", follower.Read("B.vpx"));
+    }
+
+    [Fact]
+    public async Task A_tables_score_display_layout_comes_with_it_and_never_replaces_the_members_own()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 12; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", "layout 0");
+        curator.Put("T1.nix", "layout 1");
+        curator.Put("T2.nix", "layout 2");
+        curator.Put("frame.nix", "belongs to no table");
+        follower.Put("T1.vpx", "table 1");
+        follower.Put("T1.nix", "the member's own");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+
+        // apart from the files a PinBot from before this knows: that one would refuse the whole list
+        var list = LibraryList.Parse(server.Published!.List.List)!;
+        Assert.Null(LibraryCheck.ListProblem(list));
+        Assert.All(list.Tables.SelectMany(t => t.Files), f => Assert.Equal(LibraryRoles.Table, f.Role));
+        Assert.Equal(["T0.nix", "T1.nix", "T2.nix"], list.Tables.Select(t => t.Display).OfType<LibraryFile>().Select(f => f.Place));
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(("layout 0", "the member's own", "layout 2"), (follower.Read("T0.nix"), follower.Read("T1.nix"), follower.Read("T2.nix")));
+        Assert.Equal(new LibraryReport(1, Same: 12, Added: 11), server.Reports[^1]); // a layout of their own makes no table theirs
+
+        // the curator changes one, drops one, adds one, and moves two tables with theirs
+        curator.Put("T0.nix", "layout 0, version 2");
+        File.Delete(curator.At("T2.nix"));
+        curator.Put("T3.nix", "layout 3");
+        Directory.CreateDirectory(curator.At("S"));
+        foreach (var f in new[] { "T0.vpx", "T0.nix", "T1.vpx", "T1.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(("layout 0, version 2", "the member's own", null, "layout 3"),
+            (follower.Read("S/T0.nix"), follower.Read("S/T1.nix"), follower.Read("T2.nix"), follower.Read("T3.nix")));
+        Assert.Equal((null, null), (follower.Read("T0.nix"), follower.Read("T1.nix")));
+
+        // one the member edited is theirs from then on
+        follower.Put("T3.nix", "edited by the member");
+        curator.Put("T3.nix", "layout 3, version 2");
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal("edited by the member", follower.Read("T3.nix"));
+        Assert.Equal(new LibraryReport(3, Same: 12), server.Reports[^1]);
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_score_display_layout_waits_for_the_members_yes()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("T.vpx", "table");
+        follower.Put("T.vpx", "table");
+        curator.Put("T.nix", "layout");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:0");
+        Assert.Null(follower.Read("T.nix"));
+        Assert.Equal(1, server.Reports[^1].Waiting);
+        server.Installs.Add(new LibraryInstall(9, LibraryInstallModes.Changes, [], 1));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "manual:1");
+        Assert.Equal("layout", follower.Read("T.nix"));
+    }
+
+    [Fact]
+    public async Task In_manual_mode_a_table_that_only_moved_with_its_layout_is_not_called_updated()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 8; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", "layout");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Directory.CreateDirectory(curator.At("S"));
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        server.Installs.Add(new LibraryInstall(9, LibraryInstallModes.Changes, [], 2));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "manual:1");
+        Assert.Equal(("layout", null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
+        Assert.Equal(new LibraryReport(2, Same: 8), server.Reports[^1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_leaves_a_score_display_layout_the_member_changed_since(bool replacedOne)
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        curator.Put("A.nix", "layout A");
+        if (replacedOne)
+        {
+            // the library's first layout is there already, so the yes replaces it and keeps a backup
+            var saidYes = server.Installs.ToList();
+            server.Installs.Clear();
+            follower.Put("A.nix", "layout A");
+            follower.Put("A.vpx", "the curator's A.vpx");
+            await curator.PassAsync(LibraryVPin.Curator, 1);
+            await follower.PassAsync(LibraryVPin.Follower, 2, "auto:0");
+            follower.Put("A.vpx", "the member's own A.vpx");
+            curator.Put("A.nix", "layout A, version 2");
+            server.Installs.AddRange(saidYes);
+            await curator.PassAsync(LibraryVPin.Curator, 2);
+        }
+        else await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, replacedOne ? 3 : 2, "auto:1");
+        Assert.Equal(replacedOne ? "layout A, version 2" : "layout A", follower.Read("A.nix"));
+
+        follower.Put("A.nix", "edited by the member");
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, replacedOne ? 3 : 2, "auto:9");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(("the member's own A.vpx", "edited by the member"), (follower.Read("A.vpx"), follower.Read("A.nix")));
+    }
+
+    [Fact]
+    public async Task Undo_of_the_librarys_version_takes_its_score_display_layout_back_too()
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        curator.Put("A.nix", "layout A");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:1");
+        Assert.Equal("layout A", follower.Read("A.nix"));
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "auto:9");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(("the member's own A.vpx", null), (follower.Read("A.vpx"), follower.Read("A.nix")));
     }
 
     [Fact]

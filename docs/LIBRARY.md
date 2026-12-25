@@ -63,6 +63,7 @@ that holds a file named `nosync`; that folder and everything under it stay out.
 | sidecars | next to it, same base name: `.directb2s`, `.vbs` | next to the table |
 | view and options | its `.ini` | placed whole **only if the follower has none** (VPX writes this file itself). After that its settings travel one by one |
 | table settings | views, table options and volume levels in that `.ini` | written into the follower's `.ini`, unless the member set their own (see "Table settings") |
+| score display | its `.nix`: where VPX 10.9 shows the score display of a game with several displays | next to the table; never over one the member has. Pictures it names are not sent, and VPX shows the display without them |
 | ROM | the ROM `.zip` the table uses, as the agent resolves it (script, aliases) | where the follower's PinMAME looks for that table's ROMs; never over a ROM the library didn't place |
 | colour | altcolor and serum files for that ROM | where the follower's PinMAME looks for them |
 

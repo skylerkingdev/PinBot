@@ -188,7 +188,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     static Dictionary<string, long>? FilesOf(LibraryList list)
     {
         var files = new Dictionary<string, long>();
-        foreach (var f in list.Tables.SelectMany(t => t?.Files ?? []).Concat(list.Files ?? []))
+        foreach (var f in list.Tables.SelectMany(t => t?.Files is null ? [] : t.AllFiles()).Concat(list.Files ?? []))
         {
             if (f is null || !LibraryStorage.IsHash(f.Sha256) || f.Size is < 0 or > LibraryStorage.MaxFileBytes) return null;
             if (files.TryGetValue(f.Sha256, out var size) && size != f.Size) return null;
