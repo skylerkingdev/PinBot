@@ -200,12 +200,15 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     /// </summary>
     public void Undo(IReadOnlyList<UndoFile> files)
     {
-        if (files.FirstOrDefault(f => f.Backup is not null && !File.Exists(f.Backup)) is { } gone)
+        // a score display layout the member changed or made since is theirs: it stays (looked at before anything is moved)
+        var stays = files.Where(f => Path.GetExtension(f.Dest).Equals(".nix", StringComparison.OrdinalIgnoreCase) && File.Exists(f.Dest) && !Unchanged(f.Dest)).ToList();
+        if (files.Except(stays).FirstOrDefault(f => f.Backup is not null && !File.Exists(f.Backup)) is { } gone)
             throw new IOException($"the backup of {Path.GetFileName(gone.Dest)} is no longer there");
         try
         {
             foreach (var f in files)
             {
+                if (stays.Contains(f)) { records.Files.Remove(f.Dest); continue; }
                 if (File.Exists(f.Dest)) Backup(f.Dest);
                 records.Files.Remove(f.Dest);
                 if (f.Backup is not null) File.Move(f.Backup, f.Dest);
@@ -559,6 +562,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 {
                     long before = Downloaded;
                     bool moved = files && await PlaceAsync(plan, wanted, used, ct, asked: force);
+                    if (moved) display = false; // it moved with its table
                     // a table's first .ini may have brought them along already: then this only remembers them
                     try
                     {

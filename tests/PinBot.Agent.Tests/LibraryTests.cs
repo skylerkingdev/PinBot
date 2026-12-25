@@ -1219,6 +1219,58 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task In_manual_mode_a_table_that_only_moved_with_its_layout_is_not_called_updated()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        for (int i = 0; i < 8; i++) curator.Put($"T{i}.vpx", $"table {i}");
+        curator.Put("T0.nix", "layout");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Directory.CreateDirectory(curator.At("S"));
+        foreach (var f in new[] { "T0.vpx", "T0.nix" }) File.Move(curator.At(f), curator.At("S/" + f));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        server.Installs.Add(new LibraryInstall(9, LibraryInstallModes.Changes, [], 2));
+        await follower.PassAsync(LibraryVPin.Follower, 2, "manual:1");
+        Assert.Equal(("layout", null), (follower.Read("S/T0.nix"), follower.Read("T0.nix")));
+        Assert.Equal(new LibraryReport(2, Same: 8), server.Reports[^1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_leaves_a_score_display_layout_the_member_changed_since(bool replacedOne)
+    {
+        var (server, curator, follower) = await BothSaidYes();
+        curator.Put("A.nix", "layout A");
+        if (replacedOne)
+        {
+            // the library's first layout is there already, so the yes replaces it and keeps a backup
+            var saidYes = server.Installs.ToList();
+            server.Installs.Clear();
+            follower.Put("A.nix", "layout A");
+            follower.Put("A.vpx", "the curator's A.vpx");
+            await curator.PassAsync(LibraryVPin.Curator, 1);
+            await follower.PassAsync(LibraryVPin.Follower, 2, "auto:0");
+            follower.Put("A.vpx", "the member's own A.vpx");
+            curator.Put("A.nix", "layout A, version 2");
+            server.Installs.AddRange(saidYes);
+            await curator.PassAsync(LibraryVPin.Curator, 2);
+        }
+        else await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, replacedOne ? 3 : 2, "auto:1");
+        Assert.Equal(replacedOne ? "layout A, version 2" : "layout A", follower.Read("A.nix"));
+
+        follower.Put("A.nix", "edited by the member");
+        server.Installs.Clear();
+        server.Installs.Add(new LibraryInstall(7, LibraryInstallModes.Undo, ["A.vpx", "B.vpx"], 0));
+        await follower.PassAsync(LibraryVPin.Follower, replacedOne ? 3 : 2, "auto:9");
+        Assert.True(server.Answers[^1].Result.Ok);
+        Assert.Equal(("the member's own A.vpx", "edited by the member"), (follower.Read("A.vpx"), follower.Read("A.nix")));
+    }
+
+    [Fact]
     public async Task Undo_of_the_librarys_version_takes_its_score_display_layout_back_too()
     {
         var (server, curator, follower) = await BothSaidYes();
