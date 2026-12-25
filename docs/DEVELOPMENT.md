@@ -40,6 +40,7 @@ accept.
   `SessionWatcher.RemovePluginLeftovers` and its tests once every VPin has run a release from after 2026-12-21, and
   not before 2027-03-01. Keep the call in `Commands.Uninstall` until 2027-06-01: it is the only cleanup for a VPin
   that is uninstalled with a newer `pinbot.exe` without ever having run one in between.
+
 ## Releasing
 
 Push to `master`. A push that changes what ships (`src/`, `deploy/`, the maps, `publish.ps1`, the signing tool,
