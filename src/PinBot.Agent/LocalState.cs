@@ -45,7 +45,7 @@ public sealed class LocalState
     /// <summary>ROMs PinBot could not start to make their first score file (<see cref="Nvram.RomJob.Key"/>), with what failed: tried again only when that changes.</summary>
     public Dictionary<string, string> RomsNotStarted { get; set; } = [];
 
-    /// <summary>The volume (0-100) for score files PinBot makes from now on (/pinbot utils volume); null: the ROM's own.</summary>
+    /// <summary>The volume (0-100) for score files PinBot makes from now on (/pinbot setup (Volume)); null: the ROM's own.</summary>
     public int? Volume { get; set; }
 
     /// <summary>Score files whose volume is still to be set, once: path and volume.</summary>
@@ -54,7 +54,7 @@ public sealed class LocalState
     /// <summary>Shared setups installed here whose result the server has not taken yet, by their number: sent again, never installed again.</summary>
     public Dictionary<long, Contracts.SetupInstallResult> SetupsDone { get; set; } = [];
 
-    /// <summary>What the member asked for with /pinbot utils frame, and what became of it (null: still to do).</summary>
+    /// <summary>What the member asked for with /pinbot setup (Frame), and what became of it (null: still to do).</summary>
     public PinBot.Contracts.FrameWish? Frame { get; set; }
     public string? FrameState { get; set; }
 

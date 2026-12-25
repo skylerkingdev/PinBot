@@ -95,7 +95,7 @@ public sealed class FakeVpx : HttpMessageHandler
     }
 }
 
-/// <summary>/pinbot utils vpx on the VPin: what is replaced, what never is, and that VPX is always whole.</summary>
+/// <summary>/pinbot setup (Visual Pinball) on the VPin: what is replaced, what never is, and that VPX is always whole.</summary>
 public sealed partial class GameTests
 {
     static SetupInstall Asked(long id, long? undoOf = null) => new(id, "vpx", "Visual Pinball X", null, undoOf is null ? FakeVpx.New : FakeVpx.Old, UndoOf: undoOf);

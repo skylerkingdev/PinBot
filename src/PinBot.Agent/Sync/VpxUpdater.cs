@@ -8,7 +8,7 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Sync;
 
 /// <summary>
-/// Updates VPX when its owner asked for it with /pinbot utils vpx (docs/VPIN.md), and takes that back. The exact release
+/// Updates VPX when its owner asked for it with /pinbot setup (Visual Pinball) (docs/VPIN.md), and takes that back. The exact release
 /// comes from VPX's own GitHub page and must match the SHA-256 GitHub gives for it; PinBot's server only names it.
 ///
 /// The download and all comparing happen first, next to VPX and out of its way (<see cref="PrepareAsync"/>, also while
@@ -255,7 +255,7 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
             || job.Files.Any(f => File.Exists(Live(job, f)) != f.Had || !File.Exists(New(job, f))))
         {
             Forget(job);
-            throw new Refused("its VPX was changed while the update was being prepared. Run /pinbot utils vpx again");
+            throw new Refused("its VPX was changed while the update was being prepared. Press Update again, on /pinbot setup under Visual Pinball");
         }
         Save(job = job with { Stage = Stage.Changing });
         try
@@ -314,7 +314,7 @@ public sealed class VpxUpdater(HttpClient http, Func<bool> noVpx, Func<string, s
         Save(job);
         Delete(Path.Combine(Folder(job), "new"));
         if (!noVpx()) return false;
-        throw new Refused("a file of VPX is in use. VPX is still the updated version. Try Undo again under /pinbot utils vpx");
+        throw new Refused("a file of VPX is in use. VPX is still the updated version. Press Undo again, on /pinbot setup under Visual Pinball");
     }
 
     void Undone(Job job)

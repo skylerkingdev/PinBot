@@ -67,7 +67,7 @@ public sealed class Challenges(LeaderboardPublisher publisher, CompetitionChange
         return (id, name ?? "a member"); // shown in Discord: never the id
     }
 
-    static readonly ChallengeAnswer Nobody = new(false, "PinBot doesn't know whose VPin this is. Pair it again with /pinbot pair in Discord.");
+    static readonly ChallengeAnswer Nobody = new(false, "PinBot doesn't know whose VPin this is. Pair it again with /pinbot setup in Discord.");
 
     /// <summary>The VPin's owner (Players.OwnerOf) starts a challenge there. Never as a manager: the VPin can't tell who is standing at it.</summary>
     public async Task<ChallengeAnswer> StartFromAsync(NpgsqlConnection conn, string cabinet, ChallengeRequest req, DateTime now)

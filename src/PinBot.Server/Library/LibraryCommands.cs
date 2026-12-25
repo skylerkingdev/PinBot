@@ -9,7 +9,7 @@ namespace PinBot.Server.Library;
 
 /// <summary>
 /// The library's Discord commands (docs/LIBRARY.md): <c>/pinbot-admin library</c> for managers and
-/// <c>/pinbot utils library</c> for members. Every answer is private, and nothing is ever posted in a channel.
+/// Library on <c>/pinbot setup</c> for members. Every answer is private, and nothing is ever posted in a channel.
 /// </summary>
 public static class LibraryCommands
 {
@@ -34,7 +34,7 @@ public static class LibraryCommands
             if (library.Current.Curator != picked) await library.SetCuratorAsync(conn, picked);
             return Interactions.Reply(
                 $"📚 The library is **on**. The curator's VPin is **{Interactions.Md(name)}**: when no table is running it lists its tables and sends them to this server.\n" +
-                "Members follow with `/pinbot utils library follow:`. Their VPins then get the same tables and keep them up to date.\n" +
+                "Members follow with `/pinbot setup`, under **Library**. Their VPins then get the same tables and keep them up to date.\n" +
                 "This server now keeps and sends the library's table files, to its own paired VPins only. You are responsible for what it keeps and sends.",
                 ephemeral: true);
         }
@@ -97,63 +97,56 @@ public static class LibraryCommands
     }
 
     /// <summary>
-    /// /pinbot utils library [follow:auto|manual|stop]: the member's VPins follow the library or stop, then how each compares
-    /// with it ("3 tables to get, 2 differ from the library").
+    /// The Library page of /pinbot setup: the member's VPins follow the library or stop when <paramref name="follow"/> says
+    /// so (auto, manual, stop), then how each compares with it ("3 tables to get, 2 differ from the library").
     /// </summary>
-    public static async Task<IResult> MemberAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, string userId, LibraryService library, DateTime now)
+    public static async Task<(string Content, JsonArray? Rows)> MemberAsync(NpgsqlConnection conn, string? follow, string userId, LibraryService library, DateTime now)
     {
-        if (!library.Current.On) return Interactions.Reply("📚 The library is off on this server. A server manager turns it on with `/pinbot-admin library curator:`.", ephemeral: true);
+        if (!library.Current.On) return ("📚 The library is off on this server. A server manager turns it on with `/pinbot-admin library curator:`.", null);
         var mine = await MineAsync(conn, userId);
-        if (mine.Count == 0) return Interactions.Reply("No VPin is linked to you yet: pair yours with `/pinbot pair` first.", ephemeral: true);
+        if (mine.Count == 0) return ("No VPin is linked to you yet: pair yours with `/pinbot setup` first.", null);
 
         var saved = "";
-        if (args.TryGetValue("follow", out var f))
+        if (follow is "auto" or "manual")
         {
-            var choice = f["value"]!.GetValue<string>();
-            if (choice is "auto" or "manual")
-            {
-                var n = await library.FollowAsync(conn, userId, choice, now);
-                saved = n == 0 ? "Your VPin is the curator's: it is the library, so it has nothing to follow.\n"
-                    : choice == "manual"
-                        ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables. Set how loud your tables are with `/pinbot utils volume`.\n"
-                        : "✅ Following. Your VPin gets the library's tables by itself when no table is running. A table you changed yourself is never replaced without asking.\n";
-            }
-            else if (choice == "stop")
-            {
-                await library.UnfollowAsync(conn, userId);
-                saved = "✅ No longer following. Your tables stay as they are.\n";
-            }
+            var n = await library.FollowAsync(conn, userId, follow, now);
+            saved = n == 0 ? "Your VPin is the curator's: it is the library, so it has nothing to follow.\n"
+                : follow == "manual"
+                    ? "✅ Following. PinBot asks you in a direct message before your VPin gets, changes or removes tables. Set how loud your tables are under **Volume**.\n"
+                    : "✅ Following. Your VPin gets the library's tables by itself when no table is running. A table you changed yourself is never replaced without asking.\n";
         }
-        var (content, buttons) = await ShowAsync(conn, mine, library, saved);
-        return Interactions.Reply(content, ephemeral: true, components: buttons);
+        else if (follow == "stop")
+        {
+            await library.UnfollowAsync(conn, userId);
+            saved = "✅ No longer following. Your tables stay as they are.\n";
+        }
+        return await ShowAsync(conn, mine, library, saved);
     }
 
-
-    static async Task<List<(string Id, string Name)>> MineAsync(NpgsqlConnection conn, string userId) => (await conn.QueryAsync<(string Id, string Name)>(
+    internal static async Task<List<(string Id, string Name)>> MineAsync(NpgsqlConnection conn, string userId) => (await conn.QueryAsync<(string Id, string Name)>(
         $"SELECT c.id, c.name FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name", new { userId })).ToList();
 
     /// <summary>
-    /// "Use the library's version" under /pinbot utils library, for a table the member kept as their own: the VPin installs
-    /// it as after Install, and the answer is shown again with what is left. Only the VPin's owner gets anywhere.
+    /// A table picked on the Library page of /pinbot setup, that the member had kept as their own: the VPin installs
+    /// the library's version as after Install, and the page is shown again with what is left. Only the VPin's owner gets anywhere.
     /// </summary>
-    public static async Task<IResult> TakeAsync(NpgsqlConnection conn, string id, string userId, LibraryService library, DateTime now)
+    public static async Task<(string Content, JsonArray? Rows)> TakeAsync(NpgsqlConnection conn, string picked, string userId, LibraryService library, DateTime now)
     {
         var mine = await MineAsync(conn, userId);
-        var took = library.Current.On && id.Split(':') is [_, _, var r, var i] && long.TryParse(r, out var row) && int.TryParse(i, out var index)
+        var took = library.Current.On && picked.Split(':') is [var r, var i] && long.TryParse(r, out var row) && int.TryParse(i, out var index)
             ? await library.TakeAsync(conn, row, index, mine.Select(m => m.Id).ToArray(), now) : null;
         var said = took is null
             ? "Nothing to do for that table: your VPin has the library's version, is getting it, or the library changed since.\n"
             : $"✅ **{Interactions.Md(mine.First(m => m.Id == took.Cabinet).Name)}** installs the library's version of **{Interactions.Md(took.Name)}** " +
               "the next time no table is running.\n";
-        var (content, buttons) = await ShowAsync(conn, mine, library, said);
-        return Interactions.Update(content, buttons);
+        return await ShowAsync(conn, mine, library, said);
     }
 
-    /// <summary>The most tables that get a button under /pinbot utils library: Discord shows five rows of five.</summary>
+    /// <summary>The most entries Discord allows in a dropdown.</summary>
     internal const int MaxTake = 25;
 
-    /// <summary>How each of the member's VPins compares with the library, and a button for each table they kept as their own.</summary>
-    static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, List<(string Id, string Name)> mine, LibraryService library, string saved)
+    /// <summary>How each of the member's VPins compares with the library, whether they follow it, and the tables they kept as their own.</summary>
+    static async Task<(string Content, JsonArray? Rows)> ShowAsync(NpgsqlConnection conn, List<(string Id, string Name)> mine, LibraryService library, string saved)
     {
         var state = library.Current;
         var kept = await library.KeptAsync(conn, mine.Select(m => m.Id).ToArray());
@@ -165,7 +158,7 @@ public static class LibraryCommands
         {
             var cab = $"**{Interactions.Md(name)}**";
             if (id == state.Curator) sb.AppendLine($"{cab} is the curator's VPin: its tables are the library.");
-            else if (!follows.TryGetValue(id, out var row)) sb.AppendLine($"{cab} doesn't follow the library. Follow with `/pinbot utils library follow:`.");
+            else if (!follows.TryGetValue(id, out var row)) sb.AppendLine($"{cab} doesn't follow the library.");
             else
             {
                 var mode = row.Mode == "manual" ? "manual" : "automatic";
@@ -179,21 +172,21 @@ public static class LibraryCommands
             }
         }
         if (kept.Count > 0)
-            sb.AppendLine("A button below installs the library's version of the table it names. Your version goes to the backups on your VPin; " +
-                          "PinBot sends a DM with Undo when it is done." + (kept.Count > MaxTake ? $" Only the first {MaxTake} tables have a button." : ""));
+            sb.AppendLine("Pick one below to get the library's version of it instead. Your version goes to the backups on your VPin; " +
+                          "PinBot sends a DM with Undo when it is done." + (kept.Count > MaxTake ? $" Only the first {MaxTake} are listed." : ""));
         sb.Append(await StatusAsync(conn, state, library.StorageProblem));
-        // one button for each table, with its name, and with its VPin when they are on more than one
+        var rows = new JsonArray();
+        // one choice for all of the member's VPins, except the curator's; where they differ, none is shown as picked
+        var modes = mine.Where(m => m.Id != state.Curator).Select(m => follows.TryGetValue(m.Id, out var f) ? f.Mode : "stop").Distinct().ToList();
+        if (modes.Count > 0)
+            rows.Add(SetupCard.Select(SetupCard.Prefix + "follow", "Follow the library?",
+                [("auto", "Follow, automatic"), ("manual", "Follow, ask me first"), ("stop", "Don't follow")], modes.Count == 1 ? modes[0] : null));
+        // with its VPin when they are on more than one
         bool several = kept.Select(k => k.Cabinet).Distinct().Count() > 1;
-        var buttons = kept.Take(MaxTake).Chunk(5).Select(five => (JsonNode)new JsonObject
-        {
-            ["type"] = 1,
-            ["components"] = new JsonArray(five.Select(k => (JsonNode)new JsonObject
-            {
-                ["type"] = 2, ["style"] = 2, ["custom_id"] = $"{LibraryService.TakeButton}:{k.Row}:{k.Index}",
-                ["label"] = TableUpdatePublisher.Trim((several ? mine.First(m => m.Id == k.Cabinet).Name + ": " : "") + k.Name, 80),
-            }).ToArray()),
-        }).ToArray();
-        return (TableUpdatePublisher.Trim(sb.ToString(), 2000), buttons.Length > 0 ? new JsonArray(buttons) : null);
+        if (kept.Count > 0)
+            rows.Add(SetupCard.Select(LibraryService.TakePick, "Get the library's version of…",
+                kept.Take(MaxTake).Select(k => ($"{k.Row}:{k.Index}", (several ? mine.First(m => m.Id == k.Cabinet).Name + ": " : "") + k.Name))));
+        return (TableUpdatePublisher.Trim(sb.ToString(), 2000), rows);
     }
 
     /// <summary>"3 tables to get, 2 differ from the library", or that everything is the same.</summary>

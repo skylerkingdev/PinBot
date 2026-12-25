@@ -90,7 +90,7 @@ public static class CabinetStatus
                                    or System.Security.Cryptography.CryptographicException or ArgumentException or FormatException)
         {
             answer = new(false, ex is ArgumentException or FormatException ? "PinBot can't do this: open 'PinBot report' in the Start menu if it keeps happening."
-                : Setup.NoLongerPaired(ex) ? "This VPin is not paired any more. Run /pinbot pair in Discord."
+                : Setup.NoLongerPaired(ex) ? "This VPin is not paired any more. Run /pinbot setup in Discord to pair it."
                 : ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } ? "The PinBot server can't do this yet."
                 : "The PinBot server can't be reached right now. Try again in a moment.");
         }

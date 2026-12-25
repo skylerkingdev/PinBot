@@ -10,7 +10,7 @@ using PinBot.Server.Library;
 namespace PinBot.Server;
 
 /// <summary>
-/// /pinbot utils vpx: the member's VPX next to the curator's, and a button to update to exactly that one. The server only
+/// /pinbot setup (Visual Pinball): the member's VPX next to the curator's, and a button to update to exactly that one. The server only
 /// names the build; the VPin gets it from VPX's own GitHub page, checks it, and installs it when no table is running.
 /// The request travels to the VPin like the other installs a member asks for (<see cref="SetupInstalls"/>).
 /// </summary>
@@ -38,10 +38,13 @@ public static class VpxUpdates
         WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name
         """, new { userId, since = now - SetupInstalls.Within })).ToList();
 
-    public static async Task<IResult> CommandAsync(NpgsqlConnection conn, string userId, LibraryService library, DateTime now)
+    /// <summary>The VPX of each of the member's VPins, for the first page of /pinbot setup.</summary>
+    public static async Task<List<(string Name, string State)>> SummaryAsync(NpgsqlConnection conn, string userId, LibraryState library, DateTime now)
     {
-        var (content, buttons) = await ShowAsync(conn, userId, library.Current, now, "");
-        return Interactions.Reply(content, ephemeral: true, components: buttons);
+        var (wanted, _) = await CuratorsAsync(conn, library);
+        return (await MineAsync(conn, userId, now)).Select(v => (v.Name, v.Waiting ? "being changed"
+            : v.Build is not { } build ? "not known"
+            : build.Text + (Offer(v, wanted, library) ? ", **can be updated**" : ""))).ToList();
     }
 
     /// <summary>The curator's VPX, or why it can't be the one to update to.</summary>
@@ -54,10 +57,10 @@ public static class VpxUpdates
         return (null, "There is no version to update to: the curator's VPin " + (problem is null ? "has not said which VPX it runs yet." : $"can't be the example: {Interactions.Md(problem)}."));
     }
 
-    static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, string userId, LibraryState library, DateTime now, string said)
+    public static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, string userId, LibraryState library, DateTime now, string said = "")
     {
         var mine = await MineAsync(conn, userId, now);
-        if (mine.Count == 0) return ("No VPin is linked to you yet: pair yours with `/pinbot pair` first.", null);
+        if (mine.Count == 0) return ("No VPin is linked to you yet: pair yours with `/pinbot setup` first.", null);
         var (wanted, curators) = await CuratorsAsync(conn, library);
         var sb = new StringBuilder(said).AppendLine(curators);
         var buttons = new List<JsonNode>();
@@ -74,33 +77,29 @@ public static class VpxUpdates
                 : wanted.NewerThan(build) ? $"{cab} has VPX **{build.Text}**: it can be updated."
                 : build.NewerThan(wanted) ? $"{cab} has VPX **{build.Text}**, newer than the curator's: nothing to do."
                 : $"✅ {cab} has the same VPX.");
-            if (v.Waiting || buttons.Count > 20) continue;
+            if (v.Waiting || buttons.Count > SetupCard.MaxButtons - 2) continue;
             if (Offer(v, wanted, library))
             {
                 any = true;
-                buttons.Add(Button(1, mine.Count == 1 ? $"Update to {wanted!.Text}" : $"Update {v.Name}", $"{Prefix}go:{v.Id}:{wanted}"));
+                buttons.Add(SetupCard.Button(1, mine.Count == 1 ? $"Update to {wanted!.Text}" : $"Update {v.Name}", $"{Prefix}go:{v.Id}:{wanted}"));
             }
             if (v.Undo is { } undo && VpxBuild.Parse(v.UndoTo) is { } old)
-                buttons.Add(Button(2, mine.Count == 1 ? $"Undo: back to {old.Text}" : $"Undo on {v.Name}", $"{Prefix}undo:{v.Id}:{undo}"));
+                buttons.Add(SetupCard.Button(2, mine.Count == 1 ? $"Undo: back to {old.Text}" : $"Undo on {v.Name}", $"{Prefix}undo:{v.Id}:{undo}"));
         }
         if (any)
             sb.AppendLine("**Update** gets that version from VPX's own GitHub page (about 125 MB) and installs it when no table is running. " +
                           "Your tables, settings and scores are not touched, and Undo puts your old version back.");
-        return (TableUpdatePublisher.Trim(sb.ToString().TrimEnd(), 2000), buttons.Count == 0 ? null
-            : new JsonArray(buttons.Chunk(5).Select(five => (JsonNode)new JsonObject { ["type"] = 1, ["components"] = new JsonArray(five) }).ToArray()));
+        return (TableUpdatePublisher.Trim(sb.ToString().TrimEnd(), 2000), buttons.Count == 0 ? null : SetupCard.Rows(buttons));
     }
 
     static bool Offer(VPin v, VpxBuild? wanted, LibraryState library) =>
         wanted is not null && !v.Waiting && v.VpxProblem is null && v.Id != library.Curator && v.Build is { } build && wanted.NewerThan(build);
 
-    static JsonObject Button(int style, string label, string id) =>
-        new() { ["type"] = 2, ["style"] = style, ["label"] = TableUpdatePublisher.Trim(label, 80), ["custom_id"] = id };
-
     /// <summary>
     /// "Update" or "Undo": checked again for the one who pressed it (whose VPin it is now), then queued for that VPin.
     /// The answer is how things stand then.
     /// </summary>
-    public static async Task<IResult> ButtonAsync(NpgsqlConnection conn, string id, string userId, LibraryService library, CompetitionChanges changes, DateTime now)
+    public static async Task<(string Content, JsonArray? Buttons)> ButtonAsync(NpgsqlConnection conn, string id, string userId, LibraryService library, CompetitionChanges changes, DateTime now)
     {
         var said = "Nothing was started: this is how it stands now.\n";
         await using (var tx = await conn.BeginTransactionAsync())
@@ -128,8 +127,7 @@ public static class VpxUpdates
             await tx.CommitAsync();
         }
         if (said == "") changes.Notify(); // wakes the VPin's waiting connection
-        var (text, buttons) = await ShowAsync(conn, userId, library.Current, now, said);
-        return Interactions.Update(text, buttons);
+        return await ShowAsync(conn, userId, library.Current, now, said);
     }
 
     // ---------------- the VPin's side ----------------
@@ -181,7 +179,7 @@ public static class VpxUpdates
                 },
             };
             if (d is { UndoOf: null, State: "installed" })
-                message["components"] = new JsonArray(new JsonObject { ["type"] = 1, ["components"] = new JsonArray(Button(2, "Undo", $"{Prefix}undo:{d.CabinetId}:{d.Id}")) });
+                message["components"] = new JsonArray(new JsonObject { ["type"] = 1, ["components"] = new JsonArray(SetupCard.Button(2, "Undo", $"{Prefix}undo:{d.CabinetId}:{d.Id}")) });
             if ((await api.DmAsync(log, "VPX update notice", d.RequestedBy, message, ct)).Sent is false) return; // next pass
             await conn.ExecuteAsync("UPDATE vpx_update SET notified_at_utc = @now WHERE id = @Id", new { now, d.Id });
         }

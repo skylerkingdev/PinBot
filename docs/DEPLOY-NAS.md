@@ -75,7 +75,7 @@ The updater needs the Docker socket (`/var/run/docker.sock`) and the folder moun
   Otherwise the device must sign in again after 180 days and the public address silently stops working.
 
 Next: [connect it to Discord](https://github.com/skylerkingdev/PinBot/blob/master/docs/DISCORD-SETUP.md). Once that is
-done, members connect their VPins with `/pinbot pair`.
+done, members connect their VPins with `/pinbot setup`.
 
 ## Updates, backups, moving
 

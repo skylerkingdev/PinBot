@@ -6,7 +6,7 @@ using PinBot.Agent.Sessions;
 const string Usage = """
     PinBot for your VPin - automatic pinball competitions for your Discord server
 
-      pinbot                                       set up: paste the line from /pinbot pair; PinBot installs itself,
+      pinbot                                       set up: paste the pairing line from Discord; PinBot installs itself,
                                                    starts with Windows (minimized) and runs. Run again to see its status.
       pinbot status                                pairing, whether it runs and starts with Windows, its release, competitions
       pinbot report                                logs and state in one zip on the desktop, to attach to a bug report

@@ -82,14 +82,14 @@ public sealed record ChallengeAnswer(bool Ok, string Message, bool Ask = false);
 /// <param name="Library">the number of the library's current list (docs/LIBRARY.md); 0: off, or none published yet</param>
 /// <param name="LibraryRole">this cabinet's part in the library: "curator", "follower", or null (off, or not following)</param>
 /// <param name="LibraryNote">changes when this cabinet should look at the library again (its mode, an answer given in Discord)</param>
-/// <param name="Volume">what its member asked for with /pinbot utils volume</param>
-/// <param name="Frame">what its member asked for with /pinbot utils frame (null: nothing yet)</param>
+/// <param name="Volume">what its member asked for with /pinbot setup (Volume)</param>
+/// <param name="Frame">what its member asked for with /pinbot setup (Frame) (null: nothing yet)</param>
 /// <param name="Ended">over since less than a day, with final standings: only to show. Apart from the others, so nothing prepares or restores a file for them</param>
 public sealed record AgentCompetitionsResponse(DateTime ServerTimeUtc, IReadOnlyList<AgentCompetition> Competitions, long Version = 0, long LatestRelease = 0,
     int Setups = 0, long Library = 0, string? LibraryRole = null, string? LibraryNote = null, VolumeSettings? Volume = null, IReadOnlyList<AgentCompetition>? Ended = null,
     FrameWish? Frame = null);
 
-/// <summary>/pinbot utils frame: whether the VPin is to have the frame. Another <paramref name="Id"/>: asked again.</summary>
+/// <summary>/pinbot setup (Frame): whether the VPin is to have the frame. Another <paramref name="Id"/>: asked again.</summary>
 /// <param name="Replace">also where VPX has a frame or layouts of the member's own: they said yes to that. Off brings those back</param>
 public sealed record FrameWish(long Id, bool On, bool Replace = false);
 

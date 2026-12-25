@@ -8,7 +8,7 @@ using static PinBot.Server.Tests.DiscordRequests;
 
 namespace PinBot.Server.Tests;
 
-/// <summary>/pinbot utils vpx: who is offered what, and that one press is one update.</summary>
+/// <summary>/pinbot setup (Visual Pinball): who is offered what, and that one press is one update.</summary>
 public class VpxTests
 {
     const string Old = "10.9.0.7447.aaaaaaaaa", New = "10.9.0.7482.60138bc76";
@@ -24,25 +24,20 @@ public class VpxTests
     }
 
     static async Task<(string Text, List<(string Label, string Id)> Buttons)> OpenAsync(TestServer s, string user) =>
-        Read(await AskAsync(s, Command("utils vpx", userId: user)));
+        Read(await AskAsync(s, Press("setup:vpx", user)));
 
     static async Task<(string Text, List<(string Label, string Id)> Buttons)> PressAsync(TestServer s, string id, string user, bool dm = false)
     {
-        var press = Command("utils vpx", userId: user, type: 3);
+        var press = Press(id, user);
         if (dm) // no server, no member
         {
             press.Remove("guild_id");
             press.Remove("member");
+            press["message"]!.AsObject().Remove("flags");
             press["user"] = new JsonObject { ["id"] = user, ["username"] = "someone" };
         }
-        press["data"] = new JsonObject { ["custom_id"] = id };
-        press["message"] = new JsonObject { ["id"] = "1" };
         return Read(await AskAsync(s, press));
     }
-
-    static (string, List<(string, string)>) Read(JsonObject data) => (data["content"]!.GetValue<string>(),
-        (data["components"] as JsonArray ?? []).SelectMany(r => r!["components"]!.AsArray())
-            .Select(b => (b!["label"]!.GetValue<string>(), b["custom_id"]!.GetValue<string>())).ToList());
 
     static async Task<List<SetupInstall>> PendingAsync(HttpClient cab) => (await cab.GetFromJsonAsync<List<SetupInstall>>($"{ApiV1.Prefix}/agent/setups"))!;
 
