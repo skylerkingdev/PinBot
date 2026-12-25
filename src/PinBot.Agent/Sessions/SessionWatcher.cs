@@ -320,6 +320,9 @@ public sealed partial class SessionWatcher(
         var entries = nvram.LoadEntries();
         _nextTick = NextTick(comps, entries.Where(e => MayTouch(e.NvPath)), now);
         if (nvram.RetrySoon) _nextTick = Min(_nextTick, now + RetryInterval);
+        // the player's own file may be back already, and only the journal does not say so yet: settled at the next wake,
+        // before a game is played on it
+        if (entries.Any(e => e.State == Nvram.CompState.Restoring)) _nextTick = now;
         // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
         // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
         library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)
@@ -987,7 +990,7 @@ public sealed partial class SessionWatcher(
             {
                 if (_vpx.Count > 0 && _vpx.Values.All(v => v.Handle != null))
                     // a VPX is open: asleep until it closes, a score file is saved, or a competition arrives
-                    await WaitForExitOrWakeAsync(_resultsWaiting ? RetryInterval : null, ct);
+                    await WaitForExitOrWakeAsync(_resultsWaiting || !_changed.IsEmpty ? RetryInterval : null, ct);
                 else
                     await _wake.WaitAsync(PollInterval, ct);
 

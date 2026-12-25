@@ -311,6 +311,55 @@ public sealed partial class GameTests : IDisposable
         Assert.Equal([("SKY", 9_000_000_000L), ("AVK", 9_500_000_000L)], r.Queued);
     }
 
+    /// <summary>The player's own file is back, and only the journal could not say so: that is settled at the next wake, not a minute later.</summary>
+    [Fact]
+    public async Task A_restore_the_journal_missed_is_settled_at_the_next_wake()
+    {
+        var r = new Rig();
+        r.Compete(hours: 1);
+        await r.Step();
+        r.Skew += TimeSpan.FromHours(2);
+        FileStream? busy = null;
+        var replaced = r.Nvram.Replaced;
+        r.Nvram.Replaced = p => { replaced?.Invoke(p); busy = new FileStream(Path.Combine(r.Entry.Dir, "entry.json"), FileMode.Open, FileAccess.Read, FileShare.Read); };
+        await r.Step();
+        busy!.Dispose();
+        Assert.Equal(r.Original, r.Live);
+        Assert.Equal(CompState.Restoring, r.Entry.State);
+        r.Nvram.Replaced = replaced;
+        r.Skew += SessionWatcher.PollInterval;
+        await r.Watcher.StepAsync(default);
+        Assert.Equal(CompState.Restored, r.Entry.State);
+    }
+
+    /// <summary>
+    /// The last game before VPX closes can't be read then: it is not dropped with what was kept to compare, its file is
+    /// not replaced unread, and it counts once when it can be read, also with a VPX open again.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_last_game_before_VPX_closes_is_read_later_when_it_can_not_be_read_then(bool openAgain)
+    {
+        var r = new Rig();
+        r.Compete();
+        await r.Step();
+        r.Open(1);
+        await r.Step();
+        r.Save("SKY", 9_000_000_000);
+        r.Close(1);
+        using (new FileStream(Path.Combine(LocalState.Dir, "state.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Equal((0, true), await r.Watcher.PassAsync(default));
+        Assert.Empty(r.Queued);
+        r.Skew += TimeSpan.FromMinutes(1);
+        Assert.False(r.Watcher.MayTouch(r.NvPath)); // not read yet
+        if (openAgain) r.Open(2);
+        Assert.Equal(1, await r.Step());
+        await r.Step();
+        Assert.Equal([("SKY", 9_000_000_000L)], r.Queued);
+        Assert.Equal(!openAgain, r.Watcher.MayTouch(r.NvPath));
+    }
+
     /// <summary>PinBot's own state can't be written while a game ends: what the game taught is lost, its score is not.</summary>
     [Fact]
     public async Task A_state_file_that_can_not_be_written_costs_no_score()

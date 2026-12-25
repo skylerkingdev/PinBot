@@ -241,12 +241,13 @@ public sealed partial class SessionWatcher
                 if (v.Table is { } t && Path.IsPathRooted(t)) { own.Add(setup?.NvramFor(t)); own.AddRange(Inventory.NvramDirsFor(t, inst)); }
                 WatchAlso(own.OfType<string>());
             }
-            if (_vpx.Count == 0)
+            if (_before is not null) _before.Include(_allDirs, maps); // also kept without a VPX: a save of the last one is not read yet
+            else
             {
                 _before = NvramSnapshot.Capture(_allDirs, [], maps);
                 _since = v.StartedUtc;
             }
-            else if (_since is { } since && (v.StartedUtc is not { } started || started < since)) _since = v.StartedUtc;
+            if (_since is { } since && (v.StartedUtc is not { } started || started < since)) _since = v.StartedUtc;
             _vpx[pid] = v;
             Log.Info($"VPX open    pid={pid}{(setup is null ? "" : $" {setup.VersionText}")}{(v.Table is null ? "" : $" table={v.Table}")}; " +
                      $"{Plural.Of(_before!.Bytes.Count, "score file")} kept to compare ({_vpx.Count} VPX open)");
@@ -351,22 +352,32 @@ public sealed partial class SessionWatcher
             .OrderBy(kv => kv.Value).ToList();
         if (saves.Count == 0) return 0;
         bool whole = await NvramSnapshot.WaitUntilWrittenAsync(saves.Select(kv => kv.Key).ToList(), maps, SettleStep, TimeSpan.FromSeconds(30), ct);
+        int read = 0;
         foreach (var (path, seen) in saves)
         {
             // a file that is in use for a moment (the score file, state.json, the journal) must not cost the game, nor the
             // other games their turn. Nothing is reported before all of it was read, so no game is ever reported twice
             for (int tries = 1; ; tries++)
             {
-                try { ReadSave(before, path, seen, whole); break; }
+                try { ReadSave(before, path, seen, whole); read++; _unreadTold.Remove(path); break; }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    if (tries == ReadTries) { Log.Error($"{path}: this game could not be read: {ex.Message}"); break; }
+                    if (tries == ReadTries)
+                    {
+                        // it stays to be read at the next pass, and its file is not replaced before that (MayTouch)
+                        _changed.TryAdd(path, seen);
+                        if (_unreadTold.Add(path)) Log.Error($"{path}: this game can't be read yet, tried again: {ex.Message}");
+                        break;
+                    }
                     await Task.Delay(SettleStep, ct);
                 }
             }
         }
-        return saves.Count;
+        return read;
     }
+
+    /// <summary>Score files with a game that could not be read yet: said once.</summary>
+    readonly HashSet<string> _unreadTold = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>How often a save is tried to be read, <see cref="SettleStep"/> apart.</summary>
     const int ReadTries = 5;
@@ -493,13 +504,13 @@ public sealed partial class SessionWatcher
         if (RejectedRom.Applies(LocalState.Load(), o.Rom, Sync.AutoUpdate.Version)) return;
 
         var now = DateTime.UtcNow;
-        var dir = Path.Combine(LocalState.Dir, "diagnostics", $"{o.Rom}-{now:yyyyMMddTHHmmss}");
+        var dir = Path.Combine(LocalState.Dir, "diagnostics", $"{o.Rom}-{game.SavedUtc:yyyyMMddTHHmmss}"); // one folder, however often this is tried
         try
         {
             Directory.CreateDirectory(dir);
             if (competitionFile is not null) File.WriteAllBytes(Path.Combine(dir, "competition-file.nv"), competitionFile);
             if (HighScoreReader.ReadShared(o.NvPath).Bytes is { } after) File.WriteAllBytes(Path.Combine(dir, "after-game.nv"), after);
-            if (File.Exists(owner.BackupPath)) File.Copy(owner.BackupPath, Path.Combine(dir, "original.nv"), overwrite: true);
+            if (File.Exists(owner.BackupPath) && !File.Exists(Path.Combine(dir, "original.nv"))) File.Copy(owner.BackupPath, Path.Combine(dir, "original.nv"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"[{game.Id}] some diagnostic files could not be saved: {ex.Message}"); }
 

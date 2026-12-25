@@ -358,6 +358,81 @@ public class CoordinatorTests
         Assert.Equal(r.Original, r.Live);
     }
 
+    /// <summary>
+    /// The player's own file is back, but the journal could not say so (PinBot died, or entry.json was in use), and the
+    /// table was played before the next look: those games stay. Known by the file itself, not by what is in it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Games_played_after_a_restore_the_journal_missed_are_never_overwritten(bool died)
+    {
+        var r = new Rig();
+        r.Start(hours: 1);
+        r.Tick();
+        r.PlayGame("AVK", 800_000_000);
+        r.Now = r.Now.AddHours(2);
+        FileStream? busy = null;
+        var c = r.Coordinator(p =>
+        {
+            if (p != "restore.moved") return;
+            if (died) throw new SimulatedCrash(p);
+            busy = new FileStream(Path.Combine(r.Entry().Dir, "entry.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+        });
+        if (died) Assert.Throws<SimulatedCrash>(() => r.Tick(c));
+        else using (busy) r.Tick(c);
+        busy?.Dispose();
+        Assert.Equal(CompState.Restoring, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+
+        r.PlayGame("SKY", 900_000_000);
+        var played = r.Live;
+        r.Tick();
+        r.Tick();
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(played, r.Live);
+    }
+
+    /// <summary>The other two ways it can look after a restore that was cut short: the scores there are the competition's, and the player's own go back.</summary>
+    [Theory]
+    [InlineData("restore.tmp-written")] // the original never got there
+    [InlineData("restore.moved")]       // it did, and a game that was already running saved the competition's scores over it
+    public void A_restore_that_was_cut_short_is_done_again_when_competition_scores_are_there(string point)
+    {
+        var r = new Rig();
+        r.Start(hours: 1);
+        r.Tick();
+        r.PlayGame("AVK", 800_000_000);
+        var competition = r.Live;
+        r.Now = r.Now.AddHours(2);
+        Assert.Throws<SimulatedCrash>(() => r.Tick(r.Coordinator(p => { if (p == point) throw new SimulatedCrash(p); })));
+        File.WriteAllBytes(r.NvPath, competition);
+        r.Tick();
+        Assert.Equal(CompState.Restored, r.Entry().State);
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    /// <summary>Something reads entry.json for a moment: the step waits for it and is written down at once.</summary>
+    [Fact]
+    public async Task A_journal_in_use_for_a_moment_is_waited_for()
+    {
+        var r = new Rig();
+        r.Start(hours: 1);
+        r.Tick();
+        r.Now = r.Now.AddHours(2);
+        Task? reader = null;
+        var c = r.Coordinator(p =>
+        {
+            if (p != "restore.moved") return;
+            var busy = new FileStream(Path.Combine(r.Entry().Dir, "entry.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+            reader = Task.Run(async () => { await Task.Delay(150); busy.Dispose(); });
+        });
+        r.Tick(c);
+        await reader!;
+        Assert.False(c.RetrySoon);
+        Assert.Equal(CompState.Restored, r.Entry().State);
+    }
+
     /// <summary>The journal can't be written: nothing is done to that file, and no other competition takes it for free.</summary>
     [Fact]
     public void A_journal_that_can_not_be_written_changes_no_score_file()

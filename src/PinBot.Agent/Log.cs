@@ -24,7 +24,10 @@ public static class Log
             _file = Path.Combine(LogDir, $"pinbot-{day:yyyyMMdd}.log");
             _written = File.Exists(_file) ? new FileInfo(_file).Length : 0;
             foreach (var old in Directory.GetFiles(LogDir, "pinbot-*.log").Where(f => f != _file).OrderDescending().Skip(13))
-                File.Delete(old);
+            {
+                try { File.Delete(old); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // open somewhere, or read-only: it stays
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

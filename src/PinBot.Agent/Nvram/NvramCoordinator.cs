@@ -45,6 +45,12 @@ public sealed class JournalEntry
     /// </summary>
     public string? FileKey { get; set; }
 
+    /// <summary>
+    /// Which file the player's own scores are being put back with, written down just before it is renamed into place: when
+    /// that is the file there, they are back, whatever games were played on it since. Null before and after a restore.
+    /// </summary>
+    public string? PutBackKey { get; set; }
+
     [JsonIgnore] public string Dir { get; set; } = "";
     [JsonIgnore] public bool Lost => LostFrom is not null && State is CompState.NeedsRecovery or CompState.Kept;
     [JsonIgnore] public bool Finished => State is CompState.Restored or CompState.Abandoned or CompState.Refused or CompState.Kept;
@@ -133,6 +139,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         e.State = to;
         if (to is CompState.NeedsRecovery or CompState.Refused) e.Problem = note;
         if (to == CompState.Ready) e.ReadyAtUtc = utcNow();
+        if (to is CompState.Restoring or CompState.Restored) e.PutBackKey = null;
         try { Save(e); }
         catch
         {
@@ -601,7 +608,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     bool IsFileOf(JournalEntry e, string path, CompState state)
     {
         // the very file: what it holds by now does not matter, and no copy and no later competition's file is it
-        if (e.FileKey is not null && FileIdentity.Of(path) == e.FileKey) return true;
+        if (FileIdentity.Of(path) is { } key && (key == e.FileKey || key == e.PutBackKey)) return true;
         // or exactly the original: not swapped yet, or a restore had begun and put it back, or the entry was given up
         // on and the owner put it there. Writing the original over itself loses nothing.
         return (state != CompState.Ready || e.Lost) && LiveSha(path) == e.OriginalSha256;
@@ -760,8 +767,8 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         var image = map?.BuildCompetitionImage(original);
         if (map is null || image is not { Ok: true })
         {
-            Save(e);
-            Transition(e, CompState.Refused, map is null ? $"no decoder: {why}" : $"no verified competition file: {image!.Problem}");
+            try { Transition(e, CompState.Refused, map is null ? $"no decoder: {why}" : $"no verified competition file: {image!.Problem}"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Discard(e); throw; }
             return;
         }
 
@@ -775,9 +782,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // a full disk: nothing was backed up or changed, and trying again every minute must not leave a folder each time
-            try { Directory.Delete(e.Dir, recursive: true); }
-            catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
+            Discard(e);
             throw;
         }
         if (HighScoreReader.Sha256(File.ReadAllBytes(tmp)) != HighScoreReader.Sha256(original))
@@ -808,6 +813,13 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         Fault("prepare.backed-up");
 
         Swap(e, image.Bytes);
+    }
+
+    /// <summary>A full disk: nothing was backed up or changed, and trying again every minute must not leave a folder each time.</summary>
+    static void Discard(JournalEntry e)
+    {
+        try { Directory.Delete(e.Dir, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     void Swap(JournalEntry e, byte[]? image)
@@ -886,7 +898,8 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             return;
         }
         var (live, status, _) = HighScoreReader.ReadShared(e.NvPath);
-        if (status == ExtractStatus.FileLocked) return; // defer
+        if (status == ExtractStatus.FileLocked || (status == ExtractStatus.ReadError && e.PutBackKey is not null)) return; // defer
+        if (PutBack(e, live)) { Transition(e, CompState.Restored, "the original was back in place already"); return; }
 
         // may the file be replaced at all? Asked before the journal says so: one that stays read-only is tried again
         // every minute, and leaves no trail there
@@ -906,6 +919,9 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             Transition(e, CompState.PendingRestore, "restore temp file did not verify; will retry");
             return;
         }
+        // as in Swap: which file goes there is written down first. Stopped right after the rename, or with the journal
+        // busy, PinBot still knows it is the player's own, also when games were played on it by then
+        if (FileIdentity.Of(tmp) is { } key) { e.PutBackKey = key; Save(e); }
         Fault("restore.tmp-written");
         if (!mayTouch(e.NvPath)) { File.Delete(tmp); Transition(e, CompState.PendingRestore, "its table started; will retry"); return; }
         File.Move(tmp, e.NvPath, overwrite: true);
@@ -919,6 +935,14 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
         }
         Transition(e, CompState.Restored, "original restored byte-for-byte");
     }
+
+    /// <summary>
+    /// Whether the file at its place is the one a restore put there, so that it is the player's own now, with the games
+    /// played on it since. Not when it holds competition scores: a game that was already running saved them over it.
+    /// </summary>
+    bool PutBack(JournalEntry e, byte[]? live) =>
+        live is not null && e.PutBackKey is { } key && FileIdentity.Of(e.NvPath) == key
+        && HighScoreReader.Sha256(live) != e.CompetitionSha256 && maps.TryLoad(e.Rom, out _)?.HoldsCompetitionScores(live) == false;
 
     // ---------------- recovery ----------------
 
@@ -965,7 +989,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             {
                 var backupOk = File.Exists(e.BackupPath) && HighScoreReader.Sha256(File.ReadAllBytes(e.BackupPath)) == e.OriginalSha256;
                 if (!backupOk) Transition(e, CompState.NeedsRecovery, "backup missing or changed; nothing overwritten");
-                else if (LiveSha(e.NvPath) == e.OriginalSha256) Transition(e, CompState.Restored, "restore had completed before the interruption");
+                else if (LiveSha(e.NvPath) == e.OriginalSha256 || PutBack(e, HighScoreReader.ReadShared(e.NvPath).Bytes)) Transition(e, CompState.Restored, "restore had completed before the interruption");
                 else Transition(e, CompState.PendingRestore, "restore interrupted; will retry");
                 break;
             }
@@ -1024,7 +1048,12 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             fs.Write(data);
             fs.Flush(flushToDisk: true);
         }
-        if (atomic) File.Move(target, path, overwrite: true);
+        // something may be reading the old one this instant (a virus scanner, `pinbot status`), which blocks the replace briefly
+        for (int attempt = 1; atomic; attempt++)
+        {
+            try { File.Move(target, path, overwrite: true); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 10) { Thread.Sleep(100); }
+        }
     }
 
     static bool SamePath(string a, string b) =>
