@@ -134,7 +134,15 @@ public static class DiscordRequests
         var rows = data["components"] as JsonArray ?? [];
         Assert.InRange(rows.Count, 0, 5); // Discord's limits
         Assert.All(rows, r => Assert.InRange(r!["components"]!.AsArray().Count, 1, 5));
-        return rows.SelectMany(r => r!["components"]!.AsArray()).OfType<JsonNode>();
+        var all = rows.SelectMany(r => r!["components"]!.AsArray()).OfType<JsonNode>().ToList();
+        Assert.Distinct(all.Select(c => c["custom_id"]!.GetValue<string>()));
+        foreach (var options in all.Select(c => c["options"]).OfType<JsonArray>())
+        {
+            Assert.InRange(options.Count, 1, 25);
+            Assert.Distinct(options.Select(o => o!["value"]!.GetValue<string>()));
+            Assert.All(options, o => Assert.InRange(o!["value"]!.GetValue<string>().Length, 1, 100));
+        }
+        return all;
     }
 
     public static JsonObject Opt(string name, JsonNode value, bool focused = false)

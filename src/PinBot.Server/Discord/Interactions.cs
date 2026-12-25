@@ -127,7 +127,7 @@ public static class Interactions
             if (redraw is not null && tu != TableUpdatePublisher.Which) redraw["components"] = SetupCard.WithBack(redraw["components"]?.DeepClone() as JsonArray, SetupCard.OnCard(interaction), SetupCard.Sharing);
             return redraw is not null
                 ? Json(new JsonObject { ["type"] = 7, ["data"] = redraw })
-                : Update("This post can't be changed any more, or it isn't yours.");
+                : Update("This post can't be changed any more, or it isn't yours.", tu == TableUpdatePublisher.Which ? null : SetupCard.WithBack(null, SetupCard.OnCard(interaction), SetupCard.Sharing));
             question:
             if (TableUpdatePublisher.IsPick(tu))
             {

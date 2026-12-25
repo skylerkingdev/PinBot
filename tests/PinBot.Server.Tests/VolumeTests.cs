@@ -76,6 +76,10 @@ public class VolumeTests
         Assert.Contains("**The Addams Family** gets volume **25**", await Say(s, "u1", "25", "addams"));
         await SqlAsync(s, "DELETE FROM volume_change");
         Assert.Contains("No VPin is linked", await Say(s, "u2", "30", "addams"));
+        // "k" is in Attack from Mars and in Black Knight 2000, which can't be set: asked too, it may be the other one that was meant
+        var mixed = await AskAsync(s, Form("setup:volume:one", "u1", ("table", "k"), ("level", "35")));
+        Assert.Equal("Attack from Mars", Assert.Single(Entries(mixed, "setup:volume:pick:35")).Value);
+        Assert.Contains("1 more table with that in the name can't be set", mixed["content"]!.GetValue<string>());
         Assert.Contains("None of your tables", await Say(s, "u1", "30", "No such table"));
         Assert.Contains("can't set the volume", await Say(s, "u1", "30", "Black Knight 2000"));
         Assert.Contains("from **0** to **100**", await Say(s, "u1", "off", "Attack from Mars"));

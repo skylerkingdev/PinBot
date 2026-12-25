@@ -295,19 +295,19 @@ Built as designed, except:
   only when the script names another ROM or can't be read, or when the table was removed; then the table must be
   played once before it can be in a competition again.
 - **Taking the library's version later.** After **Not now**, or a question nobody answered, the **Library** page of `/pinbot setup` says
-  "**Garage** keeps your own version of 2 tables" and has a dropdown with their names. The
-  button does what **Install** does, for that one table. The member's version goes to the backups on the VPin,
+  "**Garage** keeps your own version of 2 tables" and has a dropdown with their names. Picking
+  one does what **Install** does, for that one table. The member's version goes to the backups on the VPin,
   and the "installed" message with **Undo** follows as usual. After Undo the table is offered again. So is a
   table that was installed and that the member then changed once more.
-  - The server keeps the own tables each VPin named in its last report. A table has a button only while that
+  - The server keeps the own tables each VPin named in its last report. A table is listed only while that
     report is about the current list, names the table as the member's own, and means the same version of the
     library's table as the question did. So nothing is offered for a table the member has since replaced by
     hand, that has a newer version in the library (that is a new question), or that left the list.
-  - A press is checked the same way again. A second press, a press on an old answer or by someone else does
+  - A pick is checked the same way again. A second one, one on an old answer or by someone else does
     nothing and says so.
-  - The answer is private and stays private: the press changes that same answer, to what is left.
-  - At most 25 tables have a button, which is all Discord shows. With more, the answer says so.
-  - The buttons need one report from the VPin after the server got this. The release that brought it also
+  - The answer is private and stays private: the pick changes that same answer, to what is left.
+  - At most 25 tables are listed, which is all Discord shows. With more, the answer says so.
+  - The dropdown needs one report from the VPin after the server got this. The release that brought it also
     restarts PinBot on every VPin, and a VPin reports again when it starts.
   - A list's changes in manual mode are not offered this way: the next list asks again.
 - **Not built:** a line on the **Library** page of `/pinbot setup` for questions that are still open.

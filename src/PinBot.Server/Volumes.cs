@@ -65,9 +65,8 @@ public static class Volumes
             null when library.On && mine.Any(m => library.Followers.GetValueOrDefault(m) == "auto") => "🔊 You haven't set a volume: new tables get the volume of the library's curator, if they set one.",
             null => "🔊 You haven't set a volume: tables keep their ROM's own.",
         };
-        var buttons = new List<JsonNode> { SetupCard.Button(1, "All tables…", AllForm), SetupCard.Button(1, "One table…", OneForm) };
-        if (level != NoLevel) buttons.Add(SetupCard.Button(2, "Leave new tables alone", Off));
-        return (text, SetupCard.Rows(buttons));
+        // the last one also cancels what still waits, so it is there whatever the level
+        return (text, [SetupCard.Row(SetupCard.Button(1, "All tables…", AllForm), SetupCard.Button(1, "One table…", OneForm), SetupCard.Button(2, "Leave new tables alone", Off))]);
     }
 
     /// <summary>"All tables…" and "One table…": what to type, in a form (interaction response type 9).</summary>
@@ -142,10 +141,15 @@ public static class Volumes
         if (fits.Where(f => f.Name.TrimEnd().Equals(typed, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } exact) fits = exact;
         if (fits.Count == 0) return await ShowAsync(conn, userId, library, $"None of your tables has **{Interactions.Md(typed)}** in its name.");
         var able = fits.Where(f => f.Able).ToList();
+        const string Cannot = "it doesn't know for certain where the ROM keeps it";
         if (able.Count == 0)
-            return await ShowAsync(conn, userId, library, $"PinBot can't set the volume of **{Interactions.Md(fits[0].Name)}**: it doesn't know for certain where its ROM keeps it.");
-        if (able.Count > 1)
-            return ($"Which table gets volume **{level}**?{(able.Count > 25 ? $" These are the first 25 of {able.Count}: go back and type more of its name if it isn't here." : "")}",
+            return await ShowAsync(conn, userId, library, fits.Count == 1 ? $"PinBot can't set the volume of **{Interactions.Md(fits[0].Name)}**: {Cannot}."
+                : $"PinBot can't set the volume of any of your {fits.Count} tables with **{Interactions.Md(typed)}** in their name: {Cannot}.");
+        // also when only one of them can be set: it may not be the one that was meant
+        if (fits.Count > 1)
+            return ($"Which table gets volume **{level}**?" +
+                    (able.Count > 25 ? $" These are the first 25 of {able.Count}: go back and type more of its name if it isn't here." : "") +
+                    (able.Count == fits.Count ? "" : $" {Plural.Of(fits.Count - able.Count, "more table")} with that in the name can't be set: PinBot doesn't know for certain where the ROM keeps its volume."),
                 [SetupCard.Select($"{Pick}{level}", "Pick the table", able.Take(25).Select(f => (f.Name, f.Name)))]);
 
         var found = (await conn.QueryAsync<(string Cabinet, string VPin, string Name, bool? Volume)>("""

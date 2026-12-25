@@ -122,6 +122,9 @@ public class SetupCardTests
         Assert.Equal(["table", "level"], form["components"]!.AsArray().Select(c => c!["component"]!["custom_id"]!.GetValue<string>()));
 
         Assert.Contains("own volume from now on", Read(await AskAsync(s, Press("setup:volume:off"))).Text);
-        Assert.DoesNotContain(Read(await AskAsync(s, Press("setup:volume"))).Buttons, b => b.Id == "setup:volume:off");
+        // a shared post that is gone: said on the card, with a way back
+        var gone = await AskAsync(s, Press("tu:fixpost", picked: "12345"));
+        Assert.Contains("can't be changed any more", Read(gone).Text);
+        Assert.True(HasBack(gone, "setup:sharing"));
     }
 }
