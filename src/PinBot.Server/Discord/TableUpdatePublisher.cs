@@ -73,6 +73,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         await CompletePostsAsync(conn, ct);
         await SetupInstalls.NotifyAsync(conn, api, log, now, ct);
         await VpxUpdates.NotifyAsync(conn, api, log, now, ct);
+        await Frames.NotifyAsync(conn, api, log, ct);
         var (updatesChannel, setupsChannel) = await ChannelsAsync(conn);
         if (updatesChannel is null && setupsChannel is null) return; // the feature is off
 

@@ -438,6 +438,13 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var (inst, _, _) = Discover();
         // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release
         PluginLeftovers.Remove(inst.Setups, () => !SessionWatcher.VpxRunning());
+        // the frame of /pinbot utils frame: VPX draws its score display as it did before
+        try
+        {
+            ScoreFrame.Apply(false, asked: true, inst.Setups, () => !SessionWatcher.VpxRunning());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException) { Log.Warn($"The frame around the score display could not be taken away: {ex.Message}"); }
+        LocalState.Update(s => { (s.Frame, s.FrameState) = (null, null); });
         // the VPX from before an update made with /pinbot utils vpx; the one in use stays as it is
         PinBot.Agent.Sync.VpxUpdater.ForgetAll();
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");

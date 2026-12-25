@@ -1,3 +1,4 @@
+using System.Text;
 using System.Diagnostics;
 using System.Reflection;
 
@@ -309,6 +310,34 @@ public sealed class IniFile
         var ini = new IniFile();
         ini.Parse(new StringReader(text));
         return ini;
+    }
+
+    static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>The file as UTF-8 text (a file that isn't valid UTF-8 is left alone: DecoderFallbackException).</summary>
+    internal static (string Text, bool Bom) ReadText(string path)
+    {
+        byte[] bytes;
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var ms = new MemoryStream()) { fs.CopyTo(ms); bytes = ms.ToArray(); }
+        bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+        return (StrictUtf8.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)), bom);
+    }
+
+    /// <summary>Writes the changed text in full next to the file, then swaps it in: never a half-written settings file.</summary>
+    internal static void Change(string path, Func<string, string?> change)
+    {
+        var (text, bom) = ReadText(path);
+        if (change(text) is not { } changed || changed == text) return;
+        var tmp = path + ".pinbot-new";
+        var body = StrictUtf8.GetBytes(changed);
+        File.WriteAllBytes(tmp, bom ? [0xEF, 0xBB, 0xBF, .. body] : body);
+        try { File.Move(tmp, path, overwrite: true); }
+        catch
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     void Parse(TextReader reader)

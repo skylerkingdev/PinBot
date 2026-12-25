@@ -1,0 +1,117 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Dapper;
+using Npgsql;
+using PinBot.Contracts;
+using PinBot.Server.Discord;
+
+namespace PinBot.Server;
+
+/// <summary>
+/// /pinbot utils frame: a frame around the score display of dot matrix games, on or off for each VPin of a member. The
+/// wish is kept with the VPin (cabinet.frame_*) and goes to it with its competitions; the VPin does it between games
+/// and says what became of it with its tables. Who asked gets one direct message then.
+/// </summary>
+public static class Frames
+{
+    public const string Prefix = "frame:";
+    const int MaxState = 200;
+
+    sealed record VPin(string Id, string Name, bool? FrameOn, string? FrameState);
+
+    static async Task<List<VPin>> MineAsync(NpgsqlConnection conn, string userId) => (await conn.QueryAsync<VPin>($"""
+        SELECT c.id, c.name, c.frame_on, c.frame_state FROM cabinet c
+        WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name
+        """, new { userId })).ToList();
+
+    public static async Task<IResult> CommandAsync(NpgsqlConnection conn, string userId)
+    {
+        var (content, buttons) = await ShowAsync(conn, userId);
+        return Interactions.Reply(content, ephemeral: true, components: buttons);
+    }
+
+    static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, string userId)
+    {
+        var mine = await MineAsync(conn, userId);
+        if (mine.Count == 0) return ("No VPin is linked to you yet: pair yours with `/pinbot pair` first.", null);
+        var sb = new StringBuilder("A frame around the score display of games with a dot matrix, in Visual Pinball. Other games look as before.\n");
+        var buttons = new List<JsonNode>();
+        foreach (var v in mine)
+        {
+            sb.AppendLine(Line(v));
+            foreach (var on in new[] { true, false })
+            {
+                // what it already is, or is about to be, needs no button
+                bool settled = v.FrameState is null or "on" or "off";
+                if (buttons.Count >= 25 || (settled && (v.FrameOn ?? false) == on && (v.FrameState is null || v.FrameState == (on ? "on" : "off")))) continue;
+                var label = on ? "On" : "Off";
+                buttons.Add(new JsonObject { ["type"] = 2, ["style"] = on ? 1 : 2, ["label"] = TableUpdatePublisher.Trim(mine.Count == 1 ? label : $"{label}: {v.Name}", 80),
+                    ["custom_id"] = $"{Prefix}{(on ? "on" : "off")}:{v.Id}" });
+            }
+        }
+        return (TableUpdatePublisher.Trim(sb.ToString().TrimEnd(), 2000), buttons.Count == 0 ? null
+            : new JsonArray(buttons.Chunk(5).Select(five => (JsonNode)new JsonObject { ["type"] = 1, ["components"] = new JsonArray(five) }).ToArray()));
+    }
+
+    static string Line(VPin v)
+    {
+        var cab = $"**{Interactions.Md(v.Name)}**";
+        return v switch
+        {
+            { FrameOn: null } => $"{cab}: off.",
+            { FrameState: null } => $"â³ {cab}: turned {(v.FrameOn == true ? "on" : "off")} when no table is running. PinBot DMs you when it is done.",
+            { FrameState: "on" } => $"âœ… {cab}: on.",
+            { FrameState: "off" } => $"{cab}: off.",
+            _ => $"âš ï¸ {cab}: not turned {(v.FrameOn == true ? "on" : "off")}, because {Interactions.Md(v.FrameState)}.",
+        };
+    }
+
+    /// <summary>"On" or "Off": for a VPin of the one who pressed it. The answer is how things stand then.</summary>
+    public static async Task<IResult> ButtonAsync(NpgsqlConnection conn, string id, string userId, CompetitionChanges changes)
+    {
+        // the ids follow the clock (in microseconds), so they are new to the VPin also after this database was put back
+        // from a backup. A second press of the same button changes nothing.
+        if (id.Split(':') is [_, ("on" or "off") and var what, var cabinet] && await conn.ExecuteAsync($"""
+                UPDATE cabinet c SET frame_on = @on, frame_state = NULL, frame_tell = @userId,
+                       frame_id = greatest(coalesce(c.frame_id, 0) + 1, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint)
+                WHERE c.id = @cabinet AND c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId
+                  AND NOT (c.frame_on IS NOT DISTINCT FROM @on AND c.frame_state IS NULL)
+                """, new { on = what == "on", userId, cabinet }) > 0)
+            changes.Notify(); // wakes the VPin's waiting connection
+        var (text, buttons) = await ShowAsync(conn, userId);
+        return Interactions.Update(text, buttons);
+    }
+
+    // ---------------- the VPin's side ----------------
+
+    public static Task<FrameWish?> ForCabinetAsync(NpgsqlConnection conn, string cabinet) => conn.QueryFirstOrDefaultAsync<FrameWish?>(
+        "SELECT frame_id AS id, frame_on AS \"on\" FROM cabinet WHERE id = @cabinet AND frame_id IS NOT NULL", new { cabinet });
+
+    /// <summary>What a VPin said became of the wish; an answer to an earlier one is not kept.</summary>
+    public static async Task RecordAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string cabinet, FrameReport? frame)
+    {
+        if (frame is not { State.Length: > 0 }) return;
+        await conn.ExecuteAsync("UPDATE cabinet SET frame_state = @state WHERE id = @cabinet AND frame_id = @Id",
+            new { cabinet, frame.Id, state = frame.State.Length > MaxState ? frame.State[..MaxState] : frame.State }, tx);
+    }
+
+    /// <summary>One DM to the member who asked, once the VPin has answered.</summary>
+    public static async Task NotifyAsync(NpgsqlConnection conn, IDiscordApi api, ILogger log, CancellationToken ct)
+    {
+        foreach (var (id, asked, who, v) in (await conn.QueryAsync<(string Id, long Asked, string Who, string Name, bool On, string State)>("""
+            SELECT id, frame_id, frame_tell, name, frame_on, frame_state FROM cabinet
+            WHERE frame_tell IS NOT NULL AND frame_state IS NOT NULL AND revoked_at_utc IS NULL ORDER BY id
+            """)).Select(r => (r.Id, r.Asked, r.Who, new VPin(r.Id, r.Name, r.On, r.State))).ToList())
+        {
+            var text = v.FrameState switch
+            {
+                "on" => $"ðŸ–¼ï¸ **{Interactions.Md(v.Name)}** now has a frame around the score display of its dot matrix games. Turn it off again with `/pinbot utils frame`.",
+                "off" => $"**{Interactions.Md(v.Name)}** no longer has the frame around its score display.",
+                _ => Line(v),
+            };
+            var message = new JsonObject { ["allowed_mentions"] = DiscordMessages.NoPings(), ["content"] = text };
+            if ((await api.DmAsync(log, "frame notice", who, message, ct)).Sent is false) return; // next pass
+            await conn.ExecuteAsync("UPDATE cabinet SET frame_tell = NULL WHERE id = @id AND frame_id = @asked", new { id, asked });
+        }
+    }
+}

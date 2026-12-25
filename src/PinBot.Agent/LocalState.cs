@@ -51,7 +51,12 @@ public sealed class LocalState
     /// <summary>Score files whose volume is still to be set, once: path and volume.</summary>
     public Dictionary<string, int> VolumesToSet { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public static string Dir => Environment.GetEnvironmentVariable("PINBOT_HOME")
+    /// <summary>What the member asked for with /pinbot utils frame, and what became of it (null: still to do).</summary>
+    public PinBot.Contracts.FrameWish? Frame { get; set; }
+    public string? FrameState { get; set; }
+
+
+    public static string Dir =>Environment.GetEnvironmentVariable("PINBOT_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PinBot");
 
     static string FilePath => Path.Combine(Dir, "state.json");

@@ -465,3 +465,9 @@ CREATE TABLE IF NOT EXISTS vpx_update (
     notified_at_utc  timestamptz
 );
 CREATE INDEX IF NOT EXISTS vpx_update_cabinet ON vpx_update (cabinet_id);
+-- v33: /pinbot utils frame (docs/VPIN.md): whether a VPin is to have the frame (NULL: never asked), which press that was,
+-- what became of it ('on', 'off', or why not; NULL: not known yet), and who is to be told once it is.
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_on boolean;
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_id bigint;
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_state text;
+ALTER TABLE cabinet ADD COLUMN IF NOT EXISTS frame_tell text;

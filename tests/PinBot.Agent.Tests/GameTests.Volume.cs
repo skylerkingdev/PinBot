@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using PinBot.Agent.Scoring;
 using PinBot.Agent.Sync;
 using PinBot.Contracts;
@@ -13,9 +14,12 @@ public sealed partial class GameTests
         public int? Level;
         public List<VolumeChange> Changes = [];
         public bool Old;
+        public FrameWish? Frame;
+        public List<FrameReport?> Frames = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/inventory")) Frames.Add((await request.Content!.ReadFromJsonAsync<InventoryRequest>(ct))!.Frame);
             string body = "[]";
             if (request.RequestUri!.AbsolutePath.EndsWith("/competitions"))
             {
@@ -23,10 +27,10 @@ public sealed partial class GameTests
                 Changes.RemoveAll(c => c.Id <= taken);
                 // the competitions this VPin knows stay as they are
                 var comps = LocalState.Load().Competitions.Select(c => new AgentCompetition(long.Parse(c.Id), c.Rom, c.Table, [c.Rom], c.StartsUtc, c.EndsUtc, "active")).ToList();
-                body = System.Text.Json.JsonSerializer.Serialize(new AgentCompetitionsResponse(DateTime.UtcNow, comps, Volume: Old ? null : new(Level, [.. Changes])),
+                body = System.Text.Json.JsonSerializer.Serialize(new AgentCompetitionsResponse(DateTime.UtcNow, comps, Volume: Old ? null : new(Level, [.. Changes]), Frame: Frame),
                     System.Text.Json.JsonSerializerOptions.Web);
             }
-            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") });
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
         }
     }
 

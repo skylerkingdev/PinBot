@@ -97,6 +97,7 @@ public static class Endpoints
                 VALUES (@cabinet, @table, @rom, @Eligible, @Reason, @Volume, @now)
                 """, rows, tx);
             await VpxUpdates.RecordAsync(conn, tx, cabinet, req.Vpx);
+            await Frames.RecordAsync(conn, tx, cabinet, req.Frame);
             await tx.CommitAsync();
             // table files as they describe themselves (newer agents only), for table-update posts. Separate from the
             // competition inventory above, which is already saved: a problem here never costs a cabinet its competitions.
@@ -151,7 +152,7 @@ public static class Endpoints
             return Results.Ok(new AgentCompetitionsResponse(now, current, version,
                 AgentDownload.LatestRelease() ?? 0, await Discord.SetupInstalls.PendingCountAsync(conn, ctx.CabinetId(), now),
                 role is null ? 0 : lib.Number, role, lib.NoteFor(ctx.CabinetId()),
-                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), lib), ended));
+                await Volumes.ForCabinetAsync(conn, ctx.CabinetId(), lib), ended, await Frames.ForCabinetAsync(conn, ctx.CabinetId())));
         });
 
         // the Library (docs/LIBRARY.md): its own addresses, 404 while it is off
