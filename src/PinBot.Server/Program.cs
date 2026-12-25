@@ -65,7 +65,7 @@ await using (var conn = await app.Services.GetRequiredService<Db>().OpenAsync())
 app.UseRateLimiter();
 // the release lets the updater confirm a new server really runs (null: a development build)
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok", release = AgentDownload.LatestRelease() }));
-// the VPin agent, put into the image by the release workflow, so /pinbot pair can link to it
+// the VPin agent, put into the image by the release workflow, so /pinbot setup can link to it
 app.MapGet(AgentDownload.Route, () => File.Exists(AgentDownload.Path)
     ? Results.File(AgentDownload.Path, "application/vnd.microsoft.portable-executable", "pinbot.exe")
     : Results.NotFound());

@@ -87,7 +87,7 @@ public static class SetupInstalls
         if (await SharedAsync(conn, updateId, kind) is not { } s) return Private($"This {(kind == "fix" ? "fix" : "POV")} is no longer available.");
         var cabinets = await conn.ExecuteScalarAsync<int>(
             $"SELECT count(*) FROM cabinet c WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId", new { userId });
-        if (cabinets == 0) return Private($"No VPin is linked to you yet: pair yours with `/pinbot pair`, then PinBot can install {(kind == "fix" ? "fixes" : "POVs")} on it.");
+        if (cabinets == 0) return Private($"No VPin is linked to you yet: pair yours with `/pinbot setup`, then PinBot can install {(kind == "fix" ? "fixes" : "POVs")} on it.");
         var candidates = await CandidatesAsync(conn, s, userId);
         var lines = new List<string>();
         var buttons = new JsonArray();

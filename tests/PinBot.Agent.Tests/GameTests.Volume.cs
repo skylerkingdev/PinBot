@@ -5,7 +5,7 @@ using PinBot.Contracts;
 
 namespace PinBot.Agent.Tests;
 
-/// <summary>/pinbot utils volume on the VPin: what is written, where, and when it waits.</summary>
+/// <summary>/pinbot setup (Volume) on the VPin: what is written, where, and when it waits.</summary>
 public sealed partial class GameTests
 {
     /// <summary>A server that hands out what the member asked for, until the VPin says it has noted it.</summary>

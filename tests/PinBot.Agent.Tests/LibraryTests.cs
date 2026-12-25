@@ -812,7 +812,7 @@ public class LibraryWorkerTests
         await now.PassAsync(LibraryVPin.Follower, 1);
         Assert.Equal("rom afm_113b", now.Read("AFM/pinmame/roms/afm_113b.zip"));
         Assert.Equal(1, server.Downloads - downloads); // the ROM alone
-        Assert.Equal(new LibraryReport(1, Same: 1), server.Reports[^1]); // and /pinbot utils library no longer says a ROM is missing
+        Assert.Equal(new LibraryReport(1, Same: 1), server.Reports[^1]); // and /pinbot setup (Library) no longer says a ROM is missing
     }
 
     /// <summary>A curator with AFM and MM (each in a folder of its own, or both in one), with their ROMs.</summary>
@@ -2119,7 +2119,7 @@ public class LibraryWorkerTests
     [Fact]
     public async Task Tables_taken_one_at_a_time_can_each_still_be_put_back()
     {
-        // each table can be a question of its own (the buttons under /pinbot utils library): more than twenty stay undoable
+        // each table can be a question of its own (the buttons under /pinbot setup (Library)): more than twenty stay undoable
         var server = new FakeServer();
         var curator = new VPin(server);
         var follower = new VPin(server);

@@ -9,10 +9,10 @@ namespace PinBot.Server.Tests;
 
 public class InfoTests
 {
-    /// <summary>Pairs a cabinet the way a member does: /pinbot pair, then the agent redeems the line and reports its tables.</summary>
+    /// <summary>Pairs a cabinet the way a member does: Pair on /pinbot setup, then the agent redeems the line and reports its tables.</summary>
     static async Task PairFromDiscordAsync(TestServer s, string userId, string nick, string cabinet, params InventoryTable[] tables)
     {
-        var reply = (await AskAsync(s, Command("pair", userId: userId, nick: nick)))["content"]!.GetValue<string>();
+        var reply = (await AskAsync(s, Press("setup:pair", userId, nick: nick)))["content"]!.GetValue<string>();
         var code = Regex.Match(reply, @"/pair/([A-Z0-9]{5}-[A-Z0-9]{5})").Groups[1].Value;
         var paired = await (await s.Client().PostAsJsonAsync($"{ApiV1.Prefix}/pair/redeem", new PairRedeemRequest(code, cabinet))).Content.ReadFromJsonAsync<PairRedeemResponse>();
         (await s.Client(paired!.Credential).PutAsJsonAsync($"{ApiV1.Prefix}/agent/inventory", new InventoryRequest(tables, "test"))).EnsureSuccessStatusCode();
@@ -125,8 +125,8 @@ public class InfoTests
         Assert.Equal([guideId], s.Discord.Edits);
         Assert.Contains("every **Monday at 19:00** New York time", FakeDiscord.Body(s.Discord.Messages[guideId].Message));
 
-        // /pinbot help shows the same guide privately, pointing at the channel
-        var help = await AskAsync(s, Command("help"));
+        // Help on the card shows the same guide privately, pointing at the channel
+        var help = await AskAsync(s, Press("setup:help"));
         Assert.True(IsEphemeral(help));
         Assert.Equal("Also pinned in <#chanI>.", help["content"]!.GetValue<string>());
         Assert.Equal("🎯 How PinBot works", help["embeds"]![0]!["title"]!.GetValue<string>());
@@ -138,6 +138,6 @@ public class InfoTests
         var body = FakeDiscord.Body(s.Discord.Messages[guideId].Message);
         Assert.Contains("**Share your setup**", body);
         Assert.Contains("tables in <#chanU>", body);
-        Assert.Contains("`/pinbot utils updates`", FakeDiscord.Body((await AskAsync(s, Command("help")))));
+        Assert.Contains("`/pinbot setup`, under **Sharing**", FakeDiscord.Body((await AskAsync(s, Press("setup:help")))));
     }
 }

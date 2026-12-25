@@ -44,8 +44,8 @@ the same things ([how](docs/VPIN.md#for-a-frontend)).
 
 ## Join a competition (VPin owners)
 
-1. In your Discord server, run `/pinbot pair`. Only you see the reply: a link to download `pinbot.exe` and a one-time
-   pairing line.
+1. In your Discord server, run `/pinbot setup` and press **Pair your VPin**. Only you see the reply:
+   a link to download `pinbot.exe` and a one-time pairing line.
 2. Run `pinbot.exe` on your VPin. If Windows warns about it (*unknown publisher* or *Windows protected your PC*), choose
    **More info → Run anyway**.
 3. Paste the line and press Enter. PinBot installs itself and starts with Windows.
@@ -61,7 +61,7 @@ About 45 minutes, once:
 
 1. [Run the PinBot server](docs/DEPLOY-NAS.md) on a Synology NAS or any always-on Docker host.
 2. [Connect it to Discord](docs/DISCORD-SETUP.md): create the Discord app and choose PinBot's channels.
-3. Invite your members to run `/pinbot pair`.
+3. Invite your members to run `/pinbot setup`.
 
 ## Requirements and limits
 
@@ -81,13 +81,7 @@ About 45 minutes, once:
 | `/pinbot games` | Every game you can start a challenge on |
 | `/pinbot end` | End a challenge you started |
 | `/pinbot guest` | Let a friend without Discord score with their own initials for 24 hours |
-| `/pinbot pair` | Connect your VPin |
-| `/pinbot utils updates` | Whether PinBot shares the tables, views (POVs), settings and script fixes you change |
-| `/pinbot utils library` | Follow your community's table library, if it has one, and see whether your VPin is up to date |
-| `/pinbot utils volume` | Set how loud your tables are, all at once or one by one |
-| `/pinbot utils frame` | Put a frame around the score display of your dot matrix games, or take it away |
-| `/pinbot utils vpx` | Update Visual Pinball on your VPin to the version the library's curator runs, with Undo |
-| `/pinbot help` | How PinBot works |
+| `/pinbot setup` | Everything for your VPin, as buttons: pair it, follow your community's table library, set how loud your tables are, put a frame around the score display, update Visual Pinball, choose what you share, and get help |
 | `/pinbot-admin weekly` | Server managers: the automatic weekly competition |
 | `/pinbot-admin channels` | Server managers: where PinBot posts |
 | `/pinbot-admin library` | Server managers: turn the table library on (pick the curator's VPin) or off |

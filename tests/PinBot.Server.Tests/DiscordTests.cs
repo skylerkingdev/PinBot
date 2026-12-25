@@ -292,7 +292,7 @@ public class DiscordInteractionTests
     public async Task Any_member_gets_a_private_pairing_line_that_pairs_their_cabinet()
     {
         await using var s = await SetupAsync();
-        var reply = await AskAsync(s, Command("pair", userId: "777", nick: "Violet | [VW]"));
+        var reply = await AskAsync(s, Press("setup:pair", userId: "777", nick: "Violet | [VW]"));
         Assert.True(IsEphemeral(reply));
         var content = reply["content"]!.GetValue<string>();
         var code = System.Text.RegularExpressions.Regex.Match(content, @"https://pinbot\.example\.ts\.net/pair/([A-Z0-9]{5}-[A-Z0-9]{5})\n").Groups[1].Value;
@@ -304,12 +304,12 @@ public class DiscordInteractionTests
         Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM cabinet WHERE name = 'Garage' AND paired_by = '777' AND paired_by_name = 'Violet | [VW]'"));
 
         // a few codes an hour per member; managers are not limited
-        await AskAsync(s, Command("pair", userId: "777"));
-        await AskAsync(s, Command("pair", userId: "777"));
-        Assert.Contains("Try again later", (await AskAsync(s, Command("pair", userId: "777")))["content"]!.GetValue<string>());
-        Assert.Contains("/pair/", (await AskAsync(s, Command("pair", userId: "777", permissions: Manager)))["content"]!.GetValue<string>());
+        await AskAsync(s, Press("setup:pair", userId: "777"));
+        await AskAsync(s, Press("setup:pair", userId: "777"));
+        Assert.Contains("Try again later", (await AskAsync(s, Press("setup:pair", userId: "777")))["content"]!.GetValue<string>());
+        Assert.Contains("/pair/", (await AskAsync(s, Press("setup:pair", userId: "777", permissions: Manager)))["content"]!.GetValue<string>());
         s.Clock.Advance(TimeSpan.FromHours(1));
-        Assert.Contains("/pair/", (await AskAsync(s, Command("pair", userId: "777")))["content"]!.GetValue<string>());
+        Assert.Contains("/pair/", (await AskAsync(s, Press("setup:pair", userId: "777")))["content"]!.GetValue<string>());
     }
 
     [Fact]

@@ -141,7 +141,7 @@ public class HardeningTests
         // a clock that is off is said in plain words, with which way
         Assert.Contains("12 min ahead of the server's", Sessions.SessionWatcher.ClockText(TimeSpan.FromMinutes(-12)));
         Assert.Contains("3 min behind the server's", Sessions.SessionWatcher.ClockText(TimeSpan.FromMinutes(3)));
-        Assert.Contains("/pinbot pair", Setup.NotPairedAnyMore);
+        Assert.Contains("/pinbot setup", Setup.NotPairedAnyMore);
         // remembered next to the pairing, so the status says it too, and gone again with a new pairing
         var state = System.Text.Json.JsonSerializer.Deserialize<LocalState>(System.Text.Json.JsonSerializer.Serialize(new LocalState { ServerRefusedUtc = DateTime.UtcNow }))!;
         Assert.NotNull(state.ServerRefusedUtc);

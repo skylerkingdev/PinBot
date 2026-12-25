@@ -7,7 +7,7 @@ using PinBot.Contracts;
 namespace PinBot.Agent;
 
 /// <summary>
-/// Everything a cabinet owner needs besides watching: pairing from the one line `/pinbot pair` gives, installing
+/// Everything a cabinet owner needs besides watching: pairing from the one line `/pinbot setup` gives, installing
 /// pinbot.exe in %LOCALAPPDATA%\PinBot, starting it with Windows (minimized, from a shortcut in the user's Startup
 /// folder, which they can delete), and stopping or removing it again. One watcher runs at a time; a newer copy asks the
 /// running one to stop (it finishes like Ctrl+C) before replacing it.
@@ -24,7 +24,7 @@ public static class Setup
                                      "https://github.com/skylerkingdev/PinBot/issues/new/choose (or give it to your server's admin).";
     /// <summary>What PinBot says when its server answers that it does not know this VPin.</summary>
     public const string NotPairedAnyMore = "The server no longer knows this VPin (it was removed there, or the server was set up again), so scores are not sent. " +
-                                           "In Discord, run /pinbot pair, then open 'PinBot' from the Start menu and paste the line it gives you.";
+                                           "In Discord, run /pinbot setup and press Pair, then open 'PinBot' from the Start menu and paste the line it gives you.";
 
     /// <summary>The server's answer "I don't know this VPin" (401), as opposed to a server that can't be reached.</summary>
     internal static bool NoLongerPaired(Exception ex) => ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized };
@@ -122,7 +122,7 @@ public static class Setup
     }
 
     /// <summary>
-    /// The line from /pinbot pair: "https://host/pair/CODE" (scheme optional, stray quotes or backticks ignored).
+    /// The pairing line from /pinbot setup: "https://host/pair/CODE" (scheme optional, stray quotes or backticks ignored).
     /// </summary>
     public static (string Url, string Code)? ParsePairingLine(string? line)
     {
@@ -159,7 +159,7 @@ public static class Setup
         }
         if (!resp.IsSuccessStatusCode)
         {
-            Log.Error($"pairing refused ({(int)resp.StatusCode}): the code may be wrong, expired or already used. Get a new one with /pinbot pair.");
+            Log.Error($"pairing refused ({(int)resp.StatusCode}): the code may be wrong, expired or already used. Get a new one with /pinbot setup in Discord.");
             return false;
         }
         PairRedeemResponse? paired;
@@ -167,7 +167,7 @@ public static class Setup
         catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException) { paired = null; }
         if (paired is not { CabinetId.Length: > 0, Credential.Length: > 0 })
         {
-            Log.Error($"{url} answered, but not like a PinBot server (a login page or proxy in between?). Check the line from /pinbot pair; the code may now be used up, so get a new one.");
+            Log.Error($"{url} answered, but not like a PinBot server (a login page or proxy in between?). Check the line you got in Discord; the code may now be used up, so get a new one.");
             return false;
         }
         var link = ServerLink.Create(url, paired.CabinetId, paired.Credential);

@@ -591,8 +591,8 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
             """, new { id, from, to, kinds, now });
         if (kind is null) return "This was already answered.";
         if (action == "no")
-            return "Left as it is. `/pinbot utils library` shows how your VPin compares with the library" +
-                   (kind == "own" ? ", and has a button to take the library's version later." : ".");
+            return "Left as it is. `/pinbot setup`, under **Library**, shows how your VPin compares with the library" +
+                   (kind == "own" ? ", and lets you take the library's version later." : ".");
         await AnsweredAsync(conn); // the VPin's waiting request carries a new note: it looks within seconds
         return action == "go"
             ? "✅ Your VPin installs it the next time no table is running."
@@ -602,7 +602,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     /// <summary>A table its member kept as their own when the library asked, and can still take: the question and its place in it.</summary>
     public sealed record Kept(string Cabinet, long Row, int Index, string Name);
 
-    public const string TakeButton = "lib:take";
+    public const string TakePick = "lib:take";
 
     /// <summary>
     /// Of these VPins' own tables, the ones whose newest question is closed (Not now, no answer, undone, or it could
@@ -634,7 +634,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
     }
 
     /// <summary>
-    /// "Use the library's version" in /pinbot utils library: that one table goes to the VPin as after Install, as a question
+    /// A table picked on the Library page of /pinbot setup: that one table goes to the VPin as after Install, as a question
     /// of its own, so the answer and Undo are about it alone. Null when there is nothing to take any more.
     /// </summary>
     public async Task<Kept?> TakeAsync(NpgsqlConnection conn, long row, int index, string[] cabinets, DateTime now)
@@ -765,7 +765,7 @@ public sealed class LibraryService(Db db, CompetitionChanges changes, LibrarySto
                 if (r.Owner is not null && await DmAsync(r.Owner, new JsonObject
                     {
                         ["content"] = $"📚 The library's curator key changed to `{key}`: the curator's VPin was set up again, or a manager picked another one. " +
-                                      $"**{cab}** follows the new key by itself. If nobody in your community did this, stop with `/pinbot utils library follow:stop` and ask.",
+                                      $"**{cab}** follows the new key by itself. If nobody in your community did this, stop following with `/pinbot setup`, under **Library**, and ask.",
                     }, ct) is false) return;
                 await conn.ExecuteAsync("UPDATE library_follow SET key_notice = NULL WHERE cabinet_id = @Cabinet AND key_notice = @key", new { r.Cabinet, key });
             }
@@ -912,7 +912,7 @@ public static class LibraryEndpoints
         PublishResult.NotNewer => Results.Conflict("a list with this number or a higher one is already published"),
         PublishResult.FilesMissing => Results.Conflict("the server does not have every file of this list yet"),
         PublishResult.BadSignature => Results.BadRequest("the signature does not match the list and key"),
-        // the curator's VPin shows the reason on /pinbot utils library
+        // the curator's VPin shows the reason on /pinbot setup (Library)
         PublishResult.TooLarge or PublishResult.NoSpace => Results.Json(new { why }, statusCode: StatusCodes.Status507InsufficientStorage),
         _ => Results.BadRequest("not a library list"),
     };

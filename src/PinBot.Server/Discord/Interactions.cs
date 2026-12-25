@@ -16,7 +16,7 @@ namespace PinBot.Server.Discord;
 /// </summary>
 public static class Interactions
 {
-    const int Ephemeral = 64;
+    internal const int Ephemeral = 64;
     const ulong Administrator = 1UL << 3, ManageGuild = 1UL << 5;
     const int MaxPairingCodesPerHour = 3;
     const int DefaultHours = 72;
@@ -47,32 +47,7 @@ public static class Interactions
                 { "type": 3, "name": "name", "description": "Their name, shown on leaderboards (optional)", "required": false, "max_length": 24 } ] },
             { "type": 1, "name": "end", "description": "End a competition early (one you started; managers: any)",
               "options": [ { "type": 4, "name": "competition", "description": "Which competition to end", "required": true, "autocomplete": true } ] },
-            { "type": 1, "name": "pair", "description": "Connect your VPin: get pinbot.exe and a one-time pairing line" },
-            { "type": 2, "name": "utils", "description": "Your VPin's setup: the table library, volume, Visual Pinball, and what you share",
-              "options": [
-                { "type": 1, "name": "library", "description": "The community's table library: follow it, or see how your VPin compares (leave empty to see)",
-                  "options": [
-                    { "type": 3, "name": "follow", "description": "Whether your VPin follows the library", "required": false,
-                      "choices": [ { "name": "Follow, automatic", "value": "auto" }, { "name": "Follow, ask me first (manual)", "value": "manual" },
-                                   { "name": "Stop following", "value": "stop" } ] } ] },
-                { "type": 1, "name": "volume", "description": "Set the volume of your tables, and of new ones PinBot prepares",
-                  "options": [
-                    { "type": 3, "name": "level", "description": "0 to 100, or off: new tables keep their ROM's own volume", "required": true, "min_length": 1, "max_length": 4 },
-                    { "type": 3, "name": "table", "description": "Only this table, once (leave empty for all of them)", "required": false, "autocomplete": true } ] },
-                { "type": 1, "name": "frame", "description": "Put a frame around the score display of your dot matrix games, or take it away" },
-                { "type": 1, "name": "vpx", "description": "Update Visual Pinball on your VPin to the version the library's curator runs" },
-                { "type": 1, "name": "updates", "description": "Whether PinBot shares the tables, POVs, settings and script fixes you change (leave empty to see)",
-                  "options": [
-                    { "type": 3, "name": "share", "description": "When to share tables you install or update", "required": false,
-                      "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
-                                   { "name": "Never share, don't ask", "value": "never" } ] },
-                    { "type": 3, "name": "povs", "description": "When to share a table's view (POV), options and volume you change", "required": false,
-                      "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
-                                   { "name": "Never share, don't ask", "value": "never" } ] },
-                    { "type": 3, "name": "fixes", "description": "When to share a table's script you change (a fix)", "required": false,
-                      "choices": [ { "name": "Ask me each time", "value": "ask" }, { "name": "Always share", "value": "always" },
-                                   { "name": "Never share, don't ask", "value": "never" } ] } ] } ] },
-            { "type": 1, "name": "help", "description": "How PinBot works (only you see it)" }
+            { "type": 1, "name": "setup", "description": "Your VPin: pair it, library, volume, score display frame, Visual Pinball, sharing, and help" }
           ]
         },
         {
@@ -148,9 +123,11 @@ public static class Interactions
                 redraw = await tableUpdates.FixPickAsync(c, tu, value, clicker, now, ctx.RequestAborted);
             else if (tu == TableUpdatePublisher.Which) redraw = await TableUpdatePublisher.WhichAsync(c, value, clicker, messageId, vps.Current);
             else goto question;
+            // the editor of a shared post is opened from the card's Sharing page
+            if (redraw is not null && tu != TableUpdatePublisher.Which) redraw["components"] = SetupCard.WithBack(redraw["components"]?.DeepClone() as JsonArray, SetupCard.OnCard(interaction), SetupCard.Sharing);
             return redraw is not null
                 ? Json(new JsonObject { ["type"] = 7, ["data"] = redraw })
-                : Update("This post can't be changed any more, or it isn't yours.");
+                : Update("This post can't be changed any more, or it isn't yours.", tu == TableUpdatePublisher.Which ? null : SetupCard.WithBack(null, SetupCard.OnCard(interaction), SetupCard.Sharing));
             question:
             if (TableUpdatePublisher.IsPick(tu))
             {
@@ -168,32 +145,21 @@ public static class Interactions
             tableUpdates.Wake();
             return Update(answer);
         }
-        // the library's own buttons, on its direct messages (docs/LIBRARY.md)
-        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } lib && lib.StartsWith("lib:", StringComparison.Ordinal))
+        // the library's own buttons, on its direct messages (docs/LIBRARY.md), those of the frame, and Undo of a VPX
+        // update: they are also on pages of /pinbot setup
+        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } own
+            && (own.StartsWith("lib:", StringComparison.Ordinal) || own.StartsWith(Frames.Prefix, StringComparison.Ordinal) || own.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal)))
         {
             var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
             if (clicker is null) return Results.BadRequest();
             await using var c = await db.OpenAsync();
-            // on the private /pinbot utils library answer: that answer is shown again, with what is left
-            if (lib.StartsWith(Library.LibraryService.TakeButton + ":", StringComparison.Ordinal))
-                return await Library.LibraryCommands.TakeAsync(c, lib, clicker, library, now);
-            return Update(await Library.LibraryCommands.ButtonAsync(c, lib, clicker, library, now));
-        }
-        // "On" and "Off" under the answer of /pinbot utils frame
-        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } frame && frame.StartsWith(Frames.Prefix, StringComparison.Ordinal))
-        {
-            var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
-            if (clicker is null) return Results.BadRequest();
-            await using var c = await db.OpenAsync();
-            return await Frames.ButtonAsync(c, frame, clicker, changes);
-        }
-        // "Update" and "Undo" of /pinbot utils vpx: under its answer, and Undo on the direct message too
-        if (type == 3 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } vpx && vpx.StartsWith(VpxUpdates.Prefix, StringComparison.Ordinal))
-        {
-            var clicker = (interaction["user"] ?? interaction["member"]?["user"])?["id"]?.GetValue<string>();
-            if (clicker is null) return Results.BadRequest();
-            await using var c = await db.OpenAsync();
-            return await VpxUpdates.ButtonAsync(c, vpx, clicker, library, changes, now);
+            if (own.StartsWith("lib:", StringComparison.Ordinal) && own != Library.LibraryService.TakePick)
+                return Update(await Library.LibraryCommands.ButtonAsync(c, own, clicker, library, now));
+            var (text, rows) = own == Library.LibraryService.TakePick
+                ? await Library.LibraryCommands.TakeAsync(c, interaction["data"]?["values"]?[0]?.GetValue<string>() ?? "", clicker, library, now)
+                : own.StartsWith(Frames.Prefix, StringComparison.Ordinal) ? await Frames.ButtonAsync(c, own, clicker, changes)
+                : await VpxUpdates.ButtonAsync(c, own, clicker, library, changes, now);
+            return Update(text, SetupCard.WithBack(rows, SetupCard.OnCard(interaction)));
         }
         if (interaction["guild_id"]?.GetValue<string>() != discord.GuildId) return Reply("PinBot is not set up for this server.", ephemeral: true);
 
@@ -202,6 +168,18 @@ public static class Interactions
         var caller = new Caller(user["id"]!.GetValue<string>(),
             member["nick"]?.GetValue<string>() ?? user["global_name"]?.GetValue<string>() ?? user["username"]!.GetValue<string>(),
             ulong.Parse(member["permissions"]?.GetValue<string>() ?? "0", CultureInfo.InvariantCulture));
+        // the buttons, dropdowns (type 3) and forms (type 5) of /pinbot setup
+        if (type is 3 or 5 && interaction["data"]?["custom_id"]?.GetValue<string>() is { } setup && setup.StartsWith(SetupCard.Prefix, StringComparison.Ordinal))
+        {
+            await using var c = await db.OpenAsync();
+            return setup switch
+            {
+                // these two are answers of their own: the card stays as it is
+                SetupCard.Help => await HelpAsync(c, discord),
+                SetupCard.Pair => await PairAsync(c, caller, now, options, discord),
+                _ => await SetupCard.PressAsync(c, interaction, caller.UserId, library, changes, now),
+            };
+        }
         // a button on one of PinBot's replies (type 3): the ◀ / ▶ pages of /pinbot games, or Start anyway / Cancel
         if (type == 3)
         {
@@ -218,8 +196,6 @@ public static class Interactions
         }
 
         var sub = interaction["data"]!["options"]![0]!;
-        // a group (type 2, /pinbot utils) holds the command that was picked
-        if (sub["type"]?.GetValue<int>() == 2) sub = sub["options"]![0]!;
         var args = (sub["options"]?.AsArray() ?? []).ToDictionary(o => o!["name"]!.GetValue<string>(), o => o!);
 
         await using var conn = await db.OpenAsync();
@@ -231,18 +207,12 @@ public static class Interactions
             ("pinbot-admin", "channels") => await ChannelsAsync(conn, args, caller, discord, publisher),
             ("pinbot-admin", "weekly") => await WeeklyAsync(conn, args, caller, now, weekly),
             ("pinbot-admin", "library") => await Library.LibraryCommands.AdminAsync(conn, args, caller.IsManager, library),
-            (_, "library") => await Library.LibraryCommands.MemberAsync(conn, args, caller.UserId, library, now),
             (_, "start") => await StartAsync(conn, args, caller, now, discord, challenges, interaction["channel_id"]?.GetValue<string>()),
             (_, "status") => await StatusAsync(conn, now, options, discord),
             (_, "games") => await GamesAsync(conn, now, options, caller),
-            (_, "help") => await HelpAsync(conn, discord),
+            (_, "setup") => await SetupCard.CommandAsync(conn, caller.UserId, library, now),
             (_, "end") => await EndAsync(conn, args, caller, now, options, challenges),
-            (_, "pair") => await PairAsync(conn, caller, now, options, discord),
             (_, "guest") => await GuestAsync(conn, args, caller, now, options, publisher),
-            (_, "updates") => await UpdatesAsync(conn, args, caller),
-            (_, "frame") => await Frames.CommandAsync(conn, caller.UserId),
-            (_, "vpx") => await VpxUpdates.CommandAsync(conn, caller.UserId, library, now),
-            (_, "volume") => await Volumes.CommandAsync(conn, args, caller.UserId, changes),
             _ => Reply("Unknown command.", ephemeral: true),
         };
     }
@@ -422,7 +392,7 @@ public static class Interactions
     static async Task<IResult> GamesAsync(NpgsqlConnection conn, DateTime now, ServerOptions options, Caller caller, int page = 0, bool update = false)
     {
         var games = await Competitions.EligibleGamesAsync(conn, caller.UserId);
-        if (games.Count == 0) return Reply("No games yet: connect a VPin first (`/pinbot pair`).", ephemeral: true);
+        if (games.Count == 0) return Reply("No games yet: connect a VPin first (`/pinbot setup`).", ephemeral: true);
         var busy = await BusyGamesAsync(conn, now, options);
         var pages = GamePages(games.Select(g => $"• {Md(g.Choice)}{(busy.Contains(g.CanonicalGameId) ? " *(running)*" : "")}\n"));
         page = Math.Clamp(page, 0, pages.Count - 1);
@@ -500,6 +470,7 @@ public static class Interactions
                 ["flags"] = Ephemeral,
                 ["allowed_mentions"] = DiscordMessages.NoPings(),
                 ["embeds"] = new JsonArray(new JsonObject { ["description"] = left > 0 ? $"{shown}\n_…and {Plural.Of(left, "more line")}_" : shown }),
+                ["components"] = new JsonArray(SetupCard.Row(SetupCard.Button(2, "Help", SetupCard.Help))),
             },
         });
     }
@@ -589,53 +560,6 @@ public static class Interactions
                      $"• Table updates: {(updatesNow is null ? "not set (off)" : Show(updatesNow))}\n" +
                      $"• Shared POVs and fixes: {(setupsNow is not null ? Show(setupsNow) : updatesNow is null ? "not set (off)" : $"{Show(updatesNow)} (same as table updates)")}\n" +
                      "PinBot needs **Send Messages** and **Embed Links** in each, and **Pin Messages** in the competition channels.", ephemeral: true);
-    }
-
-    /// <summary>
-    /// /pinbot utils updates [share]: whether the tables a member installs or updates are shared in the updates channel. Ask
-    /// (the default) sends a DM with each change; always shares without asking; never neither asks nor shares.
-    /// </summary>
-    static async Task<IResult> UpdatesAsync(NpgsqlConnection conn, Dictionary<string, JsonNode> args, Caller caller)
-    {
-        var saved = false;
-        foreach (var (option, cls) in new[] { ("share", "table"), ("povs", "pov"), ("fixes", "fix") })
-            if (args.TryGetValue(option, out var s) && s["value"]!.GetValue<string>() is "ask" or "always" or "never")
-            {
-                await TableUpdatePublisher.SetPrefAsync(conn, caller.UserId, s["value"]!.GetValue<string>(), cls);
-                saved = true;
-            }
-        var row = await conn.QueryFirstOrDefaultAsync<(string? Updates, string? Povs, string? Fixes)>(
-            "SELECT share_updates, share_povs, share_fixes FROM member_pref WHERE discord_user_id = @id", new { id = caller.UserId });
-        var (pref, povPref, fixPref) = (row.Updates ?? "ask", row.Povs ?? "ask", row.Fixes ?? "ask");
-        var fixState = fixPref switch
-        {
-            "always" => "**always shared** when you change a table's script.",
-            "never" => "**never shared**.",
-            _ => "**asked each time** you change a table's script.",
-        };
-        var channel = await Settings.GetAsync(conn, Settings.UpdatesChannel);
-        var setups = await Settings.GetAsync(conn, Settings.SetupsChannel) ?? channel;
-        var state = pref switch
-        {
-            "always" => "**always shared**: each table you install or update on your VPin is posted without asking.",
-            "never" => "**never shared**: PinBot doesn't ask and doesn't post.",
-            _ => "**asked each time**: PinBot sends you a DM when you install or update a table, and posts it only if you say so.",
-        };
-        var povState = povPref switch
-        {
-            "always" => "**always shared** when you change a table's view, options or volume.",
-            "never" => "**never shared**.",
-            _ => "**asked each time** you change a table's view, options or volume.",
-        };
-        var where = channel is null
-            ? "\n(Table updates are off on this server until a manager picks a channel with `/pinbot-admin channels updates:`.)"
-            : $" Posts go to <#{channel}>.";
-        var povWhere = setups is null || setups == channel ? "" : $" Posts go to <#{setups}>.";
-        var text = $"{(saved ? "✅ Saved. " : "")}Your table updates are {state}{where}\nYour POVs and table settings are {povState}{povWhere}\nYour script fixes are {fixState}\n" +
-                   await TableUpdatePublisher.RecentAsync(conn, caller.UserId);
-        var fix = await TableUpdatePublisher.FixMenuAsync(conn, caller.UserId);
-        return Reply(Trim(text, 1990),
-            ephemeral: true, components: fix is null ? null : new JsonArray(fix));
     }
 
     static async Task<IResult> PairAsync(NpgsqlConnection conn, Caller caller, DateTime now, ServerOptions options, DiscordOptions discord)
@@ -732,8 +656,6 @@ public static class Interactions
         }
         else if (subcommand == "library" && caller.IsManager)
             choices = await Library.LibraryCommands.CuratorChoicesAsync(conn, typed);
-        else if (subcommand == "volume")
-            choices = await Volumes.ChoicesAsync(conn, caller.UserId, typed);
         else if (subcommand == "weekly")
         {
             var zones = TimeZones.Search(typed);
@@ -748,7 +670,7 @@ public static class Interactions
 
     // ---------------- helpers ----------------
 
-    static IResult Json(JsonObject o) => Results.Content(o.ToJsonString(), "application/json");
+    internal static IResult Json(JsonObject o) => Results.Content(o.ToJsonString(), "application/json");
 
     internal static IResult Reply(string content, bool ephemeral = false, JsonArray? components = null)
     {

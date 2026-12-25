@@ -132,7 +132,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
         };
     }
 
-    /// <summary>The player guide: posted in the info channel, and the answer to /pinbot help.</summary>
+    /// <summary>The player guide: posted in the info channel, and the answer to Help on /pinbot setup and /pinbot status.</summary>
     public static JsonObject Guide(DiscordOptions discord, WeeklySchedule? weekly, string? updatesChannel = null)
     {
         string Ch(string? id, string fallback) => id is null ? fallback : $"<#{id}>";
@@ -154,17 +154,17 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
             • You are only pinged when someone passes your score, and when you finish on the podium.
 
             **Connect your own VPin** (any Windows PC with Visual Pinball X 10.9 or newer)
-            • `/pinbot pair` (only you see the reply): download **pinbot.exe**, double-click it, paste the line. It runs by itself from then on.
+            • `/pinbot setup`, then **Pair your VPin** (only you see the reply): download **pinbot.exe**, double-click it, paste the line. It runs by itself from then on.
             • Your own high scores are backed up before a competition and put back after it.
             • PinBot and every connected VPin update themselves; this channel says when, and what changed.
-            • `/pinbot utils volume`: set how loud your tables are, all at once or one by one. `/pinbot utils frame`: a frame around the score display. `/pinbot utils vpx`: update Visual Pinball to the curator's version.
+            • `/pinbot setup` has everything for your VPin: the table library, how loud your tables are, a frame around the score display, updating Visual Pinball, and what you share.
             • Not working? Open **PinBot** in the Start menu of your VPin to see what it is doing. **PinBot report** there makes a zip for a bug report.
             {(updatesChannel is null ? "" : $"""
 
             **Share your setup**
             • Install a table, change its view (POV) or settings, or fix its script, and PinBot asks you in a DM whether to share it (tables in <#{updatesChannel}>), with the exact VPS links.
             • **Use this POV** / **Use this fix** under a post installs it on your VPin if it has exactly that table, with an **Undo**. Read a fix before you install it: a script runs on your PC.
-            • `/pinbot utils updates`: share always, never, or ask me (tables, POVs with settings, and fixes separately).
+            • `/pinbot setup`, under **Sharing**: share always, never, or ask me (tables, POVs with settings, and fixes separately).
             """)}
             """;
         return new JsonObject

@@ -5,7 +5,7 @@ using PinBot.Contracts;
 
 namespace PinBot.Agent.Sessions;
 
-/// <summary>/pinbot utils frame on the VPin (<see cref="ScoreFrame"/>): between games, never while a VPX is open.</summary>
+/// <summary>/pinbot setup (Frame) on the VPin (<see cref="ScoreFrame"/>): between games, never while a VPX is open.</summary>
 public sealed partial class SessionWatcher
 {
     /// <summary>Looked at once at start, when it is asked for, and after a VPX closed or was updated.</summary>
@@ -14,7 +14,7 @@ public sealed partial class SessionWatcher
     /// <summary>Keeps what was asked, once per press. From the waiting connection and the main loop.</summary>
     void NoteFrame(FrameWish? asked)
     {
-        if (asked is null) return; // never asked for, or a server from before /pinbot utils frame
+        if (asked is null) return; // never asked for, or a server from before /pinbot setup (Frame)
         bool noted = false;
         LocalState.Update(s =>
         {

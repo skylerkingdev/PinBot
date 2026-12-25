@@ -7,7 +7,7 @@ Discord: [PLAYING.md](PLAYING.md). Sharing tables, views and fixes: [SHARING.md]
 
 PinBot needs Visual Pinball X 10.9 or newer. With an older VPX it reads no scores, and it tells you so.
 
-In your Discord server, run `/pinbot pair`. Only you see the reply: a download link for `pinbot.exe` and a one-time
+In your Discord server, run `/pinbot setup` and press **Pair your VPin**. Only you see the reply: a download link for `pinbot.exe` and a one-time
 line like `https://pinbot.example.ts.net/pair/ABCDE-FGHJK` (it expires after 15 minutes). Run `pinbot.exe` on the VPin.
 If Windows warns about it (*unknown publisher* or *Windows protected your PC*), choose **More info → Run anyway**. Then
 paste the line and press Enter, and give the VPin the name others will see (or press Enter to keep the PC's name).
@@ -29,7 +29,7 @@ PinBot installs itself in `%LOCALAPPDATA%\PinBot`, starts minimized, and starts 
   only what you choose to share is posted.
 - When you press **Install** on a friend's shared POV, settings or script fix, it installs it while Visual Pinball is closed,
   after checking it again itself (see [Files it writes](#files-it-writes-for-a-shared-pov-settings-or-fix)).
-- When you press **Update** under `/pinbot utils vpx`, it updates Visual Pinball itself (see [Updating VPX](#updating-vpx)).
+- When you press **Update** in Discord (`/pinbot setup`, **Visual Pinball**), it updates Visual Pinball itself (see [Updating VPX](#updating-vpx)).
 - It updates itself from the PinBot server: signed releases only, and only while Visual Pinball is closed.
 - If it crashes it restarts itself. After 3 crashes within 10 minutes it stops trying until you next log in to Windows,
   and **PinBot report** in the Start menu collects what happened.
@@ -42,7 +42,7 @@ PinBot does not depend on one layout. For each table it lists every folder its h
 
 A new table is ready for your first game. PinMAME gives a table its score file only once its ROM has run, and many ROMs need two starts before they work. PinBot does that for you: while Visual Pinball is closed, it starts the ROM twice in the background, without a window or sound, and puts the finished score file in place. It takes under a minute for a table, and longer when many are new. It stops the moment you open Visual Pinball and carries on later. A score file that is already there is never replaced. If that does not work, `pinbot scan` says so. The ROM's zip may be incomplete, and a few ROMs, such as Gottlieb System 3, only work with their table. Start that table once yourself, or put the ROM right and PinBot tries again within the hour.
 
-Tables come with very different volumes. `/pinbot utils volume level:60` in Discord sets every table on your VPin to 60 (0 is silent, 100 is the loudest), and new tables too, when PinBot prepares their score file. Add `table:` to set just one. `level:off` lets new tables keep their own volume again. It changes nothing back, and tables still waiting for a volume stay as they are. PinBot does this while Visual Pinball is closed. A table in a competition gets it when that is over and your own high scores are back. Only the volume in the score file changes, and the file as it was is kept in `%LOCALAPPDATA%\PinBot\nvram-kept`. PinBot knows where most Williams and Bally tables from the 1990s and most Stern tables from 2006 to 2014 keep their volume, and leaves the others alone, and also a score file that is read-only. If your VPin follows the table library by itself and you never chose a volume, new tables get the curator's.
+Tables come with very different volumes. In Discord, `/pinbot setup` has **Volume**. **All tables** sets every table on your VPin to the level you type (0 is silent, 100 is the loudest), and new tables too, when PinBot prepares their score file. **One table** sets just one; part of its name is enough. **Leave new tables alone** lets new tables keep their own volume again. It changes nothing back, and tables still waiting for a volume stay as they are. PinBot does this while Visual Pinball is closed. A table in a competition gets it when that is over and your own high scores are back. Only the volume in the score file changes, and the file as it was is kept in `%LOCALAPPDATA%\PinBot\nvram-kept`. PinBot knows where most Williams and Bally tables from the 1990s and most Stern tables from 2006 to 2014 keep their volume, and leaves the others alone, and also a score file that is read-only. If your VPin follows the table library by itself and you never chose a volume, new tables get the curator's.
 
 Older tables and tables without a ROM have no such volume. If the curator turned one down in Visual Pinball, a VPin that follows the library gets that level too, also for tables it already has. If PinBot asks before it installs, the level comes with your next **Install**. A level you set yourself stays yours.
 
@@ -66,7 +66,7 @@ tables and saved score files are noticed through Windows file notifications, not
 
 ### A frame around the score display
 
-`/pinbot utils frame` in Discord puts a plain dark frame around the score display of games with a dot matrix, or takes it
+**Frame** on `/pinbot setup` in Discord puts a plain dark frame around the score display of games with a dot matrix, or takes it
 away. It is off until you turn it on. PinBot does it while no table is running, and tells you when it is done.
 
 - Other games, such as those with number displays, look as before.
@@ -81,7 +81,7 @@ away. It is off until you turn it on. PinBot does it while no table is running, 
 
 ### Updating VPX
 
-`/pinbot utils vpx` in Discord shows which VPX your VPin has, and which one the VPin of your library's curator has. If the
+**Visual Pinball** on `/pinbot setup` in Discord shows which VPX your VPin has, and which one the VPin of your library's curator has. If the
 curator's is newer, there is an **Update** button. PinBot never updates VPX without it.
 
 - PinBot downloads that exact version from VPX's own GitHub page and compares it with the checksum GitHub gives for it.
@@ -92,7 +92,7 @@ curator's is newer, there is an **Update** button. PinBot never updates VPX with
   plugins and other files you added. If you edited one of VPX's own scripts, your edited copy is replaced too and kept in
   the backup.
 - The replaced files are kept in the folder `pinbot-vpx-backup` inside your VPX folder. **Undo** in the direct message, or
-  under `/pinbot utils vpx`, puts them back. Only the last update can be undone.
+  on the **Visual Pinball** page of `/pinbot setup`, puts them back. Only the last update can be undone.
   If you edited a replaced file since, your copy stays next to the old one, with `.pinbot-old` at the end of its name.
 - If the PC is switched off in the middle, PinBot puts the old version back the next time it runs.
 
@@ -109,7 +109,7 @@ Run these in a Command Prompt with the installed copy, e.g. `"%LOCALAPPDATA%\Pin
 | `pinbot scan` | Show the VPX installs and tables PinBot found, and which tables can be in competitions |
 | `pinbot scan --library DIR` | Choose the table folder your community's library uses. Only needed when you have several table folders and did not answer PinBot's question in Discord |
 | `pinbot report` | Logs and state in one zip on the desktop, to attach to a bug report. Also in the Start menu as **PinBot report**. It never holds your server credential, the name of your Windows user folder or your PC's name |
-| `pinbot pair LINE` | Pair again with the line from `/pinbot pair` (or `pinbot pair URL CODE [--name NAME]`) |
+| `pinbot pair LINE` | Pair again with the line from `/pinbot setup` (or `pinbot pair URL CODE [--name NAME]`) |
 | `pinbot watch` | Show each game's high scores in this window as they happen. Close the minimized PinBot window first: only one runs at a time |
 | `pinbot read FILE.nv` | Decode a ROM's high scores |
 | `pinbot diff BEFORE.nv AFTER.nv` | Compare two NVRAM files |
@@ -128,7 +128,7 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 - **PinBot says it needs VPX 10.9 or newer:** it found only an older VPX. Install VPX 10.9 and start a table with it
   once. PinBot finds it by itself. Your own high scores are untouched, and `pinbot uninstall` still works.
 - **PinBot found no tables:** start a table in VPX 10.9 once. PinBot then finds VPX and your tables by itself. It looks in the table folders named in VPX's own settings, so a folder you add there is found too.
-- **PinBot says the server no longer knows this VPin:** it was removed on the server, or the server was set up again. Run `/pinbot pair` in Discord, open **PinBot** from the Start menu and paste the line. Your own high scores are not touched.
+- **PinBot says the server no longer knows this VPin:** it was removed on the server, or the server was set up again. Run `/pinbot setup` in Discord, press **Pair your VPin**, open **PinBot** from the Start menu and paste the line. Your own high scores are not touched.
 - **A table is listed as unsupported:** its exact ROM revision has no memory map yet (see below).
 - **Anything else:** open **PinBot report** in the Start menu and attach the zip from your desktop to a
   [bug report](https://github.com/skylerkingdev/PinBot/issues/new/choose).
@@ -137,7 +137,7 @@ Running a different `pinbot.exe` by double-clicking it replaces the installed co
 
 Close Visual Pinball, then open **Remove PinBot** in the Start menu. It asks once, and its window stays open so you
 can read what happened. It puts back your own high scores, unpairs, removes PinBot from Windows startup and the Start
-menu, and removes what an earlier release put into VPX. The kept copy of an older VPX (after `/pinbot utils vpx`) goes too; the
+menu, and removes what an earlier release put into VPX. The kept copy of an older VPX (after an update you asked PinBot for) goes too; the
 VPX you use stays as it is. It refuses if Visual Pinball is open, a high-score table could not be put back, or an
 update of VPX was cut off and could not be put back; the window says why.
 

@@ -6,7 +6,7 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Library;
 
 /// <summary>
-/// The frame of /pinbot utils frame around the score display of tables whose layout (.nix) came from the library. VPX
+/// The frame of /pinbot setup (Frame) around the score display of tables whose layout (.nix) came from the library. VPX
 /// takes such a layout in place of PinBot's folder of framed ones. The library's own layout stays inside the framed file,
 /// in a comment on its last line: wherever the file goes, PinBot knows it for the library's and can take the frame out.
 /// </summary>

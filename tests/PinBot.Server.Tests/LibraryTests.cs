@@ -42,7 +42,7 @@ public class LibraryTests
     static string[] Kept(TestServer s) =>
         Directory.GetFiles(s.LibraryDir!, "*", SearchOption.AllDirectories).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal).ToArray();
 
-    static System.Text.Json.Nodes.JsonObject Press(string customId, string userId) => new()
+    static System.Text.Json.Nodes.JsonObject DmPress(string customId, string userId) => new()
     {
         ["type"] = 3,
         ["user"] = new System.Text.Json.Nodes.JsonObject { ["id"] = userId, ["username"] = "someone" }, // a DM: no guild, no member
@@ -52,7 +52,7 @@ public class LibraryTests
 
     static async Task<string> PressAsync(TestServer s, string customId, string userId)
     {
-        var r = await SendAsync(s, Press(customId, userId));
+        var r = await SendAsync(s, DmPress(customId, userId));
         r.EnsureSuccessStatusCode();
         var json = (await r.Content.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>())!;
         Assert.Equal(7, json["type"]!.GetValue<int>());
@@ -62,8 +62,11 @@ public class LibraryTests
     static Task<AgentCompetitionsResponse?> Poll(HttpClient cab) =>
         cab.GetFromJsonAsync<AgentCompetitionsResponse>($"{ApiV1.Prefix}/agent/competitions");
 
+    /// <summary>/pinbot-admin library, or the Library page of the member's card (with a pick of "follow": that one made).</summary>
     static async Task<string> Say(TestServer s, string command, string userId, ulong permissions, params System.Text.Json.Nodes.JsonObject[] options) =>
-        (await AskAsync(s, Command(command == "pinbot" ? "utils library" : "library", new(options), userId: userId, permissions: permissions, command: command)))["content"]!.GetValue<string>();
+        (await AskAsync(s, command == "pinbot"
+            ? options is [var follow] ? Press("setup:follow", userId, follow["value"]!.GetValue<string>()) : Press("setup:library", userId)
+            : Command("library", new(options), userId: userId, permissions: permissions, command: command)))["content"]!.GetValue<string>();
 
     static async Task OwnAsync(TestServer s, string cabinet, string user)
     {
@@ -158,7 +161,7 @@ public class LibraryTests
         Assert.Equal(HttpStatusCode.Conflict, (await curator.PutAsJsonAsync(ListUrl, new LibraryPublishRequest(pub, UpdateSigning.SignLibrary(priv, 2, List("A"))))).StatusCode);
         Assert.Equal(three, (await follower.GetFromJsonAsync<LibraryListResponse>(ListUrl))!.List);
 
-        // the follower's comparison shows on /pinbot utils library, with the key's short form
+        // the follower's comparison shows on /pinbot setup (Library), with the key's short form
         Assert.Contains("not up to date with the newest list yet", await Say(s, "pinbot", "u2", 0));
         Assert.Equal(HttpStatusCode.NoContent, (await follower.PutAsJsonAsync(ReportUrl, new LibraryReport(3, ToGet: 3, Differ: 2, Same: 1))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await other.PutAsJsonAsync(ReportUrl, new LibraryReport(3, 1, 1, 1))).StatusCode);
@@ -749,19 +752,17 @@ public class LibraryTests
         var (priv, pub) = UpdateSigning.NewKey();
         Assert.Equal(HttpStatusCode.NoContent, await PublishAsync(curator, pub, UpdateSigning.SignLibrary(priv, 1, List("A", "B", "C")), "A", "B", "C"));
 
-        static (string Content, List<(string Label, string Id)> Buttons) Shown(System.Text.Json.Nodes.JsonObject data) => (data["content"]!.GetValue<string>(),
-            data["components"] is System.Text.Json.Nodes.JsonArray rows
-                ? rows.SelectMany(r => r!["components"]!.AsArray()).Select(b => (b!["label"]!.GetValue<string>(), b["custom_id"]!.GetValue<string>())).ToList()
-                : []);
+        // the tables that can still be taken, from their dropdown
+        static (string Content, List<(string Label, string Id)> Buttons) Shown(System.Text.Json.Nodes.JsonObject data) =>
+            (data["content"]!.GetValue<string>(), Entries(data, "lib:take").Select(e => (e.Label, e.Value)).ToList());
         async Task<(string Content, List<(string Label, string Id)> Buttons)> StatusAsync(string user)
         {
-            var data = await AskAsync(s, Command("utils library", new(), userId: user, permissions: 0, command: "pinbot"));
-            Assert.True(IsEphemeral(data)); // only the member sees it
+            var data = await AskAsync(s, Press("setup:library", user));
             return Shown(data);
         }
         async Task<(string Content, List<(string Label, string Id)> Buttons)> TakeAsync(string id, string user)
         {
-            var r = await SendAsync(s, Press(id, user));
+            var r = await SendAsync(s, Press("lib:take", user, id));
             r.EnsureSuccessStatusCode();
             var json = (await r.Content.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>())!;
             Assert.Equal(7, json["type"]!.GetValue<int>()); // the private answer itself changes: nothing new is posted
@@ -787,15 +788,14 @@ public class LibraryTests
         Assert.DoesNotContain("keeps your own version", text);
         Assert.Empty(buttons);
 
-        // after "Not now" the status names them, with a button for each
-        Assert.Equal("Left as it is. `/pinbot utils library` shows how your VPin compares with the library, and has a button to take the library's version later.",
+        // after "Not now" the status names them, in a dropdown
+        Assert.Equal("Left as it is. `/pinbot setup`, under **Library**, shows how your VPin compares with the library, and lets you take the library's version later.",
             await PressAsync(s, question.Buttons[1], "u2"));
         (text, buttons) = await StatusAsync("u2");
         Assert.Contains("**Garage** keeps your own version of 2 tables.", text);
-        Assert.Contains("A button below installs the library's version of the table it names. Your version goes to the backups on your VPin; " +
+        Assert.Contains("Pick one below to get the library's version of it instead. Your version goes to the backups on your VPin; " +
                         "PinBot sends a DM with Undo when it is done.", text);
         Assert.Equal(["A", "B"], buttons.Select(x => x.Label));
-        Assert.All(buttons, x => Assert.StartsWith("lib:take:", x.Id));
         var (takeA, takeB) = (buttons[0].Id, buttons[1].Id);
         Assert.Empty(await InstallsAsync());
 
@@ -908,7 +908,7 @@ public class LibraryTests
         await den.PutAsJsonAsync(ReportUrl, new LibraryReport(2, ToGet: 2, Waiting: 2));
         await library.NotifyOnceAsync(default);
         var changes = Question("u3", "the library changed").Buttons;
-        Assert.Equal("Left as it is. `/pinbot utils library` shows how your VPin compares with the library.", await PressAsync(s, changes[1], "u3"));
+        Assert.Equal("Left as it is. `/pinbot setup`, under **Library**, shows how your VPin compares with the library.", await PressAsync(s, changes[1], "u3"));
         Assert.Contains("already answered", await PressAsync(s, changes[0], "u3"));
         Assert.Empty((await StatusAsync("u3")).Buttons);
         Assert.Empty((await den.GetFromJsonAsync<LibraryInstallsResponse>(InstallsUrl))!.Installs);

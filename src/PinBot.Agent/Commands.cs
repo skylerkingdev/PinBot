@@ -208,13 +208,13 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
             string? name = null;
             while (true)
             {
-                Log.Out("In Discord, run /pinbot pair. Paste the line it gives you here and press Enter:");
+                Log.Out("In Discord, run /pinbot setup and press Pair. Paste the line it gives you here and press Enter:");
                 Console.Write("> ");
                 var line = Console.ReadLine();
                 if (line is null) return 1;
                 if (Setup.ParsePairingLine(line) is not { } p)
                 {
-                    Log.Warn("That isn't the line from /pinbot pair (it looks like https://.../pair/ABCDE-FGHJK). Try again.");
+                    Log.Warn("That isn't the pairing line from Discord (it looks like https://.../pair/ABCDE-FGHJK). Try again.");
                     continue;
                 }
                 // shown on leaderboards and in /pinbot status next to the owner's initials
@@ -338,7 +338,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         if (state.ServerOffsetSeconds is { } off && Math.Abs(off) >= SessionWatcher.ClockSaid.TotalSeconds)
             Log.Warn($"clock:      {SessionWatcher.ClockText(TimeSpan.FromSeconds(off))}");
         if (state is { Server: { } gone, ServerRefusedUtc: not null }) Log.Warn($"server:     {gone.Url} - not paired any more. {Setup.NotPairedAnyMore}");
-        else Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (open 'PinBot' from the Start menu and paste the line from /pinbot pair)");
+        else Log.Out(state.Server is { } s ? $"server:     {s.Url} (VPin {s.CabinetId})" : "server:     not paired (open 'PinBot' from the Start menu and paste the line you get from /pinbot setup in Discord)");
         Log.Out($"running:    {(Setup.IsWatching() ? "yes" : "no")}");
         Log.Out($"autostart:  {(File.Exists(Setup.StartupShortcut) ? "yes, minimized when you log in to Windows" : "no")}");
         var outbox = Setup.OutboxDir;
@@ -438,7 +438,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         var (inst, _, _) = Discover();
         // what an earlier PinBot put into VPX (see PluginLeftovers; goes away with it): also on a VPin that never ran this release
         PluginLeftovers.Remove(inst.Setups, () => !SessionWatcher.VpxRunning());
-        // the frame of /pinbot utils frame: VPX draws its score display as it did before
+        // the frame of /pinbot setup (Frame): VPX draws its score display as it did before
         try
         {
             SessionWatcher.UnframeLibrary();
@@ -447,7 +447,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException) { Log.Warn($"The frame around the score display could not be taken away: {ex.Message}"); }
         LocalState.Update(s => { (s.Frame, s.FrameState) = (null, null); s.FrameBefore.Clear(); });
-        // the VPX from before an update made with /pinbot utils vpx; the one in use stays as it is
+        // the VPX from before an update made with /pinbot setup (Visual Pinball); the one in use stays as it is
         PinBot.Agent.Sync.VpxUpdater.ForgetAll();
         Log.Good("PinBot removed: your original high scores are in place, this PC is unpaired, and it no longer starts with Windows.");
         if (told == true) Log.Out("The server was told: this VPin is no longer listed there.");

@@ -6,7 +6,7 @@ using PinBot.Contracts;
 namespace PinBot.Agent.Discovery;
 
 /// <summary>
-/// /pinbot utils frame: a frame around the score display of dot matrix games in VPX 10.9 (docs/VPIN.md). VPX's Nixie
+/// /pinbot setup (Frame): a frame around the score display of dot matrix games in VPX 10.9 (docs/VPIN.md). VPX's Nixie
 /// plugin looks for a layout beside the table, then in its LayoutFolder setting, then among its own; the first place
 /// that has any for the screen counts, alone. So PinBot keeps a folder of its own with everything VPX brings, the dot
 /// matrix layouts with the frame drawn around them, and names that folder in the setting. VPX's own files stay as they

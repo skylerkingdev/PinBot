@@ -95,10 +95,55 @@ public static class DiscordRequests
         },
     };
 
-    /// <summary>The picked command; "utils volume" is one inside a group.</summary>
-    static JsonObject Picked(string sub, JsonArray options) => sub.Split(' ') is [var group, var inner]
-        ? new JsonObject { ["type"] = 2, ["name"] = group, ["options"] = new JsonArray(Picked(inner, options)) }
-        : new JsonObject { ["type"] = 1, ["name"] = sub, ["options"] = options };
+    static JsonObject Picked(string sub, JsonArray options) => new() { ["type"] = 1, ["name"] = sub, ["options"] = options };
+
+    /// <summary>A press on the member's private card (/pinbot setup), or an entry picked from one of its dropdowns.</summary>
+    public static JsonObject Press(string customId, string userId = "u1", string? picked = null, string nick = "Alex | [SKY]", ulong permissions = 0)
+    {
+        var press = Command("", userId: userId, nick: nick, permissions: permissions, type: 3);
+        press["data"] = new JsonObject { ["custom_id"] = customId };
+        if (picked is not null) press["data"]!["values"] = new JsonArray(picked);
+        press["message"] = new JsonObject { ["id"] = "1", ["flags"] = 64 };
+        return press;
+    }
+
+    /// <summary>One of the card's forms, sent with what was typed in its fields.</summary>
+    public static JsonObject Form(string customId, string userId, params (string Id, string Value)[] fields)
+    {
+        var form = Press(customId, userId);
+        form["type"] = 5;
+        form["data"]!["components"] = new JsonArray(fields.Select(f => (JsonNode)new JsonObject
+        {
+            ["type"] = 18, ["id"] = 1, ["component"] = new JsonObject { ["type"] = 4, ["id"] = 2, ["custom_id"] = f.Id, ["value"] = f.Value },
+        }).ToArray());
+        return form;
+    }
+
+    /// <summary>A page's text and its buttons, without Back; its dropdowns are read with <see cref="Entries"/>.</summary>
+    public static (string Text, List<(string Label, string Id)> Buttons) Read(JsonObject data) => (data["content"]!.GetValue<string>(),
+        Components(data).Where(c => c["type"]!.GetValue<int>() == 2 && c["label"]!.GetValue<string>() != "◀ Back")
+            .Select(b => (b["label"]!.GetValue<string>(), b["custom_id"]!.GetValue<string>())).ToList());
+
+    /// <summary>The entries of one of a page's dropdowns; none when it isn't there.</summary>
+    public static List<(string Label, string Value, bool Picked)> Entries(JsonObject data, string customId) =>
+        Components(data).Where(c => c["custom_id"]?.GetValue<string>() == customId).SelectMany(c => c["options"]!.AsArray())
+            .Select(o => (o!["label"]!.GetValue<string>(), o["value"]!.GetValue<string>(), o["default"]?.GetValue<bool>() ?? false)).ToList();
+
+    static IEnumerable<JsonNode> Components(JsonObject data)
+    {
+        var rows = data["components"] as JsonArray ?? [];
+        Assert.InRange(rows.Count, 0, 5); // Discord's limits
+        Assert.All(rows, r => Assert.InRange(r!["components"]!.AsArray().Count, 1, 5));
+        var all = rows.SelectMany(r => r!["components"]!.AsArray()).OfType<JsonNode>().ToList();
+        Assert.Distinct(all.Select(c => c["custom_id"]!.GetValue<string>()));
+        foreach (var options in all.Select(c => c["options"]).OfType<JsonArray>())
+        {
+            Assert.InRange(options.Count, 1, 25);
+            Assert.Distinct(options.Select(o => o!["value"]!.GetValue<string>()));
+            Assert.All(options, o => Assert.InRange(o!["value"]!.GetValue<string>().Length, 1, 100));
+        }
+        return all;
+    }
 
     public static JsonObject Opt(string name, JsonNode value, bool focused = false)
     {

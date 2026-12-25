@@ -8,7 +8,7 @@ using PinBot.Server.Discord;
 namespace PinBot.Server;
 
 /// <summary>
-/// /pinbot utils frame: a frame around the score display of dot matrix games, on or off for each VPin of a member. The
+/// /pinbot setup (Frame): a frame around the score display of dot matrix games, on or off for each VPin of a member. The
 /// wish is kept with the VPin (cabinet.frame_*) and goes to it with its competitions; the VPin does it between games
 /// and says what became of it with its tables. Who asked gets one direct message then.
 /// </summary>
@@ -24,16 +24,20 @@ public static class Frames
         WHERE c.revoked_at_utc IS NULL AND {Players.OwnerOf("c")} = @userId ORDER BY c.name
         """, new { userId })).ToList();
 
-    public static async Task<IResult> CommandAsync(NpgsqlConnection conn, string userId)
+    /// <summary>Each of the member's VPins in a word or two, for the first page of /pinbot setup.</summary>
+    public static async Task<List<(string Name, string State)>> SummaryAsync(NpgsqlConnection conn, string userId) => (await MineAsync(conn, userId)).Select(v => (v.Name, v switch
     {
-        var (content, buttons) = await ShowAsync(conn, userId);
-        return Interactions.Reply(content, ephemeral: true, components: buttons);
-    }
+        { FrameOn: null } or { FrameState: "off" } => "off",
+        { FrameState: "on" } => "on",
+        { FrameState: null } => v.FrameOn == true ? "being turned on" : "being turned off",
+        { FrameState: FrameReport.Own } => "has a question for you",
+        _ => v.FrameOn == true ? "⚠️ not turned on" : "⚠️ not turned off",
+    })).ToList();
 
-    static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, string userId)
+    public static async Task<(string Content, JsonArray? Buttons)> ShowAsync(NpgsqlConnection conn, string userId)
     {
         var mine = await MineAsync(conn, userId);
-        if (mine.Count == 0) return ("No VPin is linked to you yet: pair yours with `/pinbot pair` first.", null);
+        if (mine.Count == 0) return ("No VPin is linked to you yet: pair yours with `/pinbot setup` first.", null);
         var sb = new StringBuilder("A frame around the score display of games with a dot matrix, in Visual Pinball. Other games look as before.\n");
         var buttons = new List<JsonNode>();
         foreach (var v in mine)
@@ -41,21 +45,20 @@ public static class Frames
             sb.AppendLine(Line(v));
             if (v is { FrameOn: true, FrameState: FrameReport.Own })
             {
-                if (buttons.Count < 24) buttons.AddRange(Ask(v, mine.Count > 1));
+                if (buttons.Count < SetupCard.MaxButtons - 1) buttons.AddRange(Ask(v, mine.Count > 1));
                 continue;
             }
             foreach (var on in new[] { true, false })
             {
                 // what it already is, or is about to be, needs no button
                 bool settled = v.FrameState is null or "on" or "off";
-                if (buttons.Count >= 25 || (settled && (v.FrameOn ?? false) == on && (v.FrameState is null || v.FrameState == (on ? "on" : "off")))) continue;
+                if (buttons.Count >= SetupCard.MaxButtons || (settled && (v.FrameOn ?? false) == on && (v.FrameState is null || v.FrameState == (on ? "on" : "off")))) continue;
                 var label = on ? "On" : "Off";
                 buttons.Add(new JsonObject { ["type"] = 2, ["style"] = on ? 1 : 2, ["label"] = TableUpdatePublisher.Trim(mine.Count == 1 ? label : $"{label}: {v.Name}", 80),
                     ["custom_id"] = $"{Prefix}{(on ? "on" : "off")}:{v.Id}" });
             }
         }
-        return (TableUpdatePublisher.Trim(sb.ToString().TrimEnd(), 2000), buttons.Count == 0 ? null
-            : new JsonArray(buttons.Chunk(5).Select(five => (JsonNode)new JsonObject { ["type"] = 1, ["components"] = new JsonArray(five) }).ToArray()));
+        return (TableUpdatePublisher.Trim(sb.ToString().TrimEnd(), 2000), buttons.Count == 0 ? null : SetupCard.Rows(buttons));
     }
 
     /// <summary>The VPin has a frame of the member's own: PinBot's in its place, or not.</summary>
@@ -77,7 +80,7 @@ public static class Frames
     }
 
     /// <summary>A button, for a VPin of the one who pressed it. The answer is how things stand then.</summary>
-    public static async Task<IResult> ButtonAsync(NpgsqlConnection conn, string id, string userId, CompetitionChanges changes)
+    public static async Task<(string Content, JsonArray? Buttons)> ButtonAsync(NpgsqlConnection conn, string id, string userId, CompetitionChanges changes)
     {
         // the ids follow the clock (in microseconds), so they are new to the VPin also after this database was put back
         // from a backup. A second press of the same button changes nothing. "Keep mine" is off already, with nothing to tell;
@@ -91,8 +94,7 @@ public static class Frames
                   AND (NOT (@replace OR @keep) OR (c.frame_on AND c.frame_state = 'own'))
                 """, new { on = what is "on" or "replace", replace = what == "replace", keep = what == "keep", userId, cabinet }) > 0)
             changes.Notify(); // wakes the VPin's waiting connection
-        var (text, buttons) = await ShowAsync(conn, userId);
-        return Interactions.Update(text, buttons);
+        return await ShowAsync(conn, userId);
     }
 
     // ---------------- the VPin's side ----------------
@@ -118,7 +120,7 @@ public static class Frames
         {
             var text = v.FrameState switch
             {
-                "on" => $"🖼️ **{Interactions.Md(v.Name)}** now has a frame around the score display of its dot matrix games. Turn it off again with `/pinbot utils frame`.",
+                "on" => $"🖼️ **{Interactions.Md(v.Name)}** now has a frame around the score display of its dot matrix games. Turn it off again with `/pinbot setup`, under **Frame**.",
                 "off" => $"**{Interactions.Md(v.Name)}** no longer has the frame around its score display.",
                 _ => Line(v),
             };

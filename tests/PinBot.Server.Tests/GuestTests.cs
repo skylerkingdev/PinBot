@@ -93,15 +93,12 @@ public class AdminCommandTests
     }
 
     [Fact]
-    public void The_tools_for_a_VPin_are_together_under_utils()
+    public void Discord_lists_six_commands_for_members()
     {
+        // every command and subcommand is a line of its own in Discord: a new part of a VPin's setup is a button on /pinbot setup
         var options = Interactions.CommandDefinitions().Single(c => c!["name"]!.GetValue<string>() == "pinbot")!["options"]!.AsArray();
-        var utils = options.Single(o => o!["name"]!.GetValue<string>() == "utils")!;
-        Assert.Equal(2, utils["type"]!.GetValue<int>()); // a group
-        string[] tools = [.. utils["options"]!.AsArray().Select(o => o!["name"]!.GetValue<string>())];
-        Assert.Equal(["library", "volume", "frame", "vpx", "updates"], tools);
-        Assert.All(utils["options"]!.AsArray(), o => Assert.Equal(1, o!["type"]!.GetValue<int>()));
-        Assert.DoesNotContain(options, o => tools.Contains(o!["name"]!.GetValue<string>())); // in one place only
+        Assert.Equal(["start", "status", "games", "guest", "end", "setup"], options.Select(o => o!["name"]!.GetValue<string>()));
+        Assert.All(options, o => Assert.Equal(1, o!["type"]!.GetValue<int>()));
     }
 
     /// <summary>Channels are set from Discord, apply to new competitions at once, and survive a restart.</summary>

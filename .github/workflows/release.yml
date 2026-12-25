@@ -142,7 +142,7 @@ jobs:
             fi
             echo '## Install'
             echo
-            echo '- **VPin owners:** run `/pinbot pair` in your Discord server, or download `pinbot.exe` below. Connected VPins update themselves.'
+            echo '- **VPin owners:** run `/pinbot setup` in your Discord server, or download `pinbot.exe` below. Connected VPins update themselves.'
             echo "- **New server:** download \`pinbot-deploy.zip\` and follow the [setup guide](https://github.com/$REPO/blob/master/docs/DEPLOY-NAS.md)."
             echo '- **Existing servers** install this release by themselves 48 hours after it is published.'
             echo

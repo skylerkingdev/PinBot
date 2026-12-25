@@ -70,14 +70,9 @@ that setting then follows the curator again until you change it.
 
 ## Settings
 
-`/pinbot utils updates` (only you see the reply) shows your three settings and your recent changes with what became of each.
-Change them with:
-
-```
-/pinbot utils updates share:<ask|always|never>   tables you install or update
-/pinbot utils updates povs:<ask|always|never>    views, options and volume you change
-/pinbot utils updates fixes:<ask|always|never>   scripts you change
-```
+`/pinbot setup`, then **Sharing** (only you see it), shows your recent changes with what became of each. Three dropdowns set
+what happens with the tables you install or update, the views, options and volume you change, and the scripts you
+change: ask me each time, always share, or never.
 
 It also lets you correct the VPS links of a post you already shared: pick the post, then the right entries.
 

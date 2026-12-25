@@ -3,7 +3,7 @@ using PinBot.Contracts;
 
 namespace PinBot.Agent.Tests;
 
-/// <summary>/pinbot utils frame on the VPin: what is written, what is left alone, and when.</summary>
+/// <summary>/pinbot setup (Frame) on the VPin: what is written, what is left alone, and when.</summary>
 public sealed partial class GameTests
 {
     const string Dots = "- ScoreView\n\tWidth: 128\n\tHeight: 32\n\tFit: Contain\n\n\tVisuals:\n\t\t- DMD:\n\t\t\tRect: [0,0,128,32]\n\t\t\tStyle: Auto\n\t\t\tSize: [128, 32]\n" +

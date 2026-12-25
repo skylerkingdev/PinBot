@@ -7,15 +7,12 @@ using static PinBot.Server.Tests.DiscordRequests;
 
 namespace PinBot.Server.Tests;
 
-/// <summary>/pinbot utils volume: what the member is told, and what their VPins and an automatic follower's are sent.</summary>
+/// <summary>/pinbot setup (Volume): what the member is told, and what their VPins and an automatic follower's are sent.</summary>
 public class VolumeTests
 {
     static async Task<string> Say(TestServer s, string user, string level, string? table = null)
     {
-        var options = new JsonArray(Opt("level", level));
-        if (table is not null) options.Add(Opt("table", table));
-        var data = await AskAsync(s, Command("utils volume", options, userId: user));
-        Assert.True(IsEphemeral(data));
+        var data = await AskAsync(s, table is null ? Form("setup:volume:all", user, ("level", level)) : Form("setup:volume:one", user, ("table", table), ("level", level)));
         return data["content"]!.GetValue<string>();
     }
 
@@ -62,7 +59,7 @@ public class VolumeTests
 
         Assert.Contains("own volume from now on", await Say(s, "u1", "OFF"));
         Assert.Null((await Poll(cab)).Level);
-        Assert.Contains("asked each time", (await AskAsync(s, Command("utils updates", userId: "u1")))["content"]!.GetValue<string>()); // their other choices are as before
+        Assert.Equal("ask", Entries(await AskAsync(s, Press("setup:sharing", "u1")), "setup:share:table").Single(e => e.Picked).Value); // their other choices are as before
     }
 
     [Fact]
@@ -71,15 +68,21 @@ public class VolumeTests
         await using var s = await TestServer.StartWithDiscordAsync();
         var (id, cab, _) = await s.PairCabinetAsync("Garage", Table("Attack from Mars", "afm_113b", true), Table("The Addams Family", "taf_l7", true), Table("Black Knight 2000", "bk2k_l4", false));
         await OwnAsync(s, id, "u1");
-        async Task<string[]> Choices(string typed, string user) =>
-            (await AskAsync(s, Command("utils volume", [Opt("table", typed, focused: true)], userId: user, type: 4)))["choices"]!.AsArray().Select(c => c!["value"]!.GetValue<string>()).ToArray();
-        Assert.Equal(["Attack from Mars", "The Addams Family"], await Choices("", "u1"));
-        Assert.Equal(["The Addams Family"], await Choices("addams", "u1"));
-        Assert.Empty(await Choices("", "u2"));
-
-        Assert.Contains("from the list", await Say(s, "u1", "30", "No such table"));
+        // part of a name is enough; one that fits several is asked back with those, and nothing is set yet
+        var several = await AskAsync(s, Form("setup:volume:one", "u1", ("table", "a"), ("level", "35")));
+        Assert.Equal(["Attack from Mars", "The Addams Family"], Entries(several, "setup:volume:pick:35").Select(e => e.Value));
+        Assert.Empty((await Poll(cab)).Changes);
+        Assert.Contains("**The Addams Family** gets volume **35**", (await AskAsync(s, Press("setup:volume:pick:35", "u1", "The Addams Family")))["content"]!.GetValue<string>());
+        Assert.Contains("**The Addams Family** gets volume **25**", await Say(s, "u1", "25", "addams"));
+        await SqlAsync(s, "DELETE FROM volume_change");
+        Assert.Contains("No VPin is linked", await Say(s, "u2", "30", "addams"));
+        // "k" is in Attack from Mars and in Black Knight 2000, which can't be set: asked too, it may be the other one that was meant
+        var mixed = await AskAsync(s, Form("setup:volume:one", "u1", ("table", "k"), ("level", "35")));
+        Assert.Equal("Attack from Mars", Assert.Single(Entries(mixed, "setup:volume:pick:35")).Value);
+        Assert.Contains("1 more table with that in the name can't be set", mixed["content"]!.GetValue<string>());
+        Assert.Contains("None of your tables", await Say(s, "u1", "30", "No such table"));
         Assert.Contains("can't set the volume", await Say(s, "u1", "30", "Black Knight 2000"));
-        Assert.Contains("for all new tables", await Say(s, "u1", "off", "Attack from Mars"));
+        Assert.Contains("from **0** to **100**", await Say(s, "u1", "off", "Attack from Mars"));
         Assert.Empty((await Poll(cab)).Changes);
 
         await Say(s, "u1", "20", "attack from mars");
@@ -174,13 +177,13 @@ public class VolumeTests
         await Say(s, "u1", "70");
         Assert.Null((await Poll(cab)).Level); // not following
 
-        async Task<string> Follow(string how) => (await AskAsync(s, Command("utils library", [Opt("follow", how)], userId: "u2")))["content"]!.GetValue<string>();
-        Assert.DoesNotContain("/pinbot utils volume", await Follow("auto"));
+        async Task<string> Follow(string how) => (await AskAsync(s, Press("setup:follow", "u2", how)))["content"]!.GetValue<string>();
+        Assert.DoesNotContain("**Volume**", await Follow("auto"));
         var got = await Poll(cab);
         Assert.Equal(70, got.Level);
         Assert.Empty(got.Changes);
 
-        Assert.Contains("`/pinbot utils volume`", await Follow("manual"));
+        Assert.Contains("under **Volume**", await Follow("manual"));
         Assert.Null((await Poll(cab)).Level);
 
         await Follow("auto");

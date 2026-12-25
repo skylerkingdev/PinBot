@@ -792,13 +792,13 @@ public sealed partial class SessionWatcher(
     readonly Lock _volumeLock = new();
 
     /// <summary>
-    /// What the member asked for with /pinbot utils volume: the volume of score files made from now on, and the tables here
+    /// What the member asked for with /pinbot setup (Volume): the volume of score files made from now on, and the tables here
     /// to set once. Saved together with which changes these were, before the server is told, so that a change is noted
     /// exactly once however PinBot ends. From the waiting connection and the main loop.
     /// </summary>
     void NoteVolume(VolumeSettings? asked)
     {
-        if (asked is null || sync is null) return; // a server from before /pinbot utils volume
+        if (asked is null || sync is null) return; // a server from before /pinbot setup (Volume)
         lock (_volumeLock)
         {
             var changes = asked.Changes.Where(c => c.Id > sync.VolumeTaken).OrderBy(c => c.Id).ToList();
