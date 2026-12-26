@@ -511,13 +511,15 @@ public class DiscordMembersAndLeaderboardTests
         Assert.Equal("Blake (MAK)", Players.Shown(Row("Blake | [BLK,MAK]", "MAK")));
         Assert.Equal("MAK", Players.Shown(Row("MAK", "MAK")));     // no longer a member: known by the initials alone
         Assert.Equal("[MAK]", Players.Shown(Row("[MAK]", "MAK"))); // a nickname that is only the tag
+        Assert.Equal("[BLK,MAK] (MAK)", Players.Shown(Row("[BLK,MAK]", "MAK")));
         Assert.Equal("Alex (JB's guest ABC)", Players.Shown(Row("Alex (JB's guest ABC)", "ABC", "guest:222:ABC")));
 
-        // a mention shows the nickname with its tag: only several initials leave open whose score it is
+        // a mention shows the nickname with its tag: the initials follow unless that says it already
         var pings = new List<string>();
         Assert.Equal("<@111> (MAK)", LeaderboardPublisher.Named(Row("Blake | [BLK,MAK]", "MAK"), mention: true, pings));
         Assert.Equal("<@111>", LeaderboardPublisher.Named(Row("Tehchoculator | [EWK]", "EWK"), mention: true, pings));
-        Assert.Equal(["111", "111"], pings);
+        Assert.Equal("<@111> (EWK)", LeaderboardPublisher.Named(Row("Tehchoculator | [TCH]", "EWK"), mention: true, pings)); // changed since
+        Assert.Equal(["111", "111", "111"], pings);
     }
 
     [Fact]

@@ -306,8 +306,8 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         }
         if (!mention || !r.DiscordUserId.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.Shown(r))}**";
         pings.Add(r.DiscordUserId);
-        // Discord shows the nickname with its tag; only a tag with several initials leaves open which were entered
-        return Players.ParseTag(r.DisplayName).Count > 1 ? $"<@{r.DiscordUserId}> ({Interactions.Md(r.Initials)})" : $"<@{r.DiscordUserId}>";
+        // Discord shows the nickname with its tag: enough when that tag is just the initials that were entered
+        return Players.ParseTag(r.DisplayName) is [var only] && only == r.Initials ? $"<@{r.DiscordUserId}>" : $"<@{r.DiscordUserId}> ({Interactions.Md(r.Initials)})";
     }
 
     internal static string Ordinal(int n) => n + ((n % 100) is 11 or 12 or 13 ? "th" : (n % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" });

@@ -42,7 +42,7 @@ public static partial class Players
     public static string Shown(LeaderboardRow r)
     {
         var name = StripTag(r.DisplayName);
-        return GuestHost(r.DiscordUserId) != null || Regex.IsMatch(name, $@"(?<![A-Za-z0-9]){Regex.Escape(r.Initials)}\]?$") ? name : $"{name} ({r.Initials})";
+        return GuestHost(r.DiscordUserId) != null || name == $"[{r.Initials}]" || Regex.IsMatch(name, $@"(?<![A-Za-z0-9]){Regex.Escape(r.Initials)}$") ? name : $"{name} ({r.Initials})";
     }
 
     /// <summary>
