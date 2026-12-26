@@ -176,7 +176,7 @@ public static class Competitions
             var rows = await LeaderboardAsync(conn, c.Id);
             var over = c.EffectiveEndUtc <= now - grace;
             if (over && rows.Count == 0) continue;
-            Standing Row(LeaderboardRow r) => new(r.Rank, Players.StripTag(r.DisplayName), r.Score);
+            Standing Row(LeaderboardRow r) => new(r.Rank, Players.Shown(r), r.Score);
             var me = rows.FirstOrDefault(r => r.DiscordUserId == owner);
             (over ? ended : current).Add(new AgentCompetition(c.Id, c.CanonicalGameId, c.Title, its, c.StartsAtUtc, c.EffectiveEndUtc, c.Status(now, grace),
                 new Standings(c.Kind == "weekly", Challenges.IsStarter(c, owner), rows.Count, rows.Take(5).Select(Row).ToList(), me is null ? null : Row(me))));

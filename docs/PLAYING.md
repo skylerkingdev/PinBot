@@ -12,6 +12,8 @@ on the machine when you get a high score. Nobody registers or joins a competitio
   soon as PinBot notices, so one of you can change.
 - A score entered before you added the initials to your nickname still counts once you add them, as long as the
   competition hasn't finished. PinBot reads nicknames every 10 minutes.
+- Leaderboards show your name with the initials you entered, e.g. `Name (ABC)`. Your initials count for you on anyone's
+  VPin.
 - Playing with a friend who isn't on Discord? `/pinbot guest initials:XYZ` makes scores entered as XYZ count for your
   guest for 24 hours (run it again to extend), including games they already played. You can host up to 5 guests.
 

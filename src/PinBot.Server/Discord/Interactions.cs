@@ -446,7 +446,7 @@ public static class Interactions
         foreach (var c in comps)
         {
             var top = (await Competitions.LeaderboardAsync(conn, c.Id)).FirstOrDefault();
-            var leader = top is null ? "no scores yet" : $"leader **{Md(Players.StripTag(top.DisplayName))}** {top.Score:N0}";
+            var leader = top is null ? "no scores yet" : $"leader **{Md(Players.Shown(top))}** {top.Score:N0}";
             var state = c.Status(now, options.UploadGrace) switch
             {
                 "active" => $"ends {Ts(c.EffectiveEndUtc, "R")}",

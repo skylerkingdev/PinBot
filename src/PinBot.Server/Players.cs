@@ -35,6 +35,17 @@ public static partial class Players
     }
 
     /// <summary>
+    /// A leaderboard player as shown: the name with the initials the score was entered with, "Alex (SKY)", so people who
+    /// share a VPin or a nickname see who played. A name that ends in the initials ("JB's guest ABC", a player who left)
+    /// is left as it is.
+    /// </summary>
+    public static string Shown(LeaderboardRow r)
+    {
+        var name = StripTag(r.DisplayName);
+        return GuestHost(r.DiscordUserId) != null || name == $"[{r.Initials}]" || Regex.IsMatch(name, $@"(?<![A-Za-z0-9]){Regex.Escape(r.Initials)}$") ? name : $"{name} ({r.Initials})";
+    }
+
+    /// <summary>
     /// SQL for a cabinet's owner (Discord user id): the member who paired it; for a cabinet paired before Discord
     /// pairing, the member with the most accepted scores on it (in practice its owner; never a guest).
     /// </summary>

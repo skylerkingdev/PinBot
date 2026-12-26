@@ -104,7 +104,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     public static JsonObject LastCallNotice(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, string link = "")
     {
         var leader = rows.FirstOrDefault() is { } top
-            ? $"Leader: **{Interactions.Md(Players.StripTag(top.DisplayName))}** {top.Score.ToString("N0", CultureInfo.InvariantCulture)}."
+            ? $"Leader: **{Interactions.Md(Players.Shown(top))}** {top.Score.ToString("N0", CultureInfo.InvariantCulture)}."
             : "No scores yet.";
         return new JsonObject
         {
@@ -304,9 +304,10 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
             return Players.GuestName(r.DisplayName) is { } name
                 ? $"**{Interactions.Md(name)}** (<@{host}>'s guest {initials})" : $"<@{host}>'s guest **{initials}**";
         }
-        if (!mention || !r.DiscordUserId.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.StripTag(r.DisplayName))}**";
+        if (!mention || !r.DiscordUserId.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.Shown(r))}**";
         pings.Add(r.DiscordUserId);
-        return $"<@{r.DiscordUserId}>";
+        // Discord shows the nickname with its tag: enough when that tag is just the initials that were entered
+        return Players.ParseTag(r.DisplayName) is [var only] && only == r.Initials ? $"<@{r.DiscordUserId}>" : $"<@{r.DiscordUserId}> ({Interactions.Md(r.Initials)})";
     }
 
     internal static string Ordinal(int n) => n + ((n % 100) is 11 or 12 or 13 ? "th" : (n % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" });
@@ -383,7 +384,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         foreach (var r in rows)
         {
             var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => $"`{r.Rank,2}.`" };
-            var line = $"{medal} **{Interactions.Md(Players.StripTag(r.DisplayName))}**: {r.Score.ToString("N0", CultureInfo.InvariantCulture)}";
+            var line = $"{medal} **{Interactions.Md(Players.Shown(r))}**: {r.Score.ToString("N0", CultureInfo.InvariantCulture)}";
             if (sb.Length + line.Length > Limit) break;
             sb.AppendLine(line);
             shown++;
