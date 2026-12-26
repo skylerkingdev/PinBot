@@ -6,7 +6,7 @@ namespace PinBot.Server.Discord;
 
 /// <summary>
 /// Refreshes the initials map from Discord nicknames (needs the Server Members intent), then lets scores that arrived
-/// before their player's tag existed count, if exactly one member now claims those initials and the competition is open.
+/// before their player's tag existed count for them, if exactly one member now claims those initials and the competition is open.
 /// </summary>
 public sealed class MemberSync(Db db, IDiscordApi api, DiscordOptions discord, ServerOptions options, TimeProvider clock,
     LeaderboardPublisher publisher, ILogger<MemberSync> log)
@@ -80,23 +80,27 @@ public sealed class MemberSync(Db db, IDiscordApi api, DiscordOptions discord, S
         ["allowed_mentions"] = DiscordMessages.NoPings(),
     };
 
+    /// <summary>
+    /// Scores held for want of a player count once there is one; a guest's score becomes the member's who puts those
+    /// initials in their tag. A member's score never moves, nor does a guest's to another guest.
+    /// </summary>
     /// <param name="initials">only results entered with these initials (a new guest), so a Discord command stays quick</param>
     internal static async Task<int> ReresolveAsync(NpgsqlConnection conn, DateTime now, TimeSpan grace, string? initials = null)
     {
-        var pending = await conn.QueryAsync<(Guid EventId, string Initials, DateTime Exited)>("""
-            SELECT r.event_id, r.initials, r.session_exited_at_utc FROM result r JOIN competition c ON c.id = r.competition_id
-            WHERE r.status = 'unattributed' AND c.cancelled_at_utc IS NULL
+        var pending = await conn.QueryAsync<(Guid EventId, string Cabinet, string Initials, DateTime Exited, string? Was)>("""
+            SELECT r.event_id, r.cabinet_id, r.initials, r.session_exited_at_utc, r.discord_user_id FROM result r JOIN competition c ON c.id = r.competition_id
+            WHERE (r.status = 'unattributed' OR r.status = 'accepted' AND r.discord_user_id LIKE 'guest:%') AND c.cancelled_at_utc IS NULL
               AND LEAST(c.ends_at_utc, COALESCE(c.ended_early_at_utc, c.ends_at_utc)) + @grace > @now
               AND (@initials::text IS NULL OR r.initials = @initials)
             """, new { now, grace, initials });
         int changed = 0;
-        foreach (var (eventId, entered, exited) in pending)
+        foreach (var (eventId, cabinet, entered, exited, was) in pending)
         {
-            var (userId, _) = await Players.ResolveAsync(conn, entered, DateTime.SpecifyKind(exited, DateTimeKind.Utc));
-            if (userId is null) continue;
+            var (userId, _) = await Players.ResolveAsync(conn, cabinet, entered, DateTime.SpecifyKind(exited, DateTimeKind.Utc));
+            if (userId is null || was != null && Players.GuestHost(userId) != null) continue;
             changed += await conn.ExecuteAsync(
-                "UPDATE result SET status = 'accepted', discord_user_id = @userId, reason = NULL WHERE event_id = @eventId AND status = 'unattributed'",
-                new { userId, eventId });
+                "UPDATE result SET status = 'accepted', discord_user_id = @userId, reason = NULL WHERE event_id = @eventId AND discord_user_id IS NOT DISTINCT FROM @was",
+                new { userId, eventId, was });
         }
         return changed;
     }

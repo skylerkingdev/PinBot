@@ -44,14 +44,15 @@ answers `{"status":"ok","release":<release number or null>}` once the server is 
   - the session exited at or after the start and strictly before the (possibly early) end;
   - it arrived before the end plus the delivery window;
   - its ROM belongs to the competition's game, and the sending VPin lists a table with that ROM;
-  - its initials match exactly one member, or a guest registered with `/pinbot guest`.
+  - its initials match exactly one member (on any VPin) or a guest registered with `/pinbot guest`; initials nobody has
 
-  Unknown or ambiguous initials are stored as `unattributed` and counted later if exactly one member or guest claims
-  them before the competition is final.
+  Ambiguous initials, and unknown ones on a VPin without a known owner, are stored as `unattributed` and counted later
+  if exactly one member or guest claims them before the competition is final.
 - **Exactly once:** results deduplicate on `eventId`. A replay returns the original outcome; an id reused with
   different content is rejected.
-- **Accepted scores keep their member.** A later nickname change does not move them.
-- **Leaderboard:** best accepted score per member. Ties share a rank (1, 1, 3).
+- **Accepted scores keep their member.** A later nickname change does not move them. A guest's score moves to the member
+  who puts those initials in their nickname before the competition is final.
+- **Leaderboard:** best accepted score per member or guest, with the initials it was entered with. Ties share a rank (1, 1, 3).
 - **Status is computed from the clock** (`scheduled`, `active`, `finalizing`, `complete`, `cancelled`). No scheduler is
   needed for deadlines.
 

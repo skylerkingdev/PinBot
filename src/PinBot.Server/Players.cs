@@ -10,7 +10,7 @@ public sealed record MemberMapReport(int Members, int Tagged, IReadOnlyDictionar
 
 /// <summary>
 /// Player identity is the Discord user id; initials only route a ROM entry to exactly one member.
-/// Unknown or ambiguous initials are never guessed.
+/// Ambiguous initials are never guessed; unknown ones are somebody playing on the VPin they were entered on.
 /// </summary>
 public static partial class Players
 {
@@ -32,6 +32,17 @@ public static partial class Players
     {
         var stripped = TagList().Replace(displayName, "").Trim().TrimEnd('|', '-', '·', ':').Trim();
         return stripped.Length > 0 ? stripped : displayName;
+    }
+
+    /// <summary>
+    /// A leaderboard player as shown: the name with the initials the score was entered with, "Alex (SKY)", so members who
+    /// share a VPin or a nickname see who played. Somebody without a tag of their own goes by the owner of the VPin they
+    /// played on. A name that ends in the initials ("JB's guest ABC", a name PinBot no longer knows) is left as it is.
+    /// </summary>
+    public static string Shown(LeaderboardRow r)
+    {
+        var name = StripTag(r.DisplayName);
+        return Regex.IsMatch(name, $@"(?<![A-Za-z0-9]){Regex.Escape(r.Initials)}[\])]?$") ? name : $"{name} ({r.Initials})";
     }
 
     /// <summary>
@@ -109,10 +120,11 @@ public static partial class Players
     }
 
     /// <summary>
-    /// Exactly one member claims these initials -> that member; none -> a guest using them when the game was played
-    /// (<paramref name="playedAtUtc"/>), if any; several members -> null with a reason.
+    /// Exactly one member claims these initials -> that member, on whichever VPin they played; none -> a guest using them
+    /// when the game was played (<paramref name="playedAtUtc"/>), else a guest of the owner of the VPin; several members,
+    /// or no known owner -> null with a reason.
     /// </summary>
-    public static async Task<(string? DiscordUserId, string? Reason)> ResolveAsync(NpgsqlConnection conn, string initials, DateTime playedAtUtc, NpgsqlTransaction? tx = null)
+    public static async Task<(string? DiscordUserId, string? Reason)> ResolveAsync(NpgsqlConnection conn, string cabinetId, string initials, DateTime playedAtUtc, NpgsqlTransaction? tx = null)
     {
         var normalized = NormalizeInitials(initials);
         var ids = (await conn.QueryAsync<string>(
@@ -121,6 +133,9 @@ public static partial class Players
                 "SELECT id FROM guest WHERE initials = @normalized AND expires_at_utc > @playedAtUtc ORDER BY expires_at_utc DESC LIMIT 1",
                 new { normalized, playedAtUtc }, tx) is { } guest)
             return (guest, null);
+        if (ids.Count == 0 && await conn.ExecuteScalarAsync<string?>(
+                $"SELECT {OwnerOf("c")} FROM cabinet c WHERE c.id = @cabinetId", new { cabinetId }, tx) is { } owner)
+            return (GuestId(owner, normalized), null);
         return ids.Count switch
         {
             1 => (ids[0], null),
@@ -134,9 +149,12 @@ public static partial class Players
 
     /// <summary>The host's Discord id of a guest player id, or null for a member.</summary>
     public static string? GuestHost(string playerId) =>
-        playerId.StartsWith("guest:", StringComparison.Ordinal) && playerId.Split(':') is [_, var host, _] ? host : null;
+        playerId.StartsWith("guest:", StringComparison.Ordinal) && playerId.Split(':', 3) is [_, var host, _] ? host : null;
 
-    public static string GuestInitials(string playerId) => playerId[(playerId.LastIndexOf(':') + 1)..];
+    public static string GuestInitials(string playerId) => playerId.Split(':', 3)[2];
+
+    /// <summary>A guest added with /pinbot guest ("JB's guest ABC"), not just somebody who played on a member's VPin.</summary>
+    public static bool IsRegisteredGuest(LeaderboardRow r) => GuestHost(r.DiscordUserId) != null && r.DisplayName.Contains("'s guest ", StringComparison.Ordinal);
 
     /// <summary>The name given for a guest ("Alex (JB's guest ABC)" -> "Alex"), or null when none was given.</summary>
     public static string? GuestName(string displayName) =>

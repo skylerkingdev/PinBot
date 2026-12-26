@@ -63,6 +63,48 @@ public class GuestTests
         Assert.Contains("Until", (await Guest(s, "ABC"))["content"]!.GetValue<string>()); // the same host extends
     }
 
+    /// <summary>
+    /// A shared VPin needs no setup: initials nobody claims count under its owner's name, a member's own count for that
+    /// member there too, and a guest who puts the initials in a nickname takes their score along.
+    /// </summary>
+    [Fact]
+    public async Task Anyone_on_a_members_VPin_scores_under_the_owners_name_and_members_keep_their_own()
+    {
+        var (s, cab, comp) = await SetupAsync();
+        await using var _ = s;
+        Assert.Equal(1, await s.CountAsync("WITH u AS (UPDATE cabinet SET paired_by = '222', paired_by_name = 'JB | [JBJ]' RETURNING 1) SELECT count(*) FROM u"));
+        var publisher = s.Service<LeaderboardPublisher>();
+        await publisher.RunOnceAsync();
+        string Card() => FakeDiscord.Body(Assert.Single(s.Discord!.Cards));
+        List<System.Text.Json.Nodes.JsonObject> Notices() => s.Discord!.Messages.Values.Where(m => m.Message["embeds"] is null).Select(m => m.Message).ToList();
+
+        var o = await TestServer.SubmitAsync(cab, s.Event(comp, "EWK", 300), s.Event(comp, "JBJ", 200), s.Event(comp, "SKY", 100));
+        Assert.All(o, x => Assert.Equal(ResultStatus.Accepted, x.Status));
+        Assert.Equal(["guest:222:EWK", "222", "111"], (await s.LeaderboardAsync(comp)).Select(r => r.DiscordUserId));
+        await publisher.RunOnceAsync();
+        Assert.Contains("🥇 **JB (EWK)**: 300", Card());
+        Assert.Contains("🥈 **JB (JBJ)**: 200", Card());
+        Assert.Contains("🥉 **Alex (SKY)**: 100", Card()); // playing on JB's VPin
+        Assert.All(Notices(), n => Assert.Empty(n["allowed_mentions"]!["users"]!.AsArray())); // JB is not pinged for what happens at home
+
+        // passed: the owner is told whose score it was
+        await TestServer.SubmitAsync(cab, s.Event(comp, "SKY", 400));
+        await publisher.RunOnceAsync();
+        Assert.Contains("**Alex (SKY)** takes the lead", Notices()[^1]["content"]!.GetValue<string>());
+        Assert.Contains("passing <@222> (EWK), <@222>.", Notices()[^1]["content"]!.GetValue<string>());
+
+        // naming the guest from another member's account does not take the score away from JB's VPin
+        await Guest(s, "EWK", user: "111", nick: "Alex | [SKY]", name: "Eve");
+        Assert.Contains("guest:222:EWK", (await s.LeaderboardAsync(comp)).Select(r => r.DiscordUserId));
+
+        // the guest joins Discord: the score is theirs
+        s.Discord!.Members = [new("111", "Alex | [SKY]", false), new("222", "JB | [JBJ]", false), new("333", "Eve | [EWK]", false)];
+        await s.Service<MemberSync>().RunOnceAsync();
+        Assert.Equal(["111", "333", "222"], (await s.LeaderboardAsync(comp)).Select(r => r.DiscordUserId));
+        await publisher.RunOnceAsync();
+        Assert.Contains("🥈 **Eve (EWK)**: 300", Card());
+    }
+
     /// <summary>Initials two members use count for nobody: the nickname sync tells both right away, once; others hear nothing.</summary>
     [Fact]
     public async Task Members_sharing_initials_are_told_privately_as_soon_as_the_sync_sees_it()

@@ -104,7 +104,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     public static JsonObject LastCallNotice(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, string link = "")
     {
         var leader = rows.FirstOrDefault() is { } top
-            ? $"Leader: **{Interactions.Md(Players.StripTag(top.DisplayName))}** {top.Score.ToString("N0", CultureInfo.InvariantCulture)}."
+            ? $"Leader: **{Interactions.Md(Players.Shown(top))}** {top.Score.ToString("N0", CultureInfo.InvariantCulture)}."
             : "No scores yet.";
         return new JsonObject
         {
@@ -264,9 +264,9 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
             var passed = rows.Where(o => o.DiscordUserId != p.DiscordUserId && o.Score < p.Score
                                          && before.TryGetValue(o.DiscordUserId, out var oOld) && (!hadScore || oOld > pOld)).ToList();
             var soleFirst = rows.All(o => o.DiscordUserId == p.DiscordUserId || o.Score < p.Score);
-            // the overtaken are mentioned; the one who moved is named, except a guest, whose host hears about it
+            // the overtaken are mentioned; the one who moved is named, except a guest named with /pinbot guest, whose host hears about it
             var pings = new List<string>();
-            var who = Named(p, mention: Players.GuestHost(p.DiscordUserId) != null, pings);
+            var who = Named(p, mention: Players.IsRegisteredGuest(p), pings);
             var names = string.Join(", ", passed.Select(o => Named(o, mention: true, pings)));
             var passing = passed.Count > 0 ? $", passing {names}." : ".";
             var score = $"**{p.Score.ToString("N0", CultureInfo.InvariantCulture)}**";
@@ -292,21 +292,23 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// <summary>
     /// A player in a message. A member: mentioned when <paramref name="mention"/> (Discord ids are numeric; anything else,
     /// e.g. a member set through the admin API, is named), else named. A guest: by initials with their host, who is mentioned
-    /// when <paramref name="mention"/> ("@JB's guest **ABC**"): the host knows the guest. Mentioned ids go into <paramref name="pings"/>.
+    /// when <paramref name="mention"/> ("@JB's guest **ABC**", or "@JB (ABC)" for somebody on JB's VPin). Mentioned ids go into <paramref name="pings"/>.
     /// </summary>
     internal static string Named(LeaderboardRow r, bool mention, ICollection<string> pings)
     {
         if (Players.GuestHost(r.DiscordUserId) is { } host)
         {
-            if (!mention || !host.All(char.IsAsciiDigit)) return $"**{Interactions.Md(r.DisplayName)}**";
+            if (!mention || !host.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.Shown(r))}**";
             pings.Add(host);
-            var initials = Players.GuestInitials(r.DiscordUserId);
+            var initials = Interactions.Md(Players.GuestInitials(r.DiscordUserId));
+            if (!Players.IsRegisteredGuest(r)) return $"<@{host}> ({initials})";
             return Players.GuestName(r.DisplayName) is { } name
                 ? $"**{Interactions.Md(name)}** (<@{host}>'s guest {initials})" : $"<@{host}>'s guest **{initials}**";
         }
-        if (!mention || !r.DiscordUserId.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.StripTag(r.DisplayName))}**";
+        if (!mention || !r.DiscordUserId.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.Shown(r))}**";
         pings.Add(r.DiscordUserId);
-        return $"<@{r.DiscordUserId}>";
+        // Discord shows the nickname with its tag; only a tag with several initials leaves open which were entered
+        return Players.ParseTag(r.DisplayName).Count > 1 ? $"<@{r.DiscordUserId}> ({Interactions.Md(r.Initials)})" : $"<@{r.DiscordUserId}>";
     }
 
     internal static string Ordinal(int n) => n + ((n % 100) is 11 or 12 or 13 ? "th" : (n % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" });
@@ -383,7 +385,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         foreach (var r in rows)
         {
             var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => $"`{r.Rank,2}.`" };
-            var line = $"{medal} **{Interactions.Md(Players.StripTag(r.DisplayName))}**: {r.Score.ToString("N0", CultureInfo.InvariantCulture)}";
+            var line = $"{medal} **{Interactions.Md(Players.Shown(r))}**: {r.Score.ToString("N0", CultureInfo.InvariantCulture)}";
             if (sb.Length + line.Length > Limit) break;
             sb.AppendLine(line);
             shown++;

@@ -95,10 +95,10 @@ public class DiscordInteractionTests
         await TestServer.SubmitAsync(friend, s.Event(id, "BOB", 900));
         await TestServer.SubmitAsync(me, s.Event(id, "AVK", 500));
         var here = (await Running(me)).Single(c => c.Id == id).Standings!;
-        Assert.Equal((false, true, 2, new Standing(2, "Avery", 500)), (here.Weekly, here.Mine, here.Players, here.Me));
-        Assert.Equal([new Standing(1, "Bob", 900), new Standing(2, "Avery", 500)], here.Top);
+        Assert.Equal((false, true, 2, new Standing(2, "Avery (AVK)", 500)), (here.Weekly, here.Mine, here.Players, here.Me));
+        Assert.Equal([new Standing(1, "Bob (BOB)", 900), new Standing(2, "Avery (AVK)", 500)], here.Top);
         var there = Assert.Single(await Running(friend)).Standings!;
-        Assert.Equal((false, new Standing(1, "Bob", 900)), (there.Mine, there.Me));
+        Assert.Equal((false, new Standing(1, "Bob (BOB)", 900)), (there.Mine, there.Me));
 
         // someone whose name PinBot no longer knows goes by their initials, never by their Discord id
         await s.SetMembersAsync(("u1", "Avery | [AVK]"));
@@ -130,7 +130,7 @@ public class DiscordInteractionTests
         s.Clock.Advance(TimeSpan.FromHours(1));
         Assert.DoesNotContain(id, (await Told()).Competitions.Select(c => c.Id));
         var over = Assert.Single((await Told()).Ended!);
-        Assert.Equal((id, 2, new Standing(1, "Bob", 900)), (over.Id, over.Standings!.Players, over.Standings.Me));
+        Assert.Equal((id, 2, new Standing(1, "Bob (BOB)", 900)), (over.Id, over.Standings!.Players, over.Standings.Me));
         Assert.True(over.EndsAtUtc <= s.Clock.GetUtcNow().UtcDateTime);
         s.Clock.Advance(TimeSpan.FromDays(1));
         Assert.Empty((await Told()).Ended!);
@@ -394,9 +394,10 @@ public class DiscordMembersAndLeaderboardTests
 
         s.Clock.Advance(TimeSpan.FromHours(1));
         var o = await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 1_033_239_240), s.Event(1, "AVK", 900_000_000));
-        Assert.Equal([ResultStatus.Accepted, ResultStatus.Unattributed], o.Select(x => x.Status)); // bots never claim initials
+        Assert.All(o, x => Assert.Equal(ResultStatus.Accepted, x.Status));
+        Assert.Equal(["u1", "guest:u1:AVK"], (await s.LeaderboardAsync(1)).Select(r => r.DiscordUserId)); // bots never claim initials: somebody on Alex's VPin
 
-        // Avery adds a tag afterwards: the held score counts at the next sync, the competition still being open
+        // Avery adds a tag afterwards: the score becomes theirs at the next sync, the competition still being open
         s.Discord.Members = [.. s.Discord.Members, new("u2", "Avery [AVK]", false)];
         await sync.RunOnceAsync();
         var board = await s.LeaderboardAsync(1);
@@ -405,8 +406,8 @@ public class DiscordMembersAndLeaderboardTests
         var publisher = s.Service<LeaderboardPublisher>();
         await publisher.RunOnceAsync();
         var body = FakeDiscord.Body(Assert.Single(s.Discord.Messages.Values).Message);
-        Assert.Contains("🥇 **Alex**: 1,033,239,240", body);
-        Assert.Contains("🥈 **Avery**: 900,000,000", body);
+        Assert.Contains("🥇 **Alex (SKY)**: 1,033,239,240", body);
+        Assert.Contains("🥈 **Avery (AVK)**: 900,000,000", body);
 
         // Avery leaves: the score stays, under the initials it was played with, and never as a bare Discord id
         s.Discord.Members = [.. s.Discord.Members.Where(m => m.UserId != "u2")];
@@ -435,14 +436,14 @@ public class DiscordMembersAndLeaderboardTests
         s.Clock.Advance(TimeSpan.FromMinutes(10));
         await TestServer.SubmitAsync(cab, s.Event(1, "AVK", 500), s.Event(1, "BOB", 300));
         await publisher.RunOnceAsync(); // first scores: Avery leads, Bob enters second; nobody had a score to be passed
-        Assert.Equal(["👑 **Avery** takes the lead on **Attack from Mars** with **500**.",
-                      "⚡ **Bob** takes **2nd place** on **Attack from Mars** with **300**."], Notices().Select(Text));
+        Assert.Equal(["👑 **Avery (AVK)** takes the lead on **Attack from Mars** with **500**.",
+                      "⚡ **Bob (BOB)** takes **2nd place** on **Attack from Mars** with **300**."], Notices().Select(Text));
         Assert.All(Notices(), n => Assert.Empty(Pinged(n)));
 
         await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 400)); // passes Bob only
         await publisher.RunOnceAsync();
         var passing = Notices()[2];
-        Assert.Equal("⚡ **Alex** takes **2nd place** on **Attack from Mars** with **400**, passing <@333>.", Text(passing));
+        Assert.Equal("⚡ **Alex (SKY)** takes **2nd place** on **Attack from Mars** with **400**, passing <@333>.", Text(passing));
         Assert.Equal(["333"], Pinged(passing));
 
         await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 420)); // better, still second, gap 100 -> 80: quiet
@@ -459,19 +460,19 @@ public class DiscordMembersAndLeaderboardTests
 
         await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 400)); // gap 130 -> 50, at least halved: closes in, nobody pinged
         await publisher.RunOnceAsync();
-        Assert.Equal("📈 **Bob** closes in on **Alex** on **Attack from Mars** with **400** (3rd).", Text(Notices()[3]));
+        Assert.Equal("📈 **Bob (BOB)** closes in on **Alex (SKY)** on **Attack from Mars** with **400** (3rd).", Text(Notices()[3]));
         Assert.Empty(Pinged(Notices()[3]));
 
         await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 900)); // from last to first
         await publisher.RunOnceAsync();
         var lead = Notices()[4];
-        Assert.Equal("👑 **Bob** takes the lead on **Attack from Mars** with **900**, passing <@222>, <@111>.", Text(lead));
+        Assert.Equal("👑 **Bob (BOB)** takes the lead on **Attack from Mars** with **900**, passing <@222>, <@111>.", Text(lead));
         Assert.Equal(["222", "111"], Pinged(lead));
         Assert.Empty(lead["allowed_mentions"]!["parse"]!.AsArray()); // never @everyone or roles
 
         await TestServer.SubmitAsync(cab, s.Event(1, "BOB", 950)); // the leader beats their own top score
         await publisher.RunOnceAsync();
-        Assert.Equal("👑 **Bob** raises the top score on **Attack from Mars** to **950**.", Text(Notices()[5]));
+        Assert.Equal("👑 **Bob (BOB)** raises the top score on **Attack from Mars** to **950**.", Text(Notices()[5]));
         Assert.Empty(Pinged(Notices()[5]));
 
         await publisher.RunOnceAsync(); // nothing new: nothing repeated
@@ -493,7 +494,7 @@ public class DiscordMembersAndLeaderboardTests
         var before = new Dictionary<string, long> { ["1"] = 43_562_480, ["2"] = 4_629_370 };
         var rows = new[] { Row(1, "1", "Skyler", 43_562_480), Row(2, "2", "Bking", 33_564_690) };
         var notice = Assert.Single(LeaderboardPublisher.PassNotices(comp, rows, before));
-        Assert.Equal("📈 **Bking** closes in on **Skyler** on **TAF** with **33,564,690** (2nd).", notice["content"]!.GetValue<string>());
+        Assert.Equal("📈 **Bking (AAA)** closes in on **Skyler (AAA)** on **TAF** with **33,564,690** (2nd).", notice["content"]!.GetValue<string>());
         Assert.Empty(notice["allowed_mentions"]!["users"]!.AsArray());
 
         // Tech, still third, takes the gap to Bking only from 15.0M to 13.8M: quiet
@@ -502,13 +503,31 @@ public class DiscordMembersAndLeaderboardTests
         Assert.Empty(LeaderboardPublisher.PassNotices(comp, rows, before));
     }
 
+    /// <summary>Two people on one nickname are one player: the initials say which of them set the best score.</summary>
+    [Fact]
+    public void Scores_show_the_initials_they_were_entered_with()
+    {
+        static LeaderboardRow Row(string name, string initials, string id = "111") => new(1, id, name, 900, initials, "taf", DateTime.UtcNow);
+        Assert.Equal("Tehchoculator (EWK)", Players.Shown(Row("Tehchoculator | [EWK]", "EWK")));
+        Assert.Equal("Blake (MAK)", Players.Shown(Row("Blake | [BLK,MAK]", "MAK")));
+        Assert.Equal("MAK", Players.Shown(Row("MAK", "MAK")));     // no longer a member: known by the initials alone
+        Assert.Equal("[MAK]", Players.Shown(Row("[MAK]", "MAK"))); // a nickname that is only the tag
+        Assert.Equal("Alex (JB's guest ABC)", Players.Shown(Row("Alex (JB's guest ABC)", "ABC", "guest:222:ABC")));
+
+        // a mention shows the nickname with its tag: only several initials leave open whose score it is
+        var pings = new List<string>();
+        Assert.Equal("<@111> (MAK)", LeaderboardPublisher.Named(Row("Blake | [BLK,MAK]", "MAK"), mention: true, pings));
+        Assert.Equal("<@111>", LeaderboardPublisher.Named(Row("Tehchoculator | [EWK]", "EWK"), mention: true, pings));
+        Assert.Equal(["111", "111"], pings);
+    }
+
     [Fact]
     public void Card_lists_every_participant_and_places_read_naturally()
     {
         var comp = new CompetitionRow { Id = 1, Title = "AFM", Kind = "oneoff", CreatedBy = "1", StartsAtUtc = DateTime.UtcNow.AddHours(-1), EndsAtUtc = DateTime.UtcNow.AddHours(1) };
         var rows = Enumerable.Range(1, 40).Select(i => new LeaderboardRow(i, i.ToString(), $"Player {i}", 1000 - i, "AAA", "afm", DateTime.UtcNow)).ToList();
         var body = FakeDiscord.Body(LeaderboardPublisher.Render(comp, rows, DateTime.UtcNow, TimeSpan.FromHours(24)));
-        Assert.Contains("**Player 40**: 960", body);
+        Assert.Contains("**Player 40 (AAA)**: 960", body);
         Assert.DoesNotContain("more_", body);
         Assert.Equal(["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st"],
             new[] { 1, 2, 3, 4, 11, 12, 13, 21, 22, 101 }.Select(LeaderboardPublisher.Ordinal));

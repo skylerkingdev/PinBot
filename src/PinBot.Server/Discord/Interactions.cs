@@ -41,7 +41,7 @@ public static class Interactions
                                { "name": "1 day", "value": 24 }, { "name": "3 days", "value": 72 }, { "name": "7 days", "value": 168 } ] } ] },
             { "type": 1, "name": "status", "description": "Running competitions, their leaders, and every VPin" },
             { "type": 1, "name": "games", "description": "Every game you can start a competition on" },
-            { "type": 1, "name": "guest", "description": "Let a guest without Discord score with their own initials for 24 hours",
+            { "type": 1, "name": "guest", "description": "Show a visitor without Discord by name on the leaderboards for 24 hours",
               "options": [
                 { "type": 3, "name": "initials", "description": "The initials they will enter (1-3 letters or digits)", "required": true, "min_length": 1, "max_length": 3 },
                 { "type": 3, "name": "name", "description": "Their name, shown on leaderboards (optional)", "required": false, "max_length": 24 } ] },
@@ -446,7 +446,7 @@ public static class Interactions
         foreach (var c in comps)
         {
             var top = (await Competitions.LeaderboardAsync(conn, c.Id)).FirstOrDefault();
-            var leader = top is null ? "no scores yet" : $"leader **{Md(Players.StripTag(top.DisplayName))}** {top.Score:N0}";
+            var leader = top is null ? "no scores yet" : $"leader **{Md(Players.Shown(top))}** {top.Score:N0}";
             var state = c.Status(now, options.UploadGrace) switch
             {
                 "active" => $"ends {Ts(c.EffectiveEndUtc, "R")}",

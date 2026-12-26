@@ -80,7 +80,7 @@ About 45 minutes, once:
 | `/pinbot status` | What's running, who leads, and each VPin |
 | `/pinbot games` | Every game you can start a challenge on |
 | `/pinbot end` | End a challenge you started |
-| `/pinbot guest` | Let a friend without Discord score with their own initials for 24 hours |
+| `/pinbot guest` | Show a visitor by name on the leaderboards for 24 hours (their scores on your VPin count without it) |
 | `/pinbot setup` | Everything for your VPin, as buttons: pair it, follow your community's table library, set how loud your tables are, put a frame around the score display, update Visual Pinball, choose what you share, and get help |
 | `/pinbot-admin weekly` | Server managers: the automatic weekly competition |
 | `/pinbot-admin channels` | Server managers: where PinBot posts |

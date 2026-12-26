@@ -143,7 +143,7 @@ public sealed class InfoPublisher(Db db, IDiscordApi api, DiscordOptions discord
             **Play**
             • Put your initials in your server nickname: `Name | [ABC]` (more than one: `[ABC,XYZ]`).
             • Play the competition's table on any connected VPin and enter those initials when you get a high score.
-            • Playing with someone who isn't on Discord? `/pinbot guest ABC` lets their initials count for 24 hours.
+            • Anyone else can play on your VPin too: initials nobody has in their nickname count as **Your name (XYZ)**.
             • A game counts if you **exit the table before the deadline** (a ⏰ reminder comes 10 minutes before). Your best score counts.
 
             **Compete**
