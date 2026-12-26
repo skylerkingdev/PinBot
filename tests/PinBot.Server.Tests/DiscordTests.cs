@@ -394,10 +394,9 @@ public class DiscordMembersAndLeaderboardTests
 
         s.Clock.Advance(TimeSpan.FromHours(1));
         var o = await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 1_033_239_240), s.Event(1, "AVK", 900_000_000));
-        Assert.All(o, x => Assert.Equal(ResultStatus.Accepted, x.Status));
-        Assert.Equal(["u1", "guest:u1:AVK"], (await s.LeaderboardAsync(1)).Select(r => r.DiscordUserId)); // bots never claim initials: somebody on Alex's VPin
+        Assert.Equal([ResultStatus.Accepted, ResultStatus.Unattributed], o.Select(x => x.Status)); // bots never claim initials
 
-        // Avery adds a tag afterwards: the score becomes theirs at the next sync, the competition still being open
+        // Avery adds a tag afterwards: the held score counts at the next sync, the competition still being open
         s.Discord.Members = [.. s.Discord.Members, new("u2", "Avery [AVK]", false)];
         await sync.RunOnceAsync();
         var board = await s.LeaderboardAsync(1);

@@ -12,13 +12,10 @@ on the machine when you get a high score. Nobody registers or joins a competitio
   soon as PinBot notices, so one of you can change.
 - A score entered before you added the initials to your nickname still counts once you add them, as long as the
   competition hasn't finished. PinBot reads nicknames every 10 minutes.
-- Leaderboards show your name and the initials you entered, e.g. `Name (ABC)`. Your own initials count for you on
-  anyone's VPin.
-- **Sharing a VPin:** anyone can play on it. Initials that nobody has in their nickname get their own line under the
-  VPin owner's name, e.g. `Owner (XYZ)`. Nothing to set up. Leave them out of the owner's nickname: initials listed
-  there count as the owner.
-- Want a visitor's name on the leaderboard? `/pinbot guest` with their initials and name shows them as your guest, on any
-  VPin, for 24 hours (run it again to extend). You can host up to 5 guests.
+- Leaderboards show your name with the initials you entered, e.g. `Name (ABC)`. Your initials count for you on anyone's
+  VPin.
+- Playing with a friend who isn't on Discord? `/pinbot guest initials:XYZ` makes scores entered as XYZ count for your
+  guest for 24 hours (run it again to extend), including games they already played. You can host up to 5 guests.
 
 ## Challenges and the weekly competition
 

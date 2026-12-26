@@ -264,9 +264,9 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
             var passed = rows.Where(o => o.DiscordUserId != p.DiscordUserId && o.Score < p.Score
                                          && before.TryGetValue(o.DiscordUserId, out var oOld) && (!hadScore || oOld > pOld)).ToList();
             var soleFirst = rows.All(o => o.DiscordUserId == p.DiscordUserId || o.Score < p.Score);
-            // the overtaken are mentioned; the one who moved is named, except a guest named with /pinbot guest, whose host hears about it
+            // the overtaken are mentioned; the one who moved is named, except a guest, whose host hears about it
             var pings = new List<string>();
-            var who = Named(p, mention: Players.IsRegisteredGuest(p), pings);
+            var who = Named(p, mention: Players.GuestHost(p.DiscordUserId) != null, pings);
             var names = string.Join(", ", passed.Select(o => Named(o, mention: true, pings)));
             var passing = passed.Count > 0 ? $", passing {names}." : ".";
             var score = $"**{p.Score.ToString("N0", CultureInfo.InvariantCulture)}**";
@@ -292,16 +292,15 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// <summary>
     /// A player in a message. A member: mentioned when <paramref name="mention"/> (Discord ids are numeric; anything else,
     /// e.g. a member set through the admin API, is named), else named. A guest: by initials with their host, who is mentioned
-    /// when <paramref name="mention"/> ("@JB's guest **ABC**", or "@JB (ABC)" for somebody on JB's VPin). Mentioned ids go into <paramref name="pings"/>.
+    /// when <paramref name="mention"/> ("@JB's guest **ABC**"): the host knows the guest. Mentioned ids go into <paramref name="pings"/>.
     /// </summary>
     internal static string Named(LeaderboardRow r, bool mention, ICollection<string> pings)
     {
         if (Players.GuestHost(r.DiscordUserId) is { } host)
         {
-            if (!mention || !host.All(char.IsAsciiDigit)) return $"**{Interactions.Md(Players.Shown(r))}**";
+            if (!mention || !host.All(char.IsAsciiDigit)) return $"**{Interactions.Md(r.DisplayName)}**";
             pings.Add(host);
-            var initials = Interactions.Md(Players.GuestInitials(r.DiscordUserId));
-            if (!Players.IsRegisteredGuest(r)) return $"<@{host}> ({initials})";
+            var initials = Players.GuestInitials(r.DiscordUserId);
             return Players.GuestName(r.DisplayName) is { } name
                 ? $"**{Interactions.Md(name)}** (<@{host}>'s guest {initials})" : $"<@{host}>'s guest **{initials}**";
         }

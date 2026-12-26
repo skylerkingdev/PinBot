@@ -186,8 +186,7 @@ public static class Competitions
 
     /// <summary>
     /// Best accepted score per Discord member, highest first. Ties share a rank (1, 1, 3). An earlier achievement
-    /// is listed first among ties but ranked equally. A player who left, or took the tag off, is shown by their initials;
-    /// somebody without a tag by the name of the VPin's owner (<see cref="Players.Shown"/> adds the initials).
+    /// is listed first among ties but ranked equally. A player who left, or took the tag off, is shown by their initials.
     /// </summary>
     public static async Task<List<LeaderboardRow>> LeaderboardAsync(NpgsqlConnection conn, long competitionId) =>
         (await conn.QueryAsync<LeaderboardRow>("""
@@ -199,10 +198,7 @@ public static class Competitions
             )
             SELECT CAST(RANK() OVER (ORDER BY b.score DESC) AS int) AS rank, b.discord_user_id,
                    COALESCE((SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = b.discord_user_id LIMIT 1),
-                            (SELECT g.display_name FROM guest g WHERE g.id = b.discord_user_id),
-                            (SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = split_part(b.discord_user_id, ':', 2) LIMIT 1),
-                            (SELECT c.paired_by_name FROM cabinet c WHERE c.paired_by = split_part(b.discord_user_id, ':', 2) ORDER BY c.paired_at_utc DESC LIMIT 1),
-                            b.initials) AS display_name,
+                            (SELECT g.display_name FROM guest g WHERE g.id = b.discord_user_id), b.initials) AS display_name,
                    b.score, b.initials, b.rom_id, b.session_exited_at_utc AS achieved_at_utc
             FROM best b
             ORDER BY b.score DESC, b.session_exited_at_utc

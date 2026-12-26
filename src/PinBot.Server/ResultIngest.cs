@@ -72,7 +72,7 @@ public static class ResultIngest
                 new { cabinetId, rom = Competitions.NormalizeRom(ev.RomId) }, tx))
             return (ResultStatus.Rejected, $"this VPin has no table with ROM {ev.RomId}", null);
 
-        var (userId, unresolved) = await Players.ResolveAsync(conn, cabinetId, ev.Initials, exited, tx);
+        var (userId, unresolved) = await Players.ResolveAsync(conn, ev.Initials, exited, tx);
         return userId is null ? (ResultStatus.Unattributed, unresolved, null) : (ResultStatus.Accepted, null, userId);
     }
 
