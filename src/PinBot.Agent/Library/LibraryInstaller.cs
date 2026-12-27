@@ -440,14 +440,28 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             SettingsLater++;
             _later = true;
         }
-        // the eye goes with the curator's cabinet view: one without the other is a picture nobody made
-        var view = change.TryGetValue(TableSettings.CabinetView, out var coming) ? coming : here.GetValueOrDefault(TableSettings.CabinetView);
+        // the curator's cabinet view and its eye are one picture: both follow, or, once the member moved one of them, neither
+        const string View = TableSettings.CabinetView;
         var eyePlaced = records.Eyes.GetValueOrDefault(ini);
         IReadOnlyDictionary<string, string>? eye = null, eyeKept = eyePlaced;
-        if (TableSettings.Same(TableSettings.CabinetView, view, curator.GetValueOrDefault(TableSettings.CabinetView)))
+        if ((plan.Table.Eye ?? (curator.ContainsKey(View) ? null : TableSettings.Map<string>())) is { } want) // null: a list from before eyes says nothing about it
         {
-            var eyeHere = Discovery.TableIni.ReadEye(ini);
-            (eye, eyeKept) = Discovery.TableIni.FollowEye(eyeHere, plan.Table.Eye is not null && records.Untouched(ini) ? eyeHere : eyePlaced, plan.Table.Eye);
+            var own = Discovery.TableIni.ReadEye(ini);
+            var now = TableSettings.FullEye(own, EyeDefaults);
+            bool same = want.Count > 0 && TableSettings.SameEye(now, want);
+            bool moved = !same && eyePlaced is not null && !records.Untouched(ini) && !TableSettings.SameEye(now, eyePlaced);
+            var view = change.TryGetValue(View, out var coming) ? coming : here.GetValueOrDefault(View);
+            if (moved && change.Remove(View))
+            {
+                if (placed.TryGetValue(View, out var before)) remember[View] = before; else remember.Remove(View);
+            }
+            else if (!TableSettings.Same(View, view, curator.GetValueOrDefault(View))) eyeKept = null; // a view of the member's own: so is the eye
+            else if (same) eyeKept = want;
+            else if (!moved && want.Count > 0) (eye, eyeKept) = (want, want);
+            else if (!moved && eyePlaced is not null) (eye, eyeKept) = (own.Count > 0 ? want : null, null); // the curator's has none any more
+            // no record of an eye, and one is here: it may be the member's
+            if (write && eye is not null && own.Count > 0 && eyePlaced is null && !records.Untouched(ini)
+                && !File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) Discovery.TableIni.Keep(ini, Path.Combine(LocalState.Dir, "setup-backups"));
         }
         bool changes = change.Count > 0 || eye is not null;
         if (changes && File.Exists(ini) && File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) return false; // the member keeps it as it is
@@ -469,6 +483,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
     }
 
     bool _later;
+
+    /// <summary>The eye in this VPin's own VPX settings (<see cref="Discovery.TableIni.EyeDefaults"/>).</summary>
+    public IReadOnlyDictionary<string, string> EyeDefaults { get; init; } = TableSettings.Map<string>();
 
     /// <summary>After a pass: tables whose ROM could not be placed, because it is not certain where this VPin keeps ROMs.</summary>
     public int RomMissing { get; private set; }

@@ -184,8 +184,10 @@ public static class LibraryFolder
     /// </summary>
     /// <param name="pinmame">a table's ROM name and the PinMAME folders it uses, when both are certain: its ROM and colour files join the list</param>
     /// <param name="sources">filled with where each listed file is on this VPin, by SHA-256 (for uploading it)</param>
+    /// <param name="eyeDefaults">the eye in VPX's own settings: what a table's view uses where its .ini names none</param>
     public static LibraryList Build(string root, HashCache cache, Func<bool> keepGoing, List<string>? skipped = null,
-        Func<string, (string Rom, PinMamePlace Place)?>? pinmame = null, Dictionary<string, string>? sources = null)
+        Func<string, (string Rom, PinMamePlace Place)?>? pinmame = null, Dictionary<string, string>? sources = null,
+        IReadOnlyDictionary<string, string>? eyeDefaults = null)
     {
         root = Path.GetFullPath(root).TrimEnd('\\');
         var tables = new List<LibraryTable>();
@@ -224,7 +226,8 @@ public static class LibraryFolder
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
                 Add(LibraryRoles.Display, Path.ChangeExtension(vpx, ".nix"));
                 (levels, settings) = TableSettings.ForList(Discovery.TableIni.Read(Path.ChangeExtension(vpx, ".ini")));
-                eye = settings?.ContainsKey(TableSettings.CabinetView) == true && Discovery.TableIni.ReadEye(Path.ChangeExtension(vpx, ".ini")) is { Count: > 0 } own ? own : null;
+                eye = settings?.ContainsKey(TableSettings.CabinetView) == true
+                    ? TableSettings.FullEye(Discovery.TableIni.ReadEye(Path.ChangeExtension(vpx, ".ini")), eyeDefaults ?? TableSettings.Map<string>()) : null;
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");

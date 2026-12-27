@@ -52,20 +52,22 @@ public static class TableIni
         return (changes, remember);
     }
 
-    /// <summary>
-    /// What a follower's eye should be. It goes with the curator's cabinet view, so it is only looked at while the table
-    /// here has that view; one the member moved since the library placed it stays.
-    /// </summary>
-    /// <param name="placed">the eye the library placed before; null: none yet (a PinBot from before this placed the view without it)</param>
-    /// <param name="curator">null: the curator's view has no eye of its own</param>
-    /// <returns>the eye to write, null when nothing changes (empty: it goes), and what to remember as placed</returns>
-    public static (IReadOnlyDictionary<string, string>? Change, IReadOnlyDictionary<string, string>? Placed) FollowEye(
-        IReadOnlyDictionary<string, string> here, IReadOnlyDictionary<string, string>? placed, IReadOnlyDictionary<string, string>? curator)
+    /// <summary>The eye in VPX's own settings, for every table without one of its own: from the VPX this VPin plays with (see <see cref="Pov.FindMode"/>).</summary>
+    public static SortedDictionary<string, string> EyeDefaults(Installations inst)
     {
-        if (curator is null && placed is null) return (null, null);
-        if (curator is not null && TableSettings.SameEye(here, curator)) return (null, curator);
-        if (placed is not null && !TableSettings.SameEye(here, placed)) return (null, placed);
-        return (curator ?? TableSettings.Map<string>(), curator);
+        foreach (var ini in inst.Setups.Where(s => !s.TooOld).Select(s => s.IniPath).OfType<string>().Where(File.Exists))
+        {
+            try { return ReadEye(ini); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return TableSettings.Map<string>();
+    }
+
+    /// <summary>Keeps a copy of a table's .ini before settings of someone else's go into it.</summary>
+    public static void Keep(string ini, string backupDir)
+    {
+        Directory.CreateDirectory(backupDir);
+        File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
     }
 
     /// <param name="eye">the eye to write along (<see cref="TableSettings.EyeChanges"/>), or null to leave it as it is</param>
@@ -120,11 +122,7 @@ public static class TableIni
             return those;
         }
         var before = Now();
-        if (File.Exists(ini))
-        {
-            Directory.CreateDirectory(backupDir);
-            File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
-        }
+        if (File.Exists(ini)) Keep(ini, backupDir);
         else if (changes.Values.All(v => v is null)) return (before, before); // the table's own already: nothing to write
         Write(ini, changes);
         return (before, Now());

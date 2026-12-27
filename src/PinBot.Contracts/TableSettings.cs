@@ -147,12 +147,20 @@ public static class TableSettings
         return eye;
     }
 
-    /// <summary>Whether two eyes are the same. VPX leaves out a tilt or a sideways place of 0 when it saves a view.</summary>
-    public static bool SameEye(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b) => EyeKeys.All(k =>
+    /// <summary>
+    /// The eye VPX really uses for a table: what the table's .ini leaves out comes from VPX's own settings
+    /// (<paramref name="defaults"/>). VPX leaves out what is the same there when it saves a view.
+    /// </summary>
+    public static SortedDictionary<string, string> FullEye(IReadOnlyDictionary<string, string> own, IReadOnlyDictionary<string, string> defaults)
     {
-        var none = k is "ScreenInclination" or "ScreenPlayerX" ? "0" : null;
-        return Same("Player/" + k, a.GetValueOrDefault(k) ?? none, b.GetValueOrDefault(k) ?? none);
-    });
+        var eye = Map<string>();
+        foreach (var key in EyeKeys)
+            if ((own.GetValueOrDefault(key) ?? defaults.GetValueOrDefault(key) ?? (key is "ScreenInclination" or "ScreenPlayerX" && own.Count + defaults.Count > 0 ? "0" : null)) is { } value) eye[key] = value;
+        return eye;
+    }
+
+    public static bool SameEye(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b) =>
+        EyeKeys.All(k => Same("Player/" + k, a.GetValueOrDefault(k), b.GetValueOrDefault(k)));
 
     /// <summary>The changes that make a table's eye <paramref name="eye"/>: every key of it, null for one it hasn't.</summary>
     public static SortedDictionary<string, string?> EyeChanges(IReadOnlyDictionary<string, string> eye)

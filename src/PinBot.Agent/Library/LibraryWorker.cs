@@ -430,7 +430,7 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         // this VPin followed a library before, with the frame on: shared is only what the curator then made
         if (!Directory.EnumerateFiles(dir, "*.nix", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList().TrueForAll(LibraryFrames.TakeOut)) return true;
         LibraryList list;
-        try { list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources); }
+        try { list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources, Discovery.TableIni.EyeDefaults(installed())); }
         finally { cache.Save(); }
         foreach (var s in skipped) Log.Warn($"[library] left out: {s}");
 
@@ -639,6 +639,7 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
             {
                 AskBeforeMuch = !Manual && !saidYes, // automatic, but never much at once without the member's yes
                 TellSettings = saidYes,
+                EyeDefaults = Discovery.TableIni.EyeDefaults(inst),
                 NextToTable = t => PinMameFolders.NextToTable(list!, t, dir, inst, tables?.Invoke() ?? [], records),
                 InCompetition = (vpx, roms) => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase)) is { } known
                     ? known.Rom is { } rom && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false)

@@ -2381,7 +2381,46 @@ public class LibraryWorkerTests
         Assert.Equal("ScaleX=1.3", ViewAt("Follows"));
         Assert.Empty(EyeAt("Follows"));
         Assert.Empty(EyeAt("New"));
-        Assert.Equal("-30", EyeAt("Half")["ScreenPlayerY"]);
+        Assert.Equal(("ScaleX=1.2", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"])); // never the new view with their eye
+
+        // they make a view of their own, and later take the curator's again: whole
+        follower.Put("Half.ini", Eye("ViewCabScaleX = 1.5", "-30", "88"));
+        foreach (var t in all) curator.Put(t + ".ini", Eye("ViewCabScaleX = 1.4", "-21", "91"));
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        await follower.PassAsync(LibraryVPin.Follower, 4);
+        Assert.Equal(("ScaleX=1.5", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"]));
+        follower.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(follower, "Half"), new SetupInstall(1, "settings", "Half", "cabinet", "TableOverride/ViewCab = ScaleX=1.4"), "cabinet"));
+        await follower.PassAsync(LibraryVPin.Follower, 4, "again");
+        Assert.Equal(("ScaleX=1.4", "-21", "91"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"], EyeAt("Half")["ScreenPlayerZ"]));
+    }
+
+    [Fact]
+    public async Task What_VPX_left_out_of_a_view_comes_from_its_own_settings_on_both_sides()
+    {
+        static Func<string, string, VpxSetup[]> Vpx(string lines)
+        {
+            var ini = Path.Combine(TestData.TempDir(), "VPinballX.ini");
+            File.WriteAllText(ini, "[Player]\r\n" + lines);
+            return (tables, pinmame) => [new VpxSetup(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), new Version(10, 9), ini, false, Path.Combine(pinmame, "nvram"), "test", [tables], null, pinmame, Path.Combine(pinmame, "roms"))];
+        }
+        var server = new FakeServer();
+        var curator = new VPin(server, setups: Vpx("ScreenWidth = 106.7\r\nScreenHeight = 60\r\nScreenPlayerX = 0\r\nScreenPlayerY = 0\r\nScreenPlayerZ = 70\r\nScreenInclination = 0\r\n"));
+        var follower = new VPin(server, setups: Vpx("ScreenWidth = 69.7\r\nScreenHeight = 39.2\r\nScreenPlayerX = 0\r\nScreenPlayerY = -15\r\nScreenPlayerZ = 70\r\nScreenInclination = 10\r\n"));
+        foreach (var v in new[] { curator, follower }) v.Put("T.vpx", "table T");
+        follower.Put("T.ini", "[TableOverride]\r\nViewCabScaleX = 1.2\r\n");
+        curator.Put("T.ini", "[Player]\r\nScreenPlayerY = -17\r\n[TableOverride]\r\nViewCabScaleX = 1.2\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        var eye = TableIni.ReadEye(follower.At("T.ini"));
+        Assert.Equal(("106.7", "60", "0", "0", "-17", "70"), (eye["ScreenWidth"], eye["ScreenHeight"], eye["ScreenInclination"], eye["ScreenPlayerX"], eye["ScreenPlayerY"], eye["ScreenPlayerZ"]));
+
+        // the follower's VPX saves the view without what is the same in its own settings: still the library's
+        follower.Put("T.ini", "[Player]\r\nScreenWidth = 106.699997\r\nScreenHeight = 60.0\r\nScreenInclination = 0.0\r\nScreenPlayerY = -17.0\r\n[TableOverride]\r\nViewCabScaleX = 1.200000\r\n");
+        curator.Put("T.ini", "[TableOverride]\r\nViewCabScaleX = 1.3\r\n"); // no eye of its own at all: the curator's VPX has one
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        eye = TableIni.ReadEye(follower.At("T.ini"));
+        Assert.Equal(("0", "106.7", "ScaleX=1.3"), (eye["ScreenPlayerY"], eye["ScreenWidth"], TableIni.Read(follower.At("T.ini"))["TableOverride/ViewCab"]));
     }
 
     [Fact]

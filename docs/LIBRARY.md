@@ -368,8 +368,9 @@ library, and keep what they change themselves.
   view mode is one setting. They are part of the signed list, so nothing is downloaded for them.
 - The cabinet view brings its eye along: `ScreenPlayerX`, `ScreenPlayerY`, `ScreenPlayerZ`, `ScreenWidth`,
   `ScreenHeight` and `ScreenInclination` in the `[Player]` section of that table's `.ini`. A view is worked out for one
-  eye and one screen, so half of it gives a wrong picture. They are written only while the table has the curator's view.
-  An eye the member moved afterwards stays theirs. In the list they are in a field of their own (`eye`), which an older
+  eye and one screen, so half of it gives a wrong picture. All six are sent, also those
+  VPX left out of the file because they are the same in its own settings. View and eye follow together: once the member
+  moves either of them, both stay theirs. In the list they are in a field of their own (`eye`), which an older
   PinBot ignores. A VPin that got a view without its eye from an older PinBot gets the eye with the next check.
 - Nothing else in an `.ini` the member already has is changed. VPX's own settings, for all tables, are never touched.
 - **A setting the member changed is theirs.** The VPin remembers each value it placed. A setting follows the curator only
