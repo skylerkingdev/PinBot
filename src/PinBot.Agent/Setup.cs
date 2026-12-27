@@ -37,8 +37,11 @@ public static class Setup
     /// <summary>Start menu entry: asks once, then does what `pinbot uninstall` does, and leaves its window open.</summary>
     public static string RemoveShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Remove PinBot.lnk");
 
+    /// <summary>Start menu entry: asks for the buttons, plunger and nudge of this VPin and sets up VPX to match (ControlSetup).</summary>
+    public static string ControlsShortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Set up my controls.lnk");
+
     /// <summary>Every shortcut PinBot makes; a finished uninstall removes them all.</summary>
-    internal static string[] Shortcuts => [StartupShortcut, MenuShortcut, ReportShortcut, RemoveShortcut];
+    internal static string[] Shortcuts => [StartupShortcut, MenuShortcut, ReportShortcut, RemoveShortcut, ControlsShortcut];
 
     public static bool IsWatching()
     {
@@ -236,6 +239,7 @@ public static class Setup
         CreateShortcut(MenuShortcut, InstalledExe, "", minimized: false);
         CreateShortcut(ReportShortcut, InstalledExe, "report", minimized: false);
         CreateShortcut(RemoveShortcut, InstalledExe, "uninstall --ask", minimized: false);
+        CreateShortcut(ControlsShortcut, InstalledExe, "controls", minimized: true); // the window that matters is the helper's own
     }
 
     /// <summary>Starts the installed watcher the same way Windows does at login (minimized).</summary>

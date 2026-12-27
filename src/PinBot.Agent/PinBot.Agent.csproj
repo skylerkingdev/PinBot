@@ -56,6 +56,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PinBot.Contracts\PinBot.Contracts.csproj" />
+    <!-- "Set up my controls": a program of its own, carried as a resource. Built the same way whatever pinbot.exe is published for -->
+    <ProjectReference Include="..\PinBot.Controls\PinBot.Controls.csproj" ReferenceOutputAssembly="false" OutputItemType="EmbeddedResource" LogicalName="controls.exe"
+                      SkipGetTargetFrameworkProperties="true" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSingleFile;IncludeNativeLibrariesForSelfExtract;EnableCompressionInSingleFile" />
   </ItemGroup>
 
 </Project>
