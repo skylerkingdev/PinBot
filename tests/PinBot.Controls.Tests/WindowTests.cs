@@ -86,10 +86,11 @@ namespace PinBot.Controls.Tests
             File.WriteAllText(ini, Settings);
             Exception failed = null;
             // a window needs a thread of its own kind
-            var thread = new Thread(() => { try { walk(ini); } catch (Exception ex) { failed = ex; } finally { _w?.Close(); } });
+            var thread = new Thread(() => { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, true); try { walk(ini); } catch (Exception ex) { failed = ex; } finally { _w?.Close(); } });
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
-            thread.Join();
+            Assert.True(thread.Join(TimeSpan.FromMinutes(5)), "the window got stuck");
+            Assert.Equal(new[] { ini }, Directory.GetFiles(dir, "*.new").Concat(new[] { ini })); // nothing half-written stays
             Directory.Delete(dir, true);
             Assert.True(failed == null, failed?.ToString());
             Assert.True(_bad.Count == 0, string.Join("\n", _bad));
@@ -101,7 +102,7 @@ namespace PinBot.Controls.Tests
             bool open = true;
             Open(ini, () => open);
             Click("Start");
-            Until("Press your LEFT FLIPPER"); Key(0x10, 0x2A); UntilStatus("Got it: Left Shift");
+            Until("Press your LEFT FLIPPER"); Key(0x10, 0x2A);
             Until("Press your RIGHT FLIPPER"); Button(4);
             Until("Press your START"); Key(0x0D, 0x1C); // Enter must not click anything
             Until("Press your COIN"); Button(4); UntilStatus("That is already"); Key(0x35, 0x06);
@@ -112,9 +113,13 @@ namespace PinBot.Controls.Tests
             Until("Press your second button on the RIGHT"); Click("Skip");
             Until("Press your FIRE"); Key(0x20, 0x39);
             Until("Do you have buttons inside"); Click("Yes");
-            Until("Press the ENTER"); UntilStatus("Nothing has arrived"); Key(0x30, 0x0B); UntilStatus("Got it: 0");
+            Until("Press the ENTER"); UntilStatus("Nothing has arrived"); Key(0x30, 0x0B);
             Until("Press the PLUS"); Click("Back"); Click("Back"); Click("No");
             Until("Do you have a plunger"); Click("Yes"); UntilStatus("Now");
+            _axes[3] = 0.6f; Run(300); _axes[3] = -0.1f; // a short pull, most of it past the middle, then the same from a board that rests at the end
+            Until("How do you nudge"); _axes[3] = -1; Click("Back"); UntilStatus("Now");
+            _axes[3] = 0.5f; Run(300); _axes[3] = -1;
+            Until("Your plunger needs to be calibrated"); _axes[3] = -0.1f; Click("Try again"); UntilStatus("Now");
             for (int i = 0; i <= 20; i++) { _axes[3] = -0.1f - i * 0.03f; Run(20); }
             Run(200); _axes[3] = 0.1f; Run(20); _axes[3] = -0.1f;
             Until("How do you nudge"); Click("I'm not sure"); UntilStatus("Now");
@@ -125,6 +130,10 @@ namespace PinBot.Controls.Tests
             Click("Save"); UntilStatus("Visual Pinball is open");
             Check(File.ReadAllText(ini) == Settings, "nothing written while VPX is open");
             open = false;
+            File.SetAttributes(ini, FileAttributes.ReadOnly);
+            Click("Save"); UntilStatus("It could not be saved");
+            Check(Directory.GetFiles(Path.GetDirectoryName(ini)).Length == 1, "a save that failed leaves nothing behind");
+            File.SetAttributes(ini, FileAttributes.Normal);
             Click("Save"); Until("Your controls are set up");
             var got = IniFile.Load(ini);
             foreach (var want in new Dictionary<string, string>

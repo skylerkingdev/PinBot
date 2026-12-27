@@ -30,8 +30,12 @@ namespace PinBot.Controls
         public void Save(string path)
         {
             var temp = path + ".new";
-            File.WriteAllText(temp, string.Join(_newLine, _lines), new UTF8Encoding(_bom));
-            File.Replace(temp, path, null);
+            try
+            {
+                File.WriteAllText(temp, string.Join(_newLine, _lines), new UTF8Encoding(_bom));
+                File.Replace(temp, path, null);
+            }
+            catch { File.Delete(temp); throw; }
         }
 
         static string SectionOf(string line)
@@ -309,6 +313,9 @@ namespace PinBot.Controls
             return 9.80665f * (pinscape ? 1 : front ? -sign : sign);
         }
 
+        /// <summary>VPX takes 0 as rest and cannot shift it: a plunger that rests far from there works only once its board is calibrated.</summary>
+        public static bool NotCalibrated(Hit h) { return Math.Abs(h.Rest) > Math.Abs(h.Peak) * 0.3f; }
+
         /// <summary>Full pull becomes 1. A board that is calibrated already keeps its exact range.</summary>
         public static float PlungerScale(Hit h)
         {
@@ -394,6 +401,7 @@ namespace PinBot.Controls
         {
             var to = ini + BackupMark + DateTime.Now.ToString("yyyyMMdd-HHmmss");
             File.Copy(ini, to, true);
+            File.SetAttributes(to, FileAttributes.Normal); // a read-only file makes a read-only copy
             return to;
         }
 

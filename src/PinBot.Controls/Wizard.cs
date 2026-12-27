@@ -306,6 +306,11 @@ namespace PinBot.Controls
                     if (!back) { home = null; Status("I see it. Pull all the way, then let go", Good); return; }
                     if (home == null) home = Stopwatch.StartNew();
                     if (home.ElapsedMilliseconds < 700) return;
+                    if (Detect.NotCalibrated(hit))
+                    {
+                        Failed("Your plunger needs to be calibrated first", "I can see it move, but its board does not know where it rests. Calibrate it with the program that came with the board, then come back. Everything else can be set up now.", PlungerPage, "Go on without a plunger", AskNudge);
+                        return;
+                    }
                     int axis;
                     var pad = _pads.PadOf(hit.Index, out axis);
                     _c.Plunger = new AxisUse { Device = pad.Id, Axis = axis, Scale = Detect.PlungerScale(hit) };
@@ -431,7 +436,7 @@ namespace PinBot.Controls
         void Save()
         {
             if (!Ready()) return;
-            string backup;
+            string backup = null;
             try
             {
                 var ini = IniFile.Load(_ini);
@@ -439,7 +444,13 @@ namespace PinBot.Controls
                 backup = VpxPlaces.Backup(_ini);
                 ini.Save(_ini);
             }
-            catch (Exception ex) { Status("It could not be saved. Nothing was changed.\n" + ex.Message, Accent); return; }
+            catch (Exception ex)
+            {
+                try { if (backup != null) File.Delete(backup); } // nothing happened, so there is nothing to undo
+                catch (Exception) { }
+                Status("It could not be saved. Nothing was changed.\n" + ex.Message, Accent);
+                return;
+            }
             _history.Clear();
             Show("Done", "Your controls are set up", "Open a table and try them.\n\nNudge too weak, or it tilts too soon? In a table, press F12 and open Nudge & Tilt Settings: raise Nudge Strength and Plumb Threshold together.");
             Choice("Close", null, Close);
@@ -534,7 +545,7 @@ namespace PinBot.Controls
             var ini = given("--ini");
             if (ini == null || !File.Exists(ini)) ini = VpxPlaces.FindIni(vpx, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
             if (ini == null) { Tell("Visual Pinball X 10.9 has no settings yet. Open a table with it once, close it, and start this again."); return; }
-            using (var pads = new Pads(vpx)) Application.Run(new Wizard(pads, ini));
+            using (var pads = new Pads(vpx)) Application.Run(new Wizard(pads, ini) { Text = "Set up my controls: " + vpx });
         }
     }
 }

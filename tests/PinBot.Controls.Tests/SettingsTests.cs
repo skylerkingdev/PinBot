@@ -116,6 +116,8 @@ namespace PinBot.Controls.Tests
             Same("2,-1", hit.Index + "," + hit.Sign, "the plunger, and that it reads backwards");
             Same(true, Math.Abs(Detect.PlungerScale(hit) * (hit.Rest + hit.Peak) - 1) < 0.001, "a full pull becomes 1");
             Same(1f, Detect.PlungerScale(new Detect.Hit { Peak = 0.97f, Rest = 0f }), "a calibrated board keeps its range");
+            Same(false, Detect.NotCalibrated(new Detect.Hit { Peak = 0.97f, Rest = -0.03f }), "a calibrated board rests at 0");
+            Same(true, Detect.NotCalibrated(new Detect.Hit { Peak = 1.3f, Rest = -1f }), "one that rests at the end of its range is not");
 
             Func<int, float, int, Detect.Hit> h = (i, p, s) => new Detect.Hit { Index = i, Peak = p, Sign = s };
             hit = Detect.Majority(new[] { h(1, 0.3f, -1), h(1, 0.1f, 1), h(1, 0.1f, 1) });
