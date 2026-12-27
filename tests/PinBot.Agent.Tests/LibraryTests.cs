@@ -2374,13 +2374,12 @@ public class LibraryWorkerTests
         Assert.Equal(("-20", "-20", "-30"), (EyeAt("Follows")["ScreenPlayerY"], EyeAt("New")["ScreenPlayerY"], EyeAt("Half")["ScreenPlayerY"]));
         Assert.Equal(Old, follower.Read("Own.ini"));
 
-        // the curator's view loses its eye: it goes here too, but not one of the member's own
+        // a list that doesn't know the eye (the curator's VPX settings can't be found): the one here stays
         foreach (var t in all) curator.Put(t + ".ini", "[TableOverride]\r\nViewCabScaleX = 1.3\r\n");
         await curator.PassAsync(LibraryVPin.Curator, 2);
         await follower.PassAsync(LibraryVPin.Follower, 3);
         Assert.Equal("ScaleX=1.3", ViewAt("Follows"));
-        Assert.Empty(EyeAt("Follows"));
-        Assert.Empty(EyeAt("New"));
+        Assert.Equal(("-20", "-20"), (EyeAt("Follows")["ScreenPlayerY"], EyeAt("New")["ScreenPlayerY"]));
         Assert.Equal(("ScaleX=1.2", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"])); // never the new view with their eye
 
         // they make a view of their own, and later take the curator's again: whole
@@ -2392,6 +2391,23 @@ public class LibraryWorkerTests
         follower.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(follower, "Half"), new SetupInstall(1, "settings", "Half", "cabinet", "TableOverride/ViewCab = ScaleX=1.4"), "cabinet"));
         await follower.PassAsync(LibraryVPin.Follower, 4, "again");
         Assert.Equal(("ScaleX=1.4", "-21", "91"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"], EyeAt("Half")["ScreenPlayerZ"]));
+
+        // they move only the eye, a new view waits, and they take that one in Discord: whole too
+        follower.Put("Half.ini", Eye("ViewCabScaleX = 1.4", "-30", "91"));
+        foreach (var t in all) curator.Put(t + ".ini", Eye("ViewCabScaleX = 1.6", "-22", "92"));
+        await curator.PassAsync(LibraryVPin.Curator, 4);
+        await follower.PassAsync(LibraryVPin.Follower, 5);
+        Assert.Equal(("ScaleX=1.4", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"]));
+        follower.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(follower, "Half"), new SetupInstall(2, "settings", "Half", "cabinet", "TableOverride/ViewCab = ScaleX=1.6"), "cabinet"));
+        await follower.PassAsync(LibraryVPin.Follower, 5, "again");
+        Assert.Equal(("ScaleX=1.6", "-22"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"]));
+
+        // the curator goes back to the table's own view: the eye goes with it
+        foreach (var t in all) curator.Put(t + ".ini", "[Player]\r\nBallTrail = 1\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 5);
+        await follower.PassAsync(LibraryVPin.Follower, 6);
+        foreach (var t in new[] { "Half", "Follows", "New" }) { Assert.Null(ViewAt(t)); Assert.Empty(EyeAt(t)); }
+        Assert.Equal(Old, follower.Read("Own.ini"));
     }
 
     [Fact]

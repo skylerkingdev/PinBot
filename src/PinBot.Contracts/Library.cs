@@ -54,7 +54,7 @@ public sealed record LibraryFile(string Role, string Place, long Size, string Sh
 /// <param name="Levels">how loud the curator has set this table; left out of the text when they set nothing</param>
 /// <param name="Settings">the curator's views and options for this table (<see cref="TableSettings"/>); left out when there are none, ignored by a PinBot from before this</param>
 /// <param name="Display">the table's score display layout (<see cref="LibraryRoles.Display"/>), or null. Not among <paramref name="Files"/>: a PinBot from before this refuses a list with a kind of file it does not know there, and ignores this</param>
-/// <param name="Eye">where the eye is for the cabinet view in <paramref name="Settings"/>, and the screen it was made for (<see cref="TableSettings.EyeOf"/>); empty: VPX's own; null: no cabinet view, or a list from before this. Apart from the settings: a PinBot from before this refuses a list with a setting it does not know, and ignores this</param>
+/// <param name="Eye">where the eye is for the cabinet view in <paramref name="Settings"/>, and the screen it was made for (<see cref="TableSettings.EyeOf"/>); null: no cabinet view, or the eye is not known. Apart from the settings: a PinBot from before this refuses a list with a setting it does not know, and ignores this</param>
 public sealed record LibraryTable(string Name, IReadOnlyList<LibraryFile> Files,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     LibraryLevels? Levels = null,

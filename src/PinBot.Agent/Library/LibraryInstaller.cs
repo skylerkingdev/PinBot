@@ -444,25 +444,26 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         const string View = TableSettings.CabinetView;
         var eyePlaced = records.Eyes.GetValueOrDefault(ini);
         IReadOnlyDictionary<string, string>? eye = null, eyeKept = eyePlaced;
-        if ((plan.Table.Eye ?? (curator.ContainsKey(View) ? null : TableSettings.Map<string>())) is { } want) // null: a list from before eyes says nothing about it
+        var want = plan.Table.Eye ?? (curator.ContainsKey(View) ? null : TableSettings.Map<string>()); // null: the list says nothing about it
+        var own = Discovery.TableIni.ReadEye(ini);
+        var now = TableSettings.FullEye(own, EyeDefaults);
+        var view = change.TryGetValue(View, out var coming) ? coming : here.GetValueOrDefault(View);
+        bool curators = TableSettings.Same(View, view, curator.GetValueOrDefault(View));
+        bool same = want is { Count: > 0 } && TableSettings.SameEye(now, want);
+        // the curator's view is here and not the one placed before: the member took it (a post in Discord), and its eye with it
+        bool taken = curators && !change.ContainsKey(View) && placed.TryGetValue(View, out var was) && !TableSettings.Same(View, was is "" ? null : was, view);
+        bool moved = !same && !taken && eyePlaced is not null && !records.Untouched(ini) && !TableSettings.SameEye(now, eyePlaced);
+        if (moved && change.Remove(View))
         {
-            var own = Discovery.TableIni.ReadEye(ini);
-            var now = TableSettings.FullEye(own, EyeDefaults);
-            bool same = want.Count > 0 && TableSettings.SameEye(now, want);
-            bool moved = !same && eyePlaced is not null && !records.Untouched(ini) && !TableSettings.SameEye(now, eyePlaced);
-            var view = change.TryGetValue(View, out var coming) ? coming : here.GetValueOrDefault(View);
-            if (moved && change.Remove(View))
-            {
-                if (placed.TryGetValue(View, out var before)) remember[View] = before; else remember.Remove(View);
-            }
-            else if (!TableSettings.Same(View, view, curator.GetValueOrDefault(View))) eyeKept = null; // a view of the member's own: so is the eye
-            else if (same) eyeKept = want;
-            else if (!moved && want.Count > 0) (eye, eyeKept) = (want, want);
-            else if (!moved && eyePlaced is not null) (eye, eyeKept) = (own.Count > 0 ? want : null, null); // the curator's has none any more
-            // no record of an eye, and one is here: it may be the member's
-            if (write && eye is not null && own.Count > 0 && eyePlaced is null && !records.Untouched(ini)
-                && !File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) Discovery.TableIni.Keep(ini, Path.Combine(LocalState.Dir, "setup-backups"));
+            if (placed.TryGetValue(View, out var before)) remember[View] = before; else remember.Remove(View);
         }
+        else if (!curators) eyeKept = null; // a view of the member's own: so is the eye
+        else if (same) eyeKept = want;
+        else if (!moved && want is { Count: > 0 }) (eye, eyeKept) = (want, want);
+        else if (!moved && want is not null && eyePlaced is not null) (eye, eyeKept) = (own.Count > 0 ? want : null, null); // the curator's view is gone
+        // no record of an eye, and one is here: it may be the member's
+        if (write && eye is not null && own.Count > 0 && eyePlaced is null && !records.Untouched(ini)
+            && !File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) Discovery.TableIni.Keep(ini, Path.Combine(LocalState.Dir, "setup-backups"));
         bool changes = change.Count > 0 || eye is not null;
         if (changes && File.Exists(ini) && File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) return false; // the member keeps it as it is
         if (changes && !write) return true;

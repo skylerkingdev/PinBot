@@ -227,7 +227,8 @@ public static class LibraryFolder
                 Add(LibraryRoles.Display, Path.ChangeExtension(vpx, ".nix"));
                 (levels, settings) = TableSettings.ForList(Discovery.TableIni.Read(Path.ChangeExtension(vpx, ".ini")));
                 eye = settings?.ContainsKey(TableSettings.CabinetView) == true
-                    ? TableSettings.FullEye(Discovery.TableIni.ReadEye(Path.ChangeExtension(vpx, ".ini")), eyeDefaults ?? TableSettings.Map<string>()) : null;
+                    && TableSettings.FullEye(Discovery.TableIni.ReadEye(Path.ChangeExtension(vpx, ".ini")), eyeDefaults ?? TableSettings.Map<string>()) is var full
+                    && TableSettings.IsWhole(full) ? full : null;
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");

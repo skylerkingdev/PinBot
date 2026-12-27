@@ -159,6 +159,9 @@ public static class TableSettings
         return eye;
     }
 
+    /// <summary>Whether nothing of an eye is missing: only then it is the same picture on another VPin.</summary>
+    public static bool IsWhole(IReadOnlyDictionary<string, string> eye) => EyeKeys.All(eye.ContainsKey);
+
     public static bool SameEye(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b) =>
         EyeKeys.All(k => Same("Player/" + k, a.GetValueOrDefault(k), b.GetValueOrDefault(k)));
 
