@@ -199,7 +199,7 @@ public static class LibraryFolder
             }
             var files = new List<LibraryFile>();
             LibraryLevels? levels;
-            IReadOnlyDictionary<string, string>? settings;
+            IReadOnlyDictionary<string, string>? settings, eye;
             void Add(string role, string file, string? place = null)
             {
                 if (!File.Exists(file)) return;
@@ -224,6 +224,7 @@ public static class LibraryFolder
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
                 Add(LibraryRoles.Display, Path.ChangeExtension(vpx, ".nix"));
                 (levels, settings) = TableSettings.ForList(Discovery.TableIni.Read(Path.ChangeExtension(vpx, ".ini")));
+                eye = settings?.ContainsKey(TableSettings.CabinetView) == true && Discovery.TableIni.ReadEye(Path.ChangeExtension(vpx, ".ini")) is { Count: > 0 } own ? own : null;
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");
@@ -238,7 +239,7 @@ public static class LibraryFolder
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
             var display = files.Find(f => f.Role == LibraryRoles.Display);
             if (display is not null) files.Remove(display);
-            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display));
+            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display, eye));
         }
         // playlist files belong to no table; PinBot never reads what is in them
         var loose = new List<LibraryFile>();

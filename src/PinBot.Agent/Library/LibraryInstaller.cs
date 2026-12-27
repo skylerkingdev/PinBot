@@ -25,6 +25,8 @@ public sealed class LibraryRecords
     public List<string> Tmp { get; set; } = [];
     /// <summary>The settings (view, options, volume) the library placed, by table .ini: one that is another by now is the member's own (<see cref="Discovery.TableIni.Follow"/>). "": one the library took away.</summary>
     public Dictionary<string, SortedDictionary<string, string>> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Where the eye is for the cabinet view the library placed, by table .ini (<see cref="Discovery.TableIni.FollowEye"/>). None for a view that was placed without one.</summary>
+    public Dictionary<string, SortedDictionary<string, string>> Eyes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The volume levels a PinBot from before <see cref="Settings"/> placed: read into those, never written.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, LibraryLevels>? Levels { get; set; }
@@ -60,6 +62,8 @@ public sealed class LibraryRecords
             var r = JsonSerializer.Deserialize<LibraryRecords>(text, Json) ?? new();
             r.Files = new(r.Files, StringComparer.OrdinalIgnoreCase);
             r.Settings = new((r.Settings ?? []).Select(s => KeyValuePair.Create(s.Key, new SortedDictionary<string, string>(s.Value, StringComparer.OrdinalIgnoreCase))),
+                StringComparer.OrdinalIgnoreCase);
+            r.Eyes = new((r.Eyes ?? []).Select(s => KeyValuePair.Create(s.Key, new SortedDictionary<string, string>(s.Value, StringComparer.OrdinalIgnoreCase))),
                 StringComparer.OrdinalIgnoreCase);
             foreach (var (ini, levels) in r.Levels ?? [])
             {
@@ -436,18 +440,28 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             SettingsLater++;
             _later = true;
         }
-        bool changes = change.Count > 0;
+        // the eye goes with the curator's cabinet view: one without the other is a picture nobody made
+        var view = change.TryGetValue(TableSettings.CabinetView, out var coming) ? coming : here.GetValueOrDefault(TableSettings.CabinetView);
+        var eyePlaced = records.Eyes.GetValueOrDefault(ini);
+        IReadOnlyDictionary<string, string>? eye = null, eyeKept = eyePlaced;
+        if (TableSettings.Same(TableSettings.CabinetView, view, curator.GetValueOrDefault(TableSettings.CabinetView)))
+        {
+            var eyeHere = Discovery.TableIni.ReadEye(ini);
+            (eye, eyeKept) = Discovery.TableIni.FollowEye(eyeHere, plan.Table.Eye is not null && records.Untouched(ini) ? eyeHere : eyePlaced, plan.Table.Eye);
+        }
+        bool changes = change.Count > 0 || eye is not null;
         if (changes && File.Exists(ini) && File.GetAttributes(ini).HasFlag(FileAttributes.ReadOnly)) return false; // the member keeps it as it is
         if (changes && !write) return true;
         if (changes)
         {
             // an .ini that is still the one the library placed stays the library's, so it leaves with its table
             var rec = records.Untouched(ini) ? records.Files[ini] : null;
-            Discovery.TableIni.Write(ini, change);
+            Discovery.TableIni.Write(ini, change, eye is null ? null : TableSettings.EyeChanges(eye));
             if (rec is not null && cache.Get(ini, () => true) is var (size, sha))
                 records.Files[ini] = rec with { Sha256 = sha, Size = size, Modified = File.GetLastWriteTimeUtc(ini).Ticks };
         }
-        bool learned = !remember.SequenceEqual(records.Settings.GetValueOrDefault(ini) ?? []);
+        bool learned = !remember.SequenceEqual(records.Settings.GetValueOrDefault(ini) ?? []) || !(eyeKept ?? TableSettings.Map<string>()).SequenceEqual(eyePlaced ?? []);
+        if (eyeKept is null) records.Eyes.Remove(ini); else records.Eyes[ini] = new(eyeKept.ToDictionary(), StringComparer.OrdinalIgnoreCase);
         if (remember.Count == 0) records.Settings.Remove(ini); else records.Settings[ini] = remember;
         // at once, also for a first .ini that brought them along: the watch loop sees the file, and must not take it for the member's own change
         if (write && (changes || learned)) records.Save();
@@ -649,6 +663,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             // the settings of a table that is neither listed nor the library's any more: there is nothing left to follow
             foreach (var ini in records.Settings.Keys.ToList())
                 if (Path.ChangeExtension(ini, ".vpx") is var vpx && !wanted.Contains(vpx) && !records.Files.ContainsKey(vpx)) records.Settings.Remove(ini);
+            foreach (var ini in records.Eyes.Keys.Where(i => !records.Settings.ContainsKey(i)).ToList()) records.Eyes.Remove(ini);
 
             // downloads of tables that are no longer wanted
             foreach (var tmp in records.Tmp.Where(t => !tmpKept.Contains(t)).ToList())
@@ -794,6 +809,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 var (oldNix, newNix) = (Path.ChangeExtension(from, ".nix"), Path.ChangeExtension(item.Dest, ".nix"));
                 if (File.Exists(oldNix) && !File.Exists(newNix) && !Unchanged(oldNix)) TryMove(oldNix, newNix);
                 if (records.Settings.Remove(oldIni, out var settings)) records.Settings[newIni] = settings;
+                if (records.Eyes.Remove(oldIni, out var eye)) records.Eyes[newIni] = eye;
                 TableChanged?.Invoke(from, item.Dest);
             }
             else if (item.Replace) TableChanged?.Invoke(item.Dest, null);

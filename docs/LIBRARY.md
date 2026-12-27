@@ -365,8 +365,13 @@ library, and keep what they change themselves.
 
 - **What travels:** numbers in `[TableOption]` and `[TableOverride]`, and three volume settings in `[Player]`:
   `AudioSource.PinMAME.Gain` (the ROM's sound), `SoundVolume` (playfield) and `MusicVolume` (backglass). The view of each
-  view mode is one setting. They are part of the signed list, so nothing is downloaded for them. Nothing else in an
-  `.ini` the member already has is changed: screen size, player position and graphics belong to each VPin.
+  view mode is one setting. They are part of the signed list, so nothing is downloaded for them.
+- The cabinet view brings its eye along: `ScreenPlayerX`, `ScreenPlayerY`, `ScreenPlayerZ`, `ScreenWidth`,
+  `ScreenHeight` and `ScreenInclination` in the `[Player]` section of that table's `.ini`. A view is worked out for one
+  eye and one screen, so half of it gives a wrong picture. They are written only while the table has the curator's view.
+  An eye the member moved afterwards stays theirs. In the list they are in a field of their own (`eye`), which an older
+  PinBot ignores. A VPin that got a view without its eye from an older PinBot gets the eye with the next check.
+- Nothing else in an `.ini` the member already has is changed. VPX's own settings, for all tables, are never touched.
 - **A setting the member changed is theirs.** The VPin remembers each value it placed. A setting follows the curator only
   while it is still that value, or while the member has none. One that already is the same as the curator's counts as
   placed. A view or option set before this came is the member's own.
