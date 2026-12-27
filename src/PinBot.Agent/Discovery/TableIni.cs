@@ -9,11 +9,17 @@ namespace PinBot.Agent.Discovery;
 public static class TableIni
 {
     /// <exception cref="IOException">the file is there and can't be read now</exception>
-    public static SortedDictionary<string, string> Read(string ini)
+    public static SortedDictionary<string, string> Read(string ini) => TableSettings.Read(Entries(ini));
+
+    /// <summary>Where the eye is for the table's cabinet view (<see cref="TableSettings.EyeOf"/>).</summary>
+    /// <exception cref="IOException">the file is there and can't be read now</exception>
+    public static SortedDictionary<string, string> ReadEye(string ini) => TableSettings.EyeOf(Entries(ini));
+
+    static IEnumerable<(string Section, string Key, string Value)> Entries(string ini)
     {
-        if (!File.Exists(ini)) return TableSettings.Map<string>();
+        if (!File.Exists(ini)) return [];
         using var reader = new StreamReader(new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
-        return TableSettings.Read(Pov.Entries(reader.ReadToEnd().Split('\n')));
+        return Pov.Entries(reader.ReadToEnd().Split('\n'));
     }
 
     /// <summary>A table's options and volume levels as the server gets them (its view goes apart, for this VPin's mode); null when the file can't be read now.</summary>
@@ -46,13 +52,35 @@ public static class TableIni
         return (changes, remember);
     }
 
-    public static void Write(string ini, IReadOnlyDictionary<string, string?> changes) => Pov.Edit(ini, lines => Replace(lines, changes));
+    /// <summary>The eye in VPX's own settings, for every table without one of its own: from the VPX this VPin plays with (see <see cref="Pov.FindMode"/>).</summary>
+    public static SortedDictionary<string, string> EyeDefaults(Installations inst)
+    {
+        foreach (var ini in inst.Setups.Where(s => !s.TooOld).Select(s => s.IniPath).OfType<string>().Where(File.Exists))
+        {
+            try { return ReadEye(ini); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return TableSettings.Map<string>();
+    }
 
-    internal static List<string> Replace(IReadOnlyList<string> lines, IReadOnlyDictionary<string, string?> changes)
+    /// <summary>Keeps a copy of a table's .ini before settings of someone else's go into it.</summary>
+    public static void Keep(string ini, string backupDir)
+    {
+        Directory.CreateDirectory(backupDir);
+        File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
+    }
+
+    /// <param name="eye">the eye to write along (<see cref="TableSettings.EyeChanges"/>), or null to leave it as it is</param>
+    public static void Write(string ini, IReadOnlyDictionary<string, string?> changes, IReadOnlyDictionary<string, string?>? eye = null) =>
+        Pov.Edit(ini, lines => Replace(lines, changes, eye));
+
+    internal static List<string> Replace(IReadOnlyList<string> lines, IReadOnlyDictionary<string, string?> changes, IReadOnlyDictionary<string, string?>? eye = null)
     {
         // what is still to be written, by section: right under the section's header, or in a new section at the end
         var add = changes.Where(c => c.Value is not null).Select(c => TableSettings.Lines(c.Key, c.Value!))
             .GroupBy(l => l.Section, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.SelectMany(l => l.Lines).ToList(), StringComparer.OrdinalIgnoreCase);
+        if (eye?.Where(e => e.Value is not null).Select(e => $"{e.Key} = {e.Value}").ToList() is { Count: > 0 } eyeLines)
+            add["Player"] = [.. add.GetValueOrDefault("Player") ?? [], .. eyeLines];
         var result = new List<string>(lines.Count + changes.Count + 2);
         var section = "";
         foreach (var raw in lines)
@@ -67,6 +95,7 @@ public static class TableIni
             }
             var eq = TableSettings.EqualsAt(line);
             if (eq > 0 && line[0] is not (';' or '#') && TableSettings.Find(section, line[..eq].Trim()) is { } s && changes.ContainsKey(s.Name)) continue;
+            if (eq > 0 && eye is not null && section.Equals("Player", StringComparison.OrdinalIgnoreCase) && eye.ContainsKey(line[..eq].Trim())) continue;
             result.Add(raw);
         }
         foreach (var (name, rest) in add)
@@ -93,11 +122,7 @@ public static class TableIni
             return those;
         }
         var before = Now();
-        if (File.Exists(ini))
-        {
-            Directory.CreateDirectory(backupDir);
-            File.Copy(ini, Path.Combine(backupDir, $"{Path.GetFileNameWithoutExtension(ini)}-{DateTime.UtcNow:yyyyMMddHHmmss}.ini"), overwrite: true);
-        }
+        if (File.Exists(ini)) Keep(ini, backupDir);
         else if (changes.Values.All(v => v is null)) return (before, before); // the table's own already: nothing to write
         Write(ini, changes);
         return (before, Now());

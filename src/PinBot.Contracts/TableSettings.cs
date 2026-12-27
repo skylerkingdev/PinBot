@@ -6,8 +6,9 @@ namespace PinBot.Contracts;
 /// The settings of one table that VPins may take from each other, from the .ini VPX keeps next to it: its volume levels,
 /// its options, and its view (POV). Each setting has a name, "Section/Key", and a number as its value. A view belongs
 /// together, so all view keys of one view mode are a single setting: "TableOverride/ViewCab" = "FOV=45 Mode=2".
-/// Everything else in the file (screen size, player position, how the picture is drawn) belongs to that VPin and is
-/// not a setting here.
+/// Where the eye is and the screen it was worked out for only mean something together with the cabinet view made for
+/// them: they are no setting of their own, and go along with that view (<see cref="EyeOf"/>). Everything else in the file
+/// (how the picture is drawn, say) belongs to that VPin.
 /// </summary>
 public static class TableSettings
 {
@@ -19,6 +20,11 @@ public static class TableSettings
     static readonly (string Name, double Full, double Max)[] Volumes = [(Rom, 1, 2), (Playfield, 100, 100), (Backglass, 100, 100)];
     static readonly (string Mode, string Name)[] Views =
         [("desktop", "TableOverride/ViewDT"), ("cabinet", "TableOverride/ViewCab"), ("fss", "TableOverride/ViewFSS")];
+
+    /// <summary>The cabinet view: the one the eye belongs to.</summary>
+    public const string CabinetView = "TableOverride/ViewCab";
+    /// <summary>In [Player] of a table's .ini: the screen a cabinet view was made for and where the eye is before it, in cm (and degrees).</summary>
+    static readonly string[] EyeKeys = ["ScreenWidth", "ScreenHeight", "ScreenInclination", "ScreenPlayerX", "ScreenPlayerY", "ScreenPlayerZ"];
 
     public static SortedDictionary<string, T> Map<T>() => new(StringComparer.OrdinalIgnoreCase);
 
@@ -129,6 +135,44 @@ public static class TableSettings
         return (section, IsView(name) ? Keys(value)!.Select(k => $"{key}{k.Key} = {k.Value}").ToList() : [$"{key} = {Number(value)}"]);
     }
 
+    // ---------------- the eye of a cabinet view ----------------
+
+    /// <summary>The eye and screen in the lines of a table's .ini (keys of [Player]); empty when the table has none of its own.</summary>
+    public static SortedDictionary<string, string> EyeOf(IEnumerable<(string Section, string Key, string Value)> entries)
+    {
+        var eye = Map<string>();
+        foreach (var (section, key, value) in entries)
+            if (section.Equals("Player", StringComparison.OrdinalIgnoreCase) && EyeKeys.FirstOrDefault(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)) is { } name
+                && Number(value) is { } number) eye[name] = number;
+        return eye;
+    }
+
+    /// <summary>
+    /// The eye VPX really uses for a table: what the table's .ini leaves out comes from VPX's own settings
+    /// (<paramref name="defaults"/>). VPX leaves out what is the same there when it saves a view.
+    /// </summary>
+    public static SortedDictionary<string, string> FullEye(IReadOnlyDictionary<string, string> own, IReadOnlyDictionary<string, string> defaults)
+    {
+        var eye = Map<string>();
+        foreach (var key in EyeKeys)
+            if ((own.GetValueOrDefault(key) ?? defaults.GetValueOrDefault(key) ?? (key is "ScreenInclination" or "ScreenPlayerX" && own.Count + defaults.Count > 0 ? "0" : null)) is { } value) eye[key] = value;
+        return eye;
+    }
+
+    /// <summary>Whether nothing of an eye is missing: only then it is the same picture on another VPin.</summary>
+    public static bool IsWhole(IReadOnlyDictionary<string, string> eye) => EyeKeys.All(eye.ContainsKey);
+
+    public static bool SameEye(IReadOnlyDictionary<string, string> a, IReadOnlyDictionary<string, string> b) =>
+        EyeKeys.All(k => Same("Player/" + k, a.GetValueOrDefault(k), b.GetValueOrDefault(k)));
+
+    /// <summary>The changes that make a table's eye <paramref name="eye"/>: every key of it, null for one it hasn't.</summary>
+    public static SortedDictionary<string, string?> EyeChanges(IReadOnlyDictionary<string, string> eye)
+    {
+        var all = Map<string?>();
+        foreach (var key in EyeKeys) all[key] = eye.GetValueOrDefault(key);
+        return all;
+    }
+
     // ---------------- as text, between a VPin and the server ----------------
 
     /// <summary>One "Section/Key = value" line for each setting; nothing after the "=": not set (the table's own applies).</summary>
@@ -203,5 +247,6 @@ public static class TableSettings
     /// <summary>Whether every setting of a list's table is one that travels, with a value VPX can have.</summary>
     public static bool Valid(LibraryTable table) =>
         (table.Settings?.Count ?? 0) <= Max && (table.Settings ?? new Dictionary<string, string>()).All(s => Valid(s.Key, s.Value))
-        && Of(table.Levels).All(l => Valid(l.Key, l.Value));
+        && Of(table.Levels).All(l => Valid(l.Key, l.Value))
+        && (table.Eye ?? new Dictionary<string, string>()).All(e => EyeKeys.Contains(e.Key) && e.Value is not null && Number(e.Value) is not null);
 }

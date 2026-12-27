@@ -2328,6 +2328,147 @@ public class LibraryWorkerTests
         Assert.DoesNotContain("ViewCab", file[0].Placed);
     }
 
+    static string Eye(string cab, string y, string z, string extra = "") =>
+        $"[Player]\r\nScreenWidth = 92\r\nScreenHeight = 51.7\r\nScreenInclination = 0\r\nScreenPlayerX = 0\r\nScreenPlayerY = {y}\r\nScreenPlayerZ = {z}\r\n{extra}[TableOverride]\r\n{cab}\r\n";
+
+    [Fact]
+    public async Task The_eye_goes_with_the_curators_cabinet_view_and_a_view_or_eye_of_the_members_own_stays()
+    {
+        const string Old = "[Player]\r\nBallTrail = 1\r\nScreenPlayerY = -5\r\n[TableOverride]\r\nViewCabScaleX = 1\r\n";
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        SortedDictionary<string, string> EyeAt(string t) => TableIni.ReadEye(follower.At(t + ".ini"));
+        string? ViewAt(string t) => TableIni.Read(follower.At(t + ".ini")).GetValueOrDefault("TableOverride/ViewCab");
+        var all = new[] { "Half", "Own", "Follows", "New" };
+        foreach (var t in all)
+        {
+            curator.Put(t + ".vpx", "table " + t);
+            if (t != "New") follower.Put(t + ".vpx", "table " + t);
+            curator.Put(t + ".ini", Eye("ViewCabScaleX = 1.2", "-17", "88"));
+        }
+        follower.Put("Half.ini", Old.Replace("ScaleX = 1", "ScaleX = 1.200000")); // a PinBot from before this placed the view alone
+        follower.Put("Own.ini", Old);
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        // apart from the settings, which a PinBot from before this checks name by name
+        var listed = LibraryList.Parse(server.Published!.List.List)!.Tables.First(t => t.Name == "Half");
+        Assert.Equal(("-17", "88", "92"), (listed.Eye!["ScreenPlayerY"], listed.Eye["ScreenPlayerZ"], listed.Eye["ScreenWidth"]));
+        Assert.Equal(["TableOverride/ViewCab"], listed.Settings!.Keys);
+
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        foreach (var t in new[] { "Half", "Follows", "New" }) Assert.Equal(("ScaleX=1.2", "-17", "88", "92"), (ViewAt(t), EyeAt(t)["ScreenPlayerY"], EyeAt(t)["ScreenPlayerZ"], EyeAt(t)["ScreenWidth"]));
+        Assert.Contains("BallTrail = 1", follower.Read("Half.ini"));
+        Assert.Equal(Old, follower.Read("Own.ini"));
+
+        // nothing to do the next time
+        var written = all.Select(t => File.GetLastWriteTimeUtc(follower.At(t + ".ini"))).ToList();
+        await follower.PassAsync(LibraryVPin.Follower, 1, "again");
+        Assert.Equal(written, all.Select(t => File.GetLastWriteTimeUtc(follower.At(t + ".ini"))));
+
+        // VPX saves Follows its own way, without the zeros; the member moves the eye of Half. The curator moves only the eye
+        follower.Put("Follows.ini", "[Player]\r\nScreenWidth = 92.000000\r\nScreenHeight = 51.700001\r\nScreenPlayerY = -17.000000\r\nScreenPlayerZ = 88.000000\r\n[TableOverride]\r\nViewCabScaleX = 1.200000\r\n");
+        follower.Put("Half.ini", Eye("ViewCabScaleX = 1.2", "-30", "88"));
+        foreach (var t in all) curator.Put(t + ".ini", Eye("ViewCabScaleX = 1.2", "-20", "90"));
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal(("-20", "-20", "-30"), (EyeAt("Follows")["ScreenPlayerY"], EyeAt("New")["ScreenPlayerY"], EyeAt("Half")["ScreenPlayerY"]));
+        Assert.Equal(Old, follower.Read("Own.ini"));
+
+        // a list that doesn't know the eye (the curator's VPX settings can't be found): the one here stays
+        foreach (var t in all) curator.Put(t + ".ini", "[TableOverride]\r\nViewCabScaleX = 1.3\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 2);
+        await follower.PassAsync(LibraryVPin.Follower, 3);
+        Assert.Equal("ScaleX=1.3", ViewAt("Follows"));
+        Assert.Equal(("-20", "-20"), (EyeAt("Follows")["ScreenPlayerY"], EyeAt("New")["ScreenPlayerY"]));
+        Assert.Equal(("ScaleX=1.2", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"])); // never the new view with their eye
+
+        // they make a view of their own, and later take the curator's again: whole
+        follower.Put("Half.ini", Eye("ViewCabScaleX = 1.5", "-30", "88"));
+        foreach (var t in all) curator.Put(t + ".ini", Eye("ViewCabScaleX = 1.4", "-21", "91"));
+        await curator.PassAsync(LibraryVPin.Curator, 3);
+        await follower.PassAsync(LibraryVPin.Follower, 4);
+        Assert.Equal(("ScaleX=1.5", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"]));
+        follower.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(follower, "Half"), new SetupInstall(1, "settings", "Half", "cabinet", "TableOverride/ViewCab = ScaleX=1.4"), "cabinet"));
+        await follower.PassAsync(LibraryVPin.Follower, 4, "again");
+        Assert.Equal(("ScaleX=1.4", "-21", "91"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"], EyeAt("Half")["ScreenPlayerZ"]));
+
+        // they move only the eye, a new view waits, and they take that one in Discord: whole too
+        follower.Put("Half.ini", Eye("ViewCabScaleX = 1.4", "-30", "91"));
+        foreach (var t in all) curator.Put(t + ".ini", Eye("ViewCabScaleX = 1.6", "-22", "92"));
+        await curator.PassAsync(LibraryVPin.Curator, 4);
+        await follower.PassAsync(LibraryVPin.Follower, 5);
+        Assert.Equal(("ScaleX=1.4", "-30"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"]));
+        follower.In(() => PinBot.Agent.Sessions.SessionWatcher.InstallSettings(Of(follower, "Half"), new SetupInstall(2, "settings", "Half", "cabinet", "TableOverride/ViewCab = ScaleX=1.6"), "cabinet"));
+        await follower.PassAsync(LibraryVPin.Follower, 5, "again");
+        Assert.Equal(("ScaleX=1.6", "-22"), (ViewAt("Half"), EyeAt("Half")["ScreenPlayerY"]));
+
+        // the curator goes back to the table's own view: the eye goes with it
+        foreach (var t in all) curator.Put(t + ".ini", "[Player]\r\nBallTrail = 1\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 5);
+        await follower.PassAsync(LibraryVPin.Follower, 6);
+        foreach (var t in new[] { "Half", "Follows", "New" }) { Assert.Null(ViewAt(t)); Assert.Empty(EyeAt(t)); }
+        Assert.Equal(Old, follower.Read("Own.ini"));
+    }
+
+    [Fact]
+    public async Task What_VPX_left_out_of_a_view_comes_from_its_own_settings_on_both_sides()
+    {
+        static Func<string, string, VpxSetup[]> Vpx(string lines)
+        {
+            var ini = Path.Combine(TestData.TempDir(), "VPinballX.ini");
+            File.WriteAllText(ini, "[Player]\r\n" + lines);
+            return (tables, pinmame) => [new VpxSetup(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), new Version(10, 9), ini, false, Path.Combine(pinmame, "nvram"), "test", [tables], null, pinmame, Path.Combine(pinmame, "roms"))];
+        }
+        var server = new FakeServer();
+        var curator = new VPin(server, setups: Vpx("ScreenWidth = 106.7\r\nScreenHeight = 60\r\nScreenPlayerX = 0\r\nScreenPlayerY = 0\r\nScreenPlayerZ = 70\r\nScreenInclination = 0\r\n"));
+        var follower = new VPin(server, setups: Vpx("ScreenWidth = 69.7\r\nScreenHeight = 39.2\r\nScreenPlayerX = 0\r\nScreenPlayerY = -15\r\nScreenPlayerZ = 70\r\nScreenInclination = 10\r\n"));
+        foreach (var v in new[] { curator, follower }) v.Put("T.vpx", "table T");
+        follower.Put("T.ini", "[TableOverride]\r\nViewCabScaleX = 1.2\r\n");
+        curator.Put("T.ini", "[Player]\r\nScreenPlayerY = -17\r\n[TableOverride]\r\nViewCabScaleX = 1.2\r\n");
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        var eye = TableIni.ReadEye(follower.At("T.ini"));
+        Assert.Equal(("106.7", "60", "0", "0", "-17", "70"), (eye["ScreenWidth"], eye["ScreenHeight"], eye["ScreenInclination"], eye["ScreenPlayerX"], eye["ScreenPlayerY"], eye["ScreenPlayerZ"]));
+
+        // the follower's VPX saves the view without what is the same in its own settings: still the library's
+        follower.Put("T.ini", "[Player]\r\nScreenWidth = 106.699997\r\nScreenHeight = 60.0\r\nScreenInclination = 0.0\r\nScreenPlayerY = -17.0\r\n[TableOverride]\r\nViewCabScaleX = 1.200000\r\n");
+        curator.Put("T.ini", "[TableOverride]\r\nViewCabScaleX = 1.3\r\n"); // no eye of its own at all: the curator's VPX has one
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        eye = TableIni.ReadEye(follower.At("T.ini"));
+        Assert.Equal(("0", "106.7", "ScaleX=1.3"), (eye["ScreenPlayerY"], eye["ScreenWidth"], TableIni.Read(follower.At("T.ini"))["TableOverride/ViewCab"]));
+    }
+
+    [Fact]
+    public async Task A_curators_ini_without_an_eye_is_placed_once_and_left_alone()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        var follower = new VPin(server);
+        curator.Put("A.vpx", "table A");
+        curator.Put("A.ini", "[TableOverride]\r\nViewCabFOV = 45\r\n");
+        curator.Put("B.vpx", "table B");
+        curator.Put("B.ini", "[Player]\r\nScreenWidth = 92\r\n"); // a screen without a view: nothing that travels by itself
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        var written = File.GetLastWriteTimeUtc(follower.At("A.ini"));
+        await follower.PassAsync(LibraryVPin.Follower, 1, "again");
+        Assert.Equal(written, File.GetLastWriteTimeUtc(follower.At("A.ini")));
+        Assert.Equal("[Player]\r\nScreenWidth = 92\r\n", follower.Read("B.ini"));
+        Assert.Null(LibraryList.Parse(server.Published!.List.List)!.Tables.First(t => t.Name == "B").Eye);
+    }
+
+    [Fact]
+    public void An_eye_VPX_can_not_have_refuses_the_list()
+    {
+        var table = new LibraryTable("T", [new LibraryFile(LibraryRoles.Table, "T.vpx", 1, new string('a', 64))]);
+        string? Problem(string key, string value) => LibraryCheck.ListProblem(new([table with { Eye = new Dictionary<string, string> { [key] = value } }]));
+        Assert.DoesNotContain("\"eye\"", new LibraryList([table]).ToJson());
+        Assert.Null(Problem("ScreenPlayerZ", "88.3"));
+        Assert.Contains("setting", Problem("ScreenPlayerZ", "88\nBallTrail = 1"));
+        Assert.Contains("setting", Problem("BallTrail", "1"));
+    }
+
     [Fact]
     public async Task What_the_library_took_away_and_a_first_ini_are_known_as_the_librarys_and_levels_of_an_older_PinBot_stay_known()
     {

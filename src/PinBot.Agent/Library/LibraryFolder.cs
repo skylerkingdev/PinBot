@@ -184,8 +184,10 @@ public static class LibraryFolder
     /// </summary>
     /// <param name="pinmame">a table's ROM name and the PinMAME folders it uses, when both are certain: its ROM and colour files join the list</param>
     /// <param name="sources">filled with where each listed file is on this VPin, by SHA-256 (for uploading it)</param>
+    /// <param name="eyeDefaults">the eye in VPX's own settings: what a table's view uses where its .ini names none</param>
     public static LibraryList Build(string root, HashCache cache, Func<bool> keepGoing, List<string>? skipped = null,
-        Func<string, (string Rom, PinMamePlace Place)?>? pinmame = null, Dictionary<string, string>? sources = null)
+        Func<string, (string Rom, PinMamePlace Place)?>? pinmame = null, Dictionary<string, string>? sources = null,
+        IReadOnlyDictionary<string, string>? eyeDefaults = null)
     {
         root = Path.GetFullPath(root).TrimEnd('\\');
         var tables = new List<LibraryTable>();
@@ -199,7 +201,7 @@ public static class LibraryFolder
             }
             var files = new List<LibraryFile>();
             LibraryLevels? levels;
-            IReadOnlyDictionary<string, string>? settings;
+            IReadOnlyDictionary<string, string>? settings, eye;
             void Add(string role, string file, string? place = null)
             {
                 if (!File.Exists(file)) return;
@@ -224,6 +226,9 @@ public static class LibraryFolder
                 Add(LibraryRoles.Ini, Path.ChangeExtension(vpx, ".ini"));
                 Add(LibraryRoles.Display, Path.ChangeExtension(vpx, ".nix"));
                 (levels, settings) = TableSettings.ForList(Discovery.TableIni.Read(Path.ChangeExtension(vpx, ".ini")));
+                eye = settings?.ContainsKey(TableSettings.CabinetView) == true
+                    && TableSettings.FullEye(Discovery.TableIni.ReadEye(Path.ChangeExtension(vpx, ".ini")), eyeDefaults ?? TableSettings.Map<string>()) is var full
+                    && TableSettings.IsWhole(full) ? full : null;
                 if (pinmame?.Invoke(vpx) is { } pm)
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");
@@ -238,7 +243,7 @@ public static class LibraryFolder
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
             var display = files.Find(f => f.Role == LibraryRoles.Display);
             if (display is not null) files.Remove(display);
-            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display));
+            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display, eye));
         }
         // playlist files belong to no table; PinBot never reads what is in them
         var loose = new List<LibraryFile>();

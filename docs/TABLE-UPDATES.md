@@ -318,7 +318,8 @@ Status: built 2026-12-23. What a setting is, and what may be in one, is in one p
 
 - **What travels:** numbers in `[TableOption]`; numbers in `[TableOverride]` other than views (such as `Difficulty`); and
   three volume levels in `[Player]`. Each view mode's `View…` lines are one setting, because they only make sense
-  together. Everything else in `[Player]` (screen, player position, graphics) belongs to that VPin and is never read.
+  together. Everything else in `[Player]` (screen, player position, graphics) belongs to that VPin and is
+  not shared here. Only the library sends the eye with a cabinet view (see LIBRARY.md).
 - **Noticed:** the VPin sends them with its table list. A change is a `pov` update holding only what changed, so a
   member gets one question about a table and one post. The first list from a PinBot that sends them asks nothing.
   VPX writes six decimals with its own rounding, so values are compared with a tolerance.
