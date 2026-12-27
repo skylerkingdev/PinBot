@@ -20,6 +20,7 @@ const string Usage = """
       pinbot diff  BEFORE.nv AFTER.nv [--rom ROM]  compare two NVRAM files of the same ROM
       pinbot challenge start TABLE.vpx HOURS       start a challenge on a table, as the member who paired this VPin
       pinbot challenge end ID                      end one they started (both for other programs: they answer in JSON)
+      pinbot controls                              set up your buttons, plunger and nudge in VPX 10.9, step by step
       pinbot notice                                third-party licences
 
     --library DIR (with scan) chooses the table folder a community's library uses, when this VPin has several and
@@ -104,6 +105,8 @@ try
             return commands.Status();
         case "report":
             return commands.Report();
+        case "controls":
+            return ControlSetup.Open(Installations.Discover(LocalState.Load().VpxLaunches).Setups);
         case "uninstall":
             return args.Contains("--ask") ? commands.UninstallAsked(Console.In) : commands.Uninstall();
         case "notice":

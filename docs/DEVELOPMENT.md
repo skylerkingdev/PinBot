@@ -26,6 +26,8 @@ accept.
 
 - `src/PinBot.Agent`: the VPin agent. `Scoring/` decodes memory maps and diffs NVRAM, `Discovery/` finds VPX,
   tables, ROMs and NVRAM, `Sessions/` reads each game when PinMAME saves its score file, `Nvram/` prepares and restores competition files.
+- `src/PinBot.Controls`: **Set up my controls**, a small window of its own that `pinbot.exe` carries inside it. It is built
+  for the .NET Framework that comes with Windows, so it stays small. It also works alone: started without PinBot, it finds VPX itself.
 - `src/PinBot.Server`: the server and Discord bot. `src/PinBot.Updater`: keeps a server on the latest release.
 - `src/PinBot.Contracts`: what the agent, server and updater exchange, and release signing.
 - `tools/`: the signing tool, the variant list generator, and an emulator self-test.
