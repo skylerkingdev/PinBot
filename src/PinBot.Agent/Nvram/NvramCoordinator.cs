@@ -655,17 +655,20 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     // ---------------- a table without a score file ----------------
 
     /// <summary>
-    /// Whether a first score file may be put at <paramref name="nvPath"/>: there is none, and no unfinished entry waits
+    /// Whether a first score file may be put at <paramref name="nvPath"/>: there is none (or one its game never set up,
+    /// without a score or a setting in it), and no unfinished entry waits
     /// for one. An entry whose own file is gone from its place may still get the player's scores put back there, and
     /// looks for its file among this ROM's others: a new file would stand in the way of both.
     /// </summary>
-    public bool Lacks(string rom, string nvPath) => !File.Exists(nvPath) && !Awaited(rom, nvPath);
+    public bool Lacks(string rom, string nvPath) => (!File.Exists(nvPath) || NeverSetUp(rom, nvPath)) && !Awaited(rom, nvPath);
+
+    bool NeverSetUp(string rom, string nvPath) => HighScoreReader.NeverSetUp(maps.TryLoad(rom, out _), nvPath);
 
     /// <summary>An unfinished entry holds this place, or looks for its file among this ROM's.</summary>
     bool Awaited(string rom, string nvPath) =>
         LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
 
-    /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file that is there.</summary>
+    /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file with anything of a player's in it.</summary>
     public bool Create(string rom, string nvPath, byte[] file)
     {
         bool created = false;
@@ -679,12 +682,16 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
                 WriteDurable(tmp, file, atomic: false);
                 Fault("create.tmp-written");
                 if (!mayTouch(nvPath)) return; // a VPX started
-                File.Move(tmp, nvPath, overwrite: false); // fails when a file has appeared
+                File.Move(tmp, nvPath, overwrite: NeverSetUp(rom, nvPath)); // fails when another file has appeared
                 created = true;
             }
-            catch (IOException) when (File.Exists(nvPath)) { }
+            catch (IOException) when (File.Exists(nvPath) && !NeverSetUp(rom, nvPath)) { }
             finally { File.Delete(tmp); }
-            if (created) Replaced?.Invoke(nvPath);
+            if (!created) return;
+            Replaced?.Invoke(nvPath);
+            // a competition that could not use the file before can use this one
+            foreach (var e in LoadEntries().Where(e => e.State == CompState.Refused && SamePath(e.NvPath, nvPath)))
+                Transition(e, CompState.Abandoned, "the score file was never set up, and is now; it is prepared again");
         });
         return created;
     }
@@ -753,6 +760,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             if (status != ExtractStatus.NoFile) Log.Warn($"[nvram] {comp.Id} {comp.Rom}: deferred, {status} {detail}");
             return;
         }
+        if (map?.NeverSetUp(original) == true) return; // as good as none: it waits for Create
         if (!PassesGate(comp, map, original)) return;
 
         var e = new JournalEntry

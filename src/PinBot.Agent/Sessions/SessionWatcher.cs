@@ -783,7 +783,11 @@ public sealed partial class SessionWatcher(
     bool ToPrepare(TableInfo t) => t.Start is not null && t.NeedsVpx is null && !_notNow.Contains(t.NvPath!) && nvram!.Lacks(t.Rom!, t.NvPath!);
 
     /// <summary>Whether a table's score file is there, or PinBot is about to make it.</summary>
-    bool HasScoreFile(string nvPath) => File.Exists(nvPath) || _romsToStart && _tables.Any(t => t.NvPath is not null && SamePath(t.NvPath, nvPath) && ToPrepare(t));
+    bool HasScoreFile(string nvPath)
+    {
+        var here = _tables.Where(t => t.NvPath is not null && SamePath(t.NvPath, nvPath)).ToList();
+        return _romsToStart && here.Any(ToPrepare) || File.Exists(nvPath) && !here.Any(t => t.NvState == NvState.NotCreatedYet && nvram!.Lacks(t.Rom!, nvPath));
+    }
 
     volatile bool _volumesToSet = true;
     DateTime _volumesAgain = DateTime.MaxValue;
