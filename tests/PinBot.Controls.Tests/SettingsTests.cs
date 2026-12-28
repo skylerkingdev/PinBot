@@ -115,13 +115,32 @@ namespace PinBot.Controls.Tests
             Same("Key;29 | Pin;10|Pin;10|" + Choices.Nothing, Map(ini, "LeftNudge") + "|" + Map(ini, "LeftMagna") + "|" + Map(ini, "CenterNudge"), "both jobs");
             Same(0, c.Taken.Count, "nothing left to ask");
 
+            // a second stage with a switch of its own is asked about; one that only follows its flipper is not
+            c = new Choices();
+            c.Buttons["LeftMagna"] = "Pin;9";
+            c.Apply(Ini("[Input]\r\nMapping.LeftFlipper = Pin;5\r\nMapping.LeftStagedFlipper = Pin;9\r\n"));
+            Same("LeftStagedFlipper", string.Join(",", c.Taken.Where(t => !Choices.Follows(t.Key, c.Taken.Select(o => o.Key))).Select(t => t.Key)), "its own switch");
+            c.Apply(Ini("[Input]\r\nMapping.LeftFlipper = Pin;9\r\nMapping.LeftStagedFlipper = Pin;9\r\n"));
+            Same("LeftFlipper", string.Join(",", c.Taken.Where(t => !Choices.Follows(t.Key, c.Taken.Select(o => o.Key))).Select(t => t.Key)), "the flipper's");
+
             // nudge buttons: strengths that hide a nudge are put right, others stay; a sensor goes only when buttons were chosen instead of it
             c = new Choices { NoSensor = true };
             c.Buttons["LeftNudge"] = "Pin;10";
             var strong = Ini(Magna);
             c.Apply(strong);
             Same("1.000000|1.000000|0||True", strong.Get("Player", "NudgeStrength") + "|" + strong.Get("Player", "KeyboardNudgeStrength") + "|" + strong.Get("Input", "NudgeSensorCount") + "|" + Map(strong, "Nudge0.AccX") + "|" + c.SensorOff, "buttons only");
-            VpxPlaces.RestoreControls(strong, Ini(Magna));
+            Same("NudgeStrength,KeyboardNudgeStrength", string.Join(",", c.Raised), "what was raised");
+            Same("", string.Join(",", new Choices().Raised), "nothing raised");
+            Ini(Magna, out path);
+            var backup = VpxPlaces.Backup(path, c.Raised);
+            var later = Ini("[Player]\r\nNudgeStrength = 1.5\r\nKeyboardNudgeStrength = 1\r\n[Input]\r\n");
+            VpxPlaces.RestoreControls(later, IniFile.Load(backup));
+            Same("1.5|0", later.Get("Player", "NudgeStrength") + "|" + later.Get("Player", "KeyboardNudgeStrength"), "undo leaves what was changed since");
+            later = Ini("[Player]\r\nNudgeStrength = 1\r\n[Input]\r\n");
+            VpxPlaces.RestoreControls(later, Ini(Magna));
+            Same("1", later.Get("Player", "NudgeStrength"), "undo leaves what this never raised");
+            VpxPlaces.RestoreControls(strong, IniFile.Load(backup));
+            File.Delete(path); File.Delete(backup);
             Same("0.020000|0|1|Pin;512;A;0;1;1", strong.Get("Player", "NudgeStrength") + "|" + strong.Get("Player", "KeyboardNudgeStrength") + "|" + strong.Get("Input", "NudgeSensorCount") + "|" + Map(strong, "Nudge0.AccX"), "undo");
             const string Own = "[Player]\r\nNudgeStrength = 0\r\nKeyboardNudgeStrength = 2.0\r\n[Input]\r\nNudgeSensorCount = 1\r\n";
             c.NoSensor = false;
@@ -160,6 +179,7 @@ namespace PinBot.Controls.Tests
                 Same(0f, vpx(p[0]), "rest");
                 Same(true, Math.Abs(vpx(p[0] + p[1]) - 1) < 0.001 && vpx(p[0] + p[1] / 2) > 0.4f, "halfway and all the way");
             }
+            Same(true, Detect.FromRest(new Detect.Hit { Rest = 0.3f, Peak = 0.6f }, 0.3f, out dead, out scale) && dead < 0.41f, "one odd reading while it rested");
             Same(false, Detect.FromRest(new Detect.Hit { Rest = -1f, Peak = 2f }, 0, out dead, out scale), "pulled through 0");
             Same(false, Detect.FromRest(new Detect.Hit { Rest = 0.9f, Peak = -0.9f }, 0, out dead, out scale), "pulled to 0");
 

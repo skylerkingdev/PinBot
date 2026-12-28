@@ -122,7 +122,7 @@ namespace PinBot.Controls
                     bool again = _reopen;
                     if (tick++ % 100 == 0 || again)
                     {
-                        _reopen = false;
+                        if (again) _reopen = false;
                         var ids = Ids();
                         if (again || known == null || !ids.SequenceEqual(known)) { Open(ids); known = ids; _ready.Set(); var c = Changed; if (c != null) c(); }
                     }

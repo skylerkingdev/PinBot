@@ -162,6 +162,8 @@ namespace PinBot.Controls
 
         /// <summary>What the last <see cref="Apply"/> took away that was not just a default key: the action, and the button.</summary>
         public readonly List<KeyValuePair<string, string>> Taken = new List<KeyValuePair<string, string>>();
+        /// <summary>The strengths the last <see cref="Apply"/> put right.</summary>
+        public readonly List<string> Raised = new List<string>();
         public bool SensorOff { get; private set; }
 
         static readonly string[] NudgeIds = { "LeftNudge", "RightNudge", "CenterNudge" };
@@ -186,6 +188,7 @@ namespace PinBot.Controls
         public List<string> Apply(IniFile ini)
         {
             Taken.Clear();
+            Raised.Clear();
             SensorOff = false;
             var before = VpxAction.All.ToDictionary(a => a.Id, a => Effective(ini, a));
             var set = new Dictionary<string, string>(Buttons);
@@ -227,7 +230,7 @@ namespace PinBot.Controls
             else if (NoSensor && ByButton) NoSensors(ini);
             if (ByButton || (NudgeX != null && NudgeY != null))
                 foreach (var k in TooWeak.Keys)
-                    if ((k == Shake || ByButton) && IsTooWeak(k, ini.Get("Player", k))) ini.Set("Player", k, "1.000000");
+                    if ((k == Shake || ByButton) && IsTooWeak(k, ini.Get("Player", k))) { ini.Set("Player", k, "1.000000"); Raised.Add(k); }
 
             // VPX offers its own layout for a controller it knows; that would undo this one
             var devices = Buttons.Values.Select(b => b.Split(';')[0])
@@ -250,16 +253,24 @@ namespace PinBot.Controls
             return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && Math.Abs(v - TooWeak[key]) < 0.0005f;
         }
 
-        /// <summary>Undo: the two settings above go back only where <see cref="Apply"/> changed them.</summary>
+        /// <summary>Undo: the two settings above go back only where <see cref="Apply"/> raised them (the backup says so) and nobody changed them since.</summary>
         public static void RestoreStrength(IniFile ini, IniFile backup)
         {
-            foreach (var k in TooWeak.Keys) if (IsTooWeak(k, backup.Get("Player", k))) ini.Set("Player", k, backup.Get("Player", k));
+            float now;
+            foreach (var k in (backup.Get("PinBot", "Raised") ?? "").Split(',').Where(TooWeak.ContainsKey))
+                if (float.TryParse(ini.Get("Player", k), NumberStyles.Float, CultureInfo.InvariantCulture, out now) && now == 1f) ini.Set("Player", k, backup.Get("Player", k));
         }
+
+        /// <summary>A flipper's second stage that only follows its flipper is not worth a line of its own.</summary>
+        public static bool Follows(string id, IEnumerable<string> others) { return PartnerOf(id) != null && others.Contains(PartnerOf(id)); }
 
         void NoSensors(IniFile ini)
         {
             int count;
             if (!int.TryParse(ini.Get("Input", "NudgeSensorCount"), out count) || count <= 0) return;
+            // VPX would offer the board's own layout again, sensor and all
+            foreach (var d in ini.Keys("Input").Where(k => k.StartsWith("Mapping.Nudge", StringComparison.OrdinalIgnoreCase)).Select(k => ini.Get("Input", k).Split(';')[0]).Where(d => d.StartsWith("SDLJoy_")).Distinct().ToList())
+                ini.Set("Input", "Device." + d + ".NoAutoLayout", "1");
             foreach (var k in ini.Keys("Input").Distinct().Where(k => System.Text.RegularExpressions.Regex.IsMatch(k, @"^Mapping\.Nudge\d+\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase)).ToList())
                 ini.Set("Input", k, "");
             ini.Set("Input", "NudgeSensorCount", "0");
@@ -371,7 +382,7 @@ namespace PinBot.Controls
         public static bool FromRest(Hit h, float noise, out float dead, out float scale)
         {
             float full = h.Rest + h.Peak;
-            dead = Math.Abs(h.Rest) + Math.Max(0.02f, noise * 2);
+            dead = Math.Abs(h.Rest) + Math.Min(0.1f, Math.Max(0.02f, noise * 2)); // one odd reading must not eat the pull
             scale = 0;
             if (Math.Sign(full) != Math.Sign(h.Rest) || Math.Abs(full) - dead < 0.2f) return false;
             scale = Math.Sign(full) * (1 - dead) / (Math.Abs(full) - dead);
@@ -459,11 +470,12 @@ namespace PinBot.Controls
 
         public const string BackupMark = ".before-controls-";
 
-        public static string Backup(string ini)
+        public static string Backup(string ini, IEnumerable<string> raised)
         {
             var to = ini + BackupMark + DateTime.Now.ToString("yyyyMMdd-HHmmss");
             File.Copy(ini, to, true);
             File.SetAttributes(to, FileAttributes.Normal); // a read-only file makes a read-only copy
+            if (raised.Any()) File.AppendAllText(to, "\r\n[PinBot]\r\nRaised = " + string.Join(",", raised) + "\r\n");
             return to;
         }
 

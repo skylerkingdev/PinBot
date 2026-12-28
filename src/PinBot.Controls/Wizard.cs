@@ -312,14 +312,11 @@ namespace PinBot.Controls
                     int axis;
                     var pad = _pads.PadOf(hit.Index, out axis);
                     float dead = 0, scale = Detect.PlungerScale(hit);
-                    if (Detect.NotCalibrated(hit))
+                    if (Detect.NotCalibrated(hit) && !Detect.FromRest(hit, noise[hit.Index], out dead, out scale))
                     {
-                        if (HasCalibration(pad.Id)) { Go(() => OldCalibration(pad.Id)); return; }
-                        if (!Detect.FromRest(hit, noise[hit.Index], out dead, out scale))
-                        {
-                            Failed("Your plunger needs to be calibrated first", "I can see it move, but its board does not know where it rests. If a program came with the board, calibrate the plunger with that, then come back. Everything else can be set up now.", PlungerPage, "Go on without a plunger", AskNudge);
-                            return;
-                        }
+                        if (HasCalibration(pad.Id)) Go(() => OldCalibration(pad.Id));
+                        else Failed("Your plunger needs to be calibrated first", "I can see it move, but its board does not know where it rests. If a program came with the board, calibrate the plunger with that, then come back. Everything else can be set up now.", PlungerPage, "Go on without a plunger", AskNudge);
+                        return;
                     }
                     _c.Plunger = new AxisUse { Device = pad.Id, Axis = axis, Scale = scale, Dead = dead };
                     Status("Got it. Your plunger works.", Good);
@@ -330,11 +327,11 @@ namespace PinBot.Controls
 
         void OldCalibration(string pad)
         {
-            Show("Plunger", "Windows has an old calibration for this board", "It makes Windows think your plunger rests in the wrong place. Clearing it usually fixes that.\n\nIt counts for every game on this PC. A copy is kept next to your Visual Pinball settings.");
+            Show("Plunger", "Windows has an old calibration for this board", "It can make your plunger rest in the wrong place. Clearing it usually fixes that.\n\nIt counts for every game on this PC. A copy is kept next to your Visual Pinball settings.");
             Choice("Clear it and try again", null, () =>
             {
                 try { ClearCalibration(pad, Path.Combine(Path.GetDirectoryName(_ini), "plunger-calibration-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".reg")); }
-                catch (Exception ex) { Status("That did not work. Nothing was changed.\n" + ex.Message, Accent); return; }
+                catch (Exception ex) { Status("That did not work.\n" + ex.Message, Accent); return; }
                 _pads.Reopen();
                 _now = _history.Pop(); // the plunger page asked this: back on it
                 _now();
@@ -434,11 +431,11 @@ namespace PinBot.Controls
             _c.KeepBoth = false;
             try { _c.Apply(IniFile.Load(_ini)); }
             catch (Exception) { CheckPage(); return; } // Save says what is wrong
-            var taken = _c.Taken.Where(t => !t.Key.EndsWith("StagedFlipper")).ToList();
+            var taken = _c.Taken.Where(t => !Choices.Follows(t.Key, _c.Taken.Where(o => o.Value == t.Value).Select(o => o.Key))).ToList();
             if (taken.Count == 0) { CheckPage(); return; }
             var lines = taken.Select(t => "Your button for " + string.Join(" and ", _c.Buttons.Where(b => b.Value == t.Value).Select(b => Called(b.Key))) + " is already the one for " + Called(t.Key) + ".").Distinct();
             Show("Check", "Some buttons already have a job", string.Join("\n", lines) + "\n\nShould they do both?");
-            Choice("Yes, do both", "Nothing you have now stops working.", () => { _c.KeepBoth = true; Go(CheckPage); });
+            Choice("Yes, do both", "These buttons keep their old job too.", () => { _c.KeepBoth = true; Go(CheckPage); });
             Choice("No, only the new job", "You lose that button for: " + string.Join(", ", taken.Select(t => Called(t.Key)).Distinct()), () => { _c.KeepBoth = false; Go(CheckPage); });
         }
 
@@ -457,7 +454,8 @@ namespace PinBot.Controls
             string warn = "";
             try
             {
-                var lost = _c.Apply(IniFile.Load(_ini)).Where(id => !id.EndsWith("StagedFlipper")).Select(id => VpxAction.Of(id).Label).ToList();
+                var all = _c.Apply(IniFile.Load(_ini));
+                var lost = all.Where(id => !Choices.Follows(id, all)).Select(id => VpxAction.Of(id).Label).ToList();
                 if (_c.SensorOff) lines.Add("Nudge by pushing the cabinet:  off, you use buttons");
                 if (lost.Count > 0) warn = "\n\nThese no longer have that button, because you gave it a new job:  " + string.Join(", ", lost) + ".";
             }
@@ -481,7 +479,7 @@ namespace PinBot.Controls
             {
                 var ini = IniFile.Load(_ini);
                 _c.Apply(ini);
-                backup = VpxPlaces.Backup(_ini);
+                backup = VpxPlaces.Backup(_ini, _c.Raised);
                 ini.Save(_ini);
             }
             catch (Exception ex)
