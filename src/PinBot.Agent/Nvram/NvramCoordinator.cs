@@ -656,7 +656,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
 
     /// <summary>
     /// Whether a first score file may be put at <paramref name="nvPath"/>: there is none (or one its game never set up,
-    /// without a score or a setting in it), and no unfinished entry waits
+    /// without an initial or a score in it), and no unfinished entry waits
     /// for one. An entry whose own file is gone from its place may still get the player's scores put back there, and
     /// looks for its file among this ROM's others: a new file would stand in the way of both.
     /// </summary>
@@ -668,7 +668,7 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
     bool Awaited(string rom, string nvPath) =>
         LoadEntries().Any(e => (e.Blocking || e.Lost) && (SamePath(e.NvPath, nvPath) || (SameRom(e.Rom, rom) && !File.Exists(e.NvPath))));
 
-    /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file with anything of a player's in it.</summary>
+    /// <summary>Puts a table's first score file in place, under the same rule as every swap. Never over a file with an initial or a score in it; one that is replaced is copied to <see cref="KeptDir"/> first.</summary>
     public bool Create(string rom, string nvPath, byte[] file)
     {
         bool created = false;
@@ -681,17 +681,23 @@ public sealed class NvramCoordinator(string root, MemoryMaps maps, Func<string, 
             {
                 WriteDurable(tmp, file, atomic: false);
                 Fault("create.tmp-written");
+                bool blank = NeverSetUp(rom, nvPath);
+                if (blank)
+                {
+                    Directory.CreateDirectory(KeptDir);
+                    File.Copy(nvPath, Path.Combine(KeptDir, $"{Sanitize(rom)} - before it was set up {utcNow():yyyyMMddTHHmmssfff}.nv"), overwrite: true);
+                    // a competition that could not use this file can use the new one
+                    foreach (var e in LoadEntries().Where(e => e.State == CompState.Refused && SamePath(e.NvPath, nvPath)))
+                        Transition(e, CompState.Abandoned, "the score file was never set up; it is prepared again once it is");
+                }
                 if (!mayTouch(nvPath)) return; // a VPX started
-                File.Move(tmp, nvPath, overwrite: NeverSetUp(rom, nvPath)); // fails when another file has appeared
+                File.Move(tmp, nvPath, overwrite: blank && NeverSetUp(rom, nvPath)); // fails when another file has appeared
                 created = true;
             }
             catch (IOException) when (File.Exists(nvPath) && !NeverSetUp(rom, nvPath)) { }
             finally { File.Delete(tmp); }
             if (!created) return;
             Replaced?.Invoke(nvPath);
-            // a competition that could not use the file before can use this one
-            foreach (var e in LoadEntries().Where(e => e.State == CompState.Refused && SamePath(e.NvPath, nvPath)))
-                Transition(e, CompState.Abandoned, "the score file was never set up, and is now; it is prepared again");
         });
         return created;
     }

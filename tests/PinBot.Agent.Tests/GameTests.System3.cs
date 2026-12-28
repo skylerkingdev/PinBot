@@ -78,6 +78,7 @@ public sealed partial class GameTests
         Assert.Equal([50_000L, 40_000, 30_000, 20_000, 10_000], HighScoreReader.Extract(map, r.Live).Entries.Where(e => e.IsHighScore).Select(e => e.Score!.Value));
         Assert.Equal(StreetFighter[0xD3E..0xD80], r.Live[0xD3E..0xD80]); // its settings, balls per game among them
         Assert.Empty(r.Queued);
+        Assert.Equal(blankFile ? 1 : 0, Directory.Exists(r.Nvram.KeptDir) ? Directory.GetFiles(r.Nvram.KeptDir).Length : 0);
 
         r.Skew += TimeSpan.FromHours(2);
         await r.Step();
