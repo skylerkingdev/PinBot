@@ -153,6 +153,35 @@ namespace PinBot.Controls.Tests
         });
 
         [Fact]
+        public void A_button_that_nudges_is_not_taken_without_asking_and_an_old_calibration_is_cleared() => InWindow(ini =>
+        {
+            File.WriteAllText(ini, "[Player]\r\nNudgeStrength = 0.020000\r\n[Input]\r\nNudgeSensorCount = 1\r\nMapping.Nudge0.Type = 0\r\nMapping.LeftNudge = Key;29 | SDLJoy_board_1;10\r\n");
+            Open(ini, () => false);
+            bool calibrated = true;
+            _w.HasCalibration = id => calibrated && id == "SDLJoy_board_1";
+            _w.ClearCalibration = (id, copy) => { Check(copy.EndsWith(".reg") && Path.GetDirectoryName(copy) == Path.GetDirectoryName(ini), "where the copy goes"); calibrated = false; _axes[3] = 0; };
+            _axes[3] = -1;
+            Click("Start");
+            for (int i = 0; i < 7; i++) Click("Skip");
+            Until("Press your second button on the LEFT"); Button(10);
+            Until("Press your second button on the RIGHT"); Click("Skip"); Click("Skip"); Click("No");
+            Click("Yes"); UntilStatus("Now"); _axes[3] = 1; Run(300); _axes[3] = -1;
+            Until("Windows has an old calibration"); Click("Clear it"); Until("Pull the plunger"); UntilStatus("Now");
+            _axes[3] = 1; Run(300); _axes[3] = 0;
+            Until("How do you nudge"); Click("Back"); Until("Pull the plunger"); Click("Skip"); Until("How do you nudge"); Click("Skip");
+            Until("Some buttons already have a job");
+            Check(Field<Label>("_text").Text.StartsWith("Your button for left magna save is already the one for nudge from the left."), Field<Label>("_text").Text);
+            Click("No, only"); Until("Does this look right"); Check(Field<Label>("_text").Text.Contains("no longer have"), "it says what is lost");
+            Click("Back"); Until("Some buttons"); Click("Back"); Until("How do you nudge"); Click("I press buttons");
+            Until("Press the button for a nudge from the LEFT"); Click("Skip"); Button(3); Until("Press the button for a nudge FORWARD"); Click("Skip");
+            Until("Some buttons"); Click("Yes, do both"); Until("Does this look right"); Click("Save"); Until("Your controls are set up");
+            var got = IniFile.Load(ini);
+            Check(got.Get("Input", "Mapping.LeftNudge") == "Key;29 | SDLJoy_board_1;10" && got.Get("Input", "Mapping.LeftMagna") == "SDLJoy_board_1;10", "both jobs");
+            Check(got.Get("Player", "NudgeStrength") == "1.000000" && got.Get("Input", "NudgeSensorCount") == "0", "a nudge that shows, and no sensor");
+            Check(got.Get("Input", "Mapping.Plunger0.Position") == "SDLJoy_board_1;515;P;0.000000;1.000000;1.000000", "plunger " + got.Get("Input", "Mapping.Plunger0.Position"));
+        });
+
+        [Fact]
         public void A_cabinet_without_a_sensor_gets_nudge_buttons() => InWindow(ini =>
         {
             Open(ini, () => false);

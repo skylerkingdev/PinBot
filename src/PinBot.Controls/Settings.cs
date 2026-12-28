@@ -139,10 +139,10 @@ namespace PinBot.Controls
     {
         public string Device;
         public int Axis;        // VPX counts axes from 512
-        public float Scale = 1f;
+        public float Scale = 1f, Dead; // Dead: up to here VPX reads 0
         public string ToMapping(char type)
         {
-            return string.Format(CultureInfo.InvariantCulture, "{0};{1};{2};0.000000;{3:0.000000};1.000000", Device, 512 + Axis, type, Scale);
+            return string.Format(CultureInfo.InvariantCulture, "{0};{1};{2};{4:0.000000};{3:0.000000};1.000000", Device, 512 + Axis, type, Scale, Dead);
         }
     }
 
@@ -155,6 +155,17 @@ namespace PinBot.Controls
         public readonly Dictionary<string, string> Buttons = new Dictionary<string, string>();
         public AxisUse Plunger, NudgeX, NudgeY;
         public NudgeKind Kind = NudgeKind.Intent;
+        /// <summary>A button that already had a job, chosen by the person before, does both. VPX's own default keys always move.</summary>
+        public bool KeepBoth;
+        /// <summary>Nudge is done with buttons: a sensor left in the settings must not bump the table by itself.</summary>
+        public bool NoSensor;
+
+        /// <summary>What the last <see cref="Apply"/> took away that was not just a default key: the action, and the button.</summary>
+        public readonly List<KeyValuePair<string, string>> Taken = new List<KeyValuePair<string, string>>();
+        public bool SensorOff { get; private set; }
+
+        static readonly string[] NudgeIds = { "LeftNudge", "RightNudge", "CenterNudge" };
+        bool ByButton { get { return NudgeIds.Any(Buttons.ContainsKey); } }
 
         public bool Any { get { return Buttons.Count > 0 || Plunger != null || (NudgeX != null && NudgeY != null); } }
 
@@ -174,6 +185,8 @@ namespace PinBot.Controls
         /// <summary>Writes the choices. Returns the actions that lost their button to a new job, for the review page.</summary>
         public List<string> Apply(IniFile ini)
         {
+            Taken.Clear();
+            SensorOff = false;
             var before = VpxAction.All.ToDictionary(a => a.Id, a => Effective(ini, a));
             var set = new Dictionary<string, string>(Buttons);
             // a flipper's second stage follows its first one, unless it had a switch of its own
@@ -192,8 +205,9 @@ namespace PinBot.Controls
                     var partner = PartnerOf(a.Id);
                     var taken = new HashSet<string>(set.Where(s => s.Key != partner && PartnerOf(s.Key) != a.Id).Select(s => s.Value));
                     var old = Split(before[a.Id]);
-                    var left = old.Where(b => !taken.Contains(b)).ToList();
+                    var left = old.Where(b => !taken.Contains(b) || (KeepBoth && b != a.Default)).ToList();
                     if (left.Count == old.Count) continue;
+                    Taken.AddRange(old.Where(b => !left.Contains(b) && b != a.Default).Select(b => new KeyValuePair<string, string>(a.Id, b)));
                     mapping = left.Count > 0 ? string.Join(" | ", left) : Nothing;
                     lost.Add(a.Id);
                 }
@@ -210,12 +224,46 @@ namespace PinBot.Controls
                 n[pad ? "Y" : "AccY"] = NudgeY.ToMapping(pad ? 'P' : 'A');
                 Sensors(ini, "Nudge", NudgeX.Device, n, new[] { "Strength", "CabWeight" });
             }
+            else if (NoSensor && ByButton) NoSensors(ini);
+            if (ByButton || (NudgeX != null && NudgeY != null))
+                foreach (var k in TooWeak.Keys)
+                    if ((k == Shake || ByButton) && IsTooWeak(k, ini.Get("Player", k))) ini.Set("Player", k, "1.000000");
 
             // VPX offers its own layout for a controller it knows; that would undo this one
             var devices = Buttons.Values.Select(b => b.Split(';')[0])
                 .Concat(new[] { Plunger, NudgeX, NudgeY }.Where(x => x != null).Select(x => x.Device)).Where(d => d != "Key").Distinct();
             foreach (var d in devices) ini.Set("Input", "Device." + d + ".NoAutoLayout", "1");
             return lost;
+        }
+
+        const string Shake = "NudgeStrength", Push = "KeyboardNudgeStrength";
+
+        /// <summary>
+        /// Two settings under which a nudge seems to do nothing. The screen shake was 0.02 by default in VPX 10.8, on another scale: 10.9
+        /// takes the number over and hardly moves. The strength of a nudge button (VPX says "keyboard") can be 0. Any other value is somebody's choice.
+        /// </summary>
+        static readonly Dictionary<string, float> TooWeak = new Dictionary<string, float> { { Shake, 0.02f }, { Push, 0f } };
+
+        static bool IsTooWeak(string key, string value)
+        {
+            float v;
+            return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && Math.Abs(v - TooWeak[key]) < 0.0005f;
+        }
+
+        /// <summary>Undo: the two settings above go back only where <see cref="Apply"/> changed them.</summary>
+        public static void RestoreStrength(IniFile ini, IniFile backup)
+        {
+            foreach (var k in TooWeak.Keys) if (IsTooWeak(k, backup.Get("Player", k))) ini.Set("Player", k, backup.Get("Player", k));
+        }
+
+        void NoSensors(IniFile ini)
+        {
+            int count;
+            if (!int.TryParse(ini.Get("Input", "NudgeSensorCount"), out count) || count <= 0) return;
+            foreach (var k in ini.Keys("Input").Distinct().Where(k => System.Text.RegularExpressions.Regex.IsMatch(k, @"^Mapping\.Nudge\d+\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase)).ToList())
+                ini.Set("Input", k, "");
+            ini.Set("Input", "NudgeSensorCount", "0");
+            SensorOff = true;
         }
 
         /// <summary>Puts a sensor first. One of the same controller is replaced (its <paramref name="keep"/> values stay); others move down.</summary>
@@ -313,8 +361,22 @@ namespace PinBot.Controls
             return 9.80665f * (pinscape ? 1 : front ? -sign : sign);
         }
 
-        /// <summary>VPX takes 0 as rest and cannot shift it: a plunger that rests far from there works only once its board is calibrated.</summary>
+        /// <summary>VPX takes 0 as rest and cannot shift it.</summary>
         public static bool NotCalibrated(Hit h) { return Math.Abs(h.Rest) > Math.Abs(h.Peak) * 0.3f; }
+
+        /// <summary>
+        /// A plunger that rests away from 0 and is pulled further away still works: VPX is told to read nothing up to where it rests.
+        /// One that is pulled towards or through 0 does not.
+        /// </summary>
+        public static bool FromRest(Hit h, float noise, out float dead, out float scale)
+        {
+            float full = h.Rest + h.Peak;
+            dead = Math.Abs(h.Rest) + Math.Max(0.02f, noise * 2);
+            scale = 0;
+            if (Math.Sign(full) != Math.Sign(h.Rest) || Math.Abs(full) - dead < 0.2f) return false;
+            scale = Math.Sign(full) * (1 - dead) / (Math.Abs(full) - dead);
+            return true;
+        }
 
         /// <summary>Full pull becomes 1. A board that is calibrated already keeps its exact range.</summary>
         public static float PlungerScale(Hit h)
@@ -411,6 +473,7 @@ namespace PinBot.Controls
             foreach (var k in ini.Keys("Input").Distinct().ToList())
                 if (backup.Get("Input", k) == null) ini.Set("Input", k, k.StartsWith("Mapping.", StringComparison.OrdinalIgnoreCase) ? "" : k.EndsWith("NoAutoLayout") || k.EndsWith("Count") ? "0" : ini.Get("Input", k));
             foreach (var k in backup.Keys("Input").Distinct().ToList()) ini.Set("Input", k, backup.Get("Input", k));
+            Choices.RestoreStrength(ini, backup);
         }
 
         public static string LastBackup(string ini)

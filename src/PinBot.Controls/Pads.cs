@@ -2,10 +2,13 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace PinBot.Controls
 {
@@ -65,7 +68,7 @@ namespace PinBot.Controls
     {
         readonly Thread _thread;
         readonly ManualResetEvent _ready = new ManualResetEvent(false);
-        volatile bool _stop;
+        volatile bool _stop, _reopen;
         readonly object _lock = new object();
         List<Pad> _pads = new List<Pad>();
         float[] _now = new float[0];
@@ -93,6 +96,9 @@ namespace PinBot.Controls
         public List<float[]> Recorded { get { lock (_lock) return _record == null ? new List<float[]>() : _record.ToList(); } }
         public void StopRecording() { lock (_lock) _record = null; }
 
+        /// <summary>Opens every controller anew: Windows reads a calibration only then.</summary>
+        public void Reopen() { _reopen = true; }
+
         public Pad PadOf(int index, out int axis)
         {
             var p = List.First(x => index >= x.FirstAxis && index < x.FirstAxis + x.Axes);
@@ -113,10 +119,12 @@ namespace PinBot.Controls
                 {
                     Sdl.SDL_PumpEvents();
                     Sdl.SDL_UpdateJoysticks();
-                    if (tick++ % 100 == 0)
+                    bool again = _reopen;
+                    if (tick++ % 100 == 0 || again)
                     {
+                        _reopen = false;
                         var ids = Ids();
-                        if (known == null || !ids.SequenceEqual(known)) { Open(ids); known = ids; _ready.Set(); var c = Changed; if (c != null) c(); }
+                        if (again || known == null || !ids.SequenceEqual(known)) { Open(ids); known = ids; _ready.Set(); var c = Changed; if (c != null) c(); }
                     }
                     Read();
                     Thread.Sleep(2);
@@ -213,5 +221,45 @@ namespace PinBot.Controls
         }
 
         public void Dispose() { _stop = true; if (_thread != null) _thread.Join(2000); }
+    }
+
+    /// <summary>
+    /// A calibration made in Windows' own "Set up USB game controllers" (joy.cpl). It takes the middle of the range for the resting place,
+    /// also for a plunger, which rests at an end: that then reads -1 at rest and 0 when pulled halfway. Windows keeps none unless someone made one.
+    /// </summary>
+    public static class WindowsCalibration
+    {
+        const string Root = @"System\CurrentControlSet\Control\MediaProperties\PrivateProperties\DirectInput\";
+
+        /// <summary>The board's key, from the vendor and product in the name SDL gives it; null for another kind of name.</summary>
+        public static string KeyOf(string padId)
+        {
+            var m = Regex.Match(padId ?? "", "^SDLJoy_[0-9a-f]{8}([0-9a-f]{2})([0-9a-f]{2})0000([0-9a-f]{2})([0-9a-f]{2})0000", RegexOptions.IgnoreCase);
+            return m.Success ? (Root + "VID_" + m.Groups[2].Value + m.Groups[1].Value + "&PID_" + m.Groups[4].Value + m.Groups[3].Value) + @"\Calibration" : null;
+        }
+
+        /// <summary>The keys with calibrated axes; the rest of what Windows keeps there only numbers the controllers.</summary>
+        static List<string> Axes(string padId)
+        {
+            var found = new List<string>();
+            var key = KeyOf(padId);
+            if (key == null) return found;
+            using (var k = Registry.CurrentUser.OpenSubKey(key))
+                foreach (var one in k == null ? new string[0] : k.GetSubKeyNames())
+                    using (var axes = k.OpenSubKey(one + @"\Type\Axes"))
+                        if (axes != null && axes.SubKeyCount > 0) found.Add(key + "\\" + one + @"\Type\Axes");
+            return found;
+        }
+
+        public static bool Exists(string padId) { return Axes(padId).Count > 0; }
+
+        /// <summary>Clears it, after a copy that a double click puts back.</summary>
+        public static void Clear(string padId, string copy)
+        {
+            var reg = Path.Combine(Environment.SystemDirectory, "reg.exe");
+            using (var p = Process.Start(new ProcessStartInfo(reg, "export \"HKCU\\" + KeyOf(padId) + "\" \"" + copy + "\" /y") { UseShellExecute = false, CreateNoWindow = true }))
+                if (!p.WaitForExit(10000) || p.ExitCode != 0 || !File.Exists(copy)) throw new IOException("Windows did not make a copy of it first.");
+            foreach (var axes in Axes(padId)) Registry.CurrentUser.DeleteSubKeyTree(axes);
+        }
     }
 }
