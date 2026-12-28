@@ -100,6 +100,57 @@ namespace PinBot.Controls.Tests
             Same("Pin;512;A;0.000000;9.806650;1.000000|1.4", Map(ini, "Nudge1.AccX") + "|" + Map(ini, "Nudge1.Strength"), "the old board second");
             Same("0|Xbox;512;P;0;1;1|", Map(ini, "Nudge2.Type") + "|" + Map(ini, "Nudge2.X") + "|" + (Map(ini, "Nudge2.AccX") ?? ""), "the gamepad third");
 
+            // a button the person had given to nudge: it says so, and does both when asked to. A default key still moves
+            const string Magna = "[Player]\r\nNudgeStrength = 0.020000\r\nKeyboardNudgeStrength = 0\r\n[Input]\r\nNudgeSensorCount = 1\r\nMapping.Nudge0.Type = 2\r\nMapping.Nudge0.AccX = Pin;512;A;0;1;1\r\nMapping.LeftNudge = Key;29 | Pin;10\r\nMapping.LeftMagna = Key;224\r\n";
+            c = new Choices();
+            c.Buttons["LeftMagna"] = "Pin;10"; c.Buttons["Lockbar"] = "Key;44";
+            ini = Ini(Magna);
+            c.Apply(ini);
+            Same("LeftNudge=Pin;10", string.Join(",", c.Taken.Select(t => t.Key + "=" + t.Value)), "only the button given by hand is asked about");
+            Same("Key;29", Map(ini, "LeftNudge"), "taken away");
+            Same("0.020000|0", ini.Get("Player", "NudgeStrength") + "|" + ini.Get("Player", "KeyboardNudgeStrength"), "no nudge set up, no strength changed");
+            c.KeepBoth = true;
+            ini = Ini(Magna);
+            Same("CenterNudge", string.Join(",", c.Apply(ini)), "both jobs: only the default key moves");
+            Same("Key;29 | Pin;10|Pin;10|" + Choices.Nothing, Map(ini, "LeftNudge") + "|" + Map(ini, "LeftMagna") + "|" + Map(ini, "CenterNudge"), "both jobs");
+            Same(0, c.Taken.Count, "nothing left to ask");
+
+            // a second stage with a switch of its own is asked about; one that only follows its flipper is not
+            c = new Choices();
+            c.Buttons["LeftMagna"] = "Pin;9";
+            c.Apply(Ini("[Input]\r\nMapping.LeftFlipper = Pin;5\r\nMapping.LeftStagedFlipper = Pin;9\r\n"));
+            Same("LeftStagedFlipper", string.Join(",", c.Taken.Where(t => !Choices.Follows(t.Key, c.Taken.Select(o => o.Key))).Select(t => t.Key)), "its own switch");
+            c.Apply(Ini("[Input]\r\nMapping.LeftFlipper = Pin;9\r\nMapping.LeftStagedFlipper = Pin;9\r\n"));
+            Same("LeftFlipper", string.Join(",", c.Taken.Where(t => !Choices.Follows(t.Key, c.Taken.Select(o => o.Key))).Select(t => t.Key)), "the flipper's");
+
+            // nudge buttons: strengths that hide a nudge are put right, others stay; a sensor goes only when buttons were chosen instead of it
+            c = new Choices { NoSensor = true };
+            c.Buttons["LeftNudge"] = "Pin;10";
+            var strong = Ini(Magna);
+            c.Apply(strong);
+            Same("1.000000|1.000000|0||True", strong.Get("Player", "NudgeStrength") + "|" + strong.Get("Player", "KeyboardNudgeStrength") + "|" + strong.Get("Input", "NudgeSensorCount") + "|" + Map(strong, "Nudge0.AccX") + "|" + c.SensorOff, "buttons only");
+            Same("NudgeStrength,KeyboardNudgeStrength", string.Join(",", c.Raised), "what was raised");
+            Same("", string.Join(",", new Choices().Raised), "nothing raised");
+            Ini(Magna, out path);
+            var backup = VpxPlaces.Backup(path, c.Raised);
+            var later = Ini("[Player]\r\nNudgeStrength = 1.5\r\nKeyboardNudgeStrength = 1\r\n[Input]\r\n");
+            VpxPlaces.RestoreControls(later, IniFile.Load(backup));
+            Same("1.5|0", later.Get("Player", "NudgeStrength") + "|" + later.Get("Player", "KeyboardNudgeStrength"), "undo leaves what was changed since");
+            later = Ini("[Player]\r\nNudgeStrength = 1\r\n[Input]\r\n");
+            VpxPlaces.RestoreControls(later, Ini(Magna));
+            Same("1", later.Get("Player", "NudgeStrength"), "undo leaves what this never raised");
+            VpxPlaces.RestoreControls(strong, IniFile.Load(backup));
+            File.Delete(path); File.Delete(backup);
+            Same("0.020000|0|1|Pin;512;A;0;1;1", strong.Get("Player", "NudgeStrength") + "|" + strong.Get("Player", "KeyboardNudgeStrength") + "|" + strong.Get("Input", "NudgeSensorCount") + "|" + Map(strong, "Nudge0.AccX"), "undo");
+            const string Own = "[Player]\r\nNudgeStrength = 0\r\nKeyboardNudgeStrength = 2.0\r\n[Input]\r\nNudgeSensorCount = 1\r\n";
+            c.NoSensor = false;
+            ini = Ini(Own);
+            c.Apply(ini);
+            Same("0|2.0|1|False", ini.Get("Player", "NudgeStrength") + "|" + ini.Get("Player", "KeyboardNudgeStrength") + "|" + ini.Get("Input", "NudgeSensorCount") + "|" + c.SensorOff, "what somebody chose stays");
+            ini = Ini("[Input]\r\n");
+            c.Apply(ini);
+            Same(null, ini.Get("Player", "NudgeStrength"), "VPX's own values need no line");
+
             // finding axes. 0: still, 1: pushed right, 2: plunger, 3: a trigger at -1
             var quiet = Enumerable.Range(0, 50).Select(i => new[] { 0f, 0.004f * (i % 3 - 1), 0.01f, -1f }).ToList();
             var rest = Detect.Rest(quiet);
@@ -119,6 +170,19 @@ namespace PinBot.Controls.Tests
             Same(false, Detect.NotCalibrated(new Detect.Hit { Peak = 0.97f, Rest = -0.03f }), "a calibrated board rests at 0");
             Same(true, Detect.NotCalibrated(new Detect.Hit { Peak = 1.3f, Rest = -1f }), "one that rests at the end of its range is not");
 
+            // a plunger that rests away from 0: pulled further away it works, what VPX makes of it is worked out as VPX does
+            float dead, scale;
+            foreach (var p in new[] { new[] { 0.3f, 0.6f }, new[] { -0.4f, -0.5f } })
+            {
+                Same(true, Detect.FromRest(new Detect.Hit { Rest = p[0], Peak = p[1] }, 0.01f, out dead, out scale), "pulled away from 0");
+                Func<float, float> vpx = v => (v < -dead ? (v + dead) / (1 - dead) : v > dead ? (v - dead) / (1 - dead) : 0) * scale;
+                Same(0f, vpx(p[0]), "rest");
+                Same(true, Math.Abs(vpx(p[0] + p[1]) - 1) < 0.001 && vpx(p[0] + p[1] / 2) > 0.4f, "halfway and all the way");
+            }
+            Same(true, Detect.FromRest(new Detect.Hit { Rest = 0.3f, Peak = 0.6f }, 0.3f, out dead, out scale) && dead < 0.41f, "one odd reading while it rested");
+            Same(false, Detect.FromRest(new Detect.Hit { Rest = -1f, Peak = 2f }, 0, out dead, out scale), "pulled through 0");
+            Same(false, Detect.FromRest(new Detect.Hit { Rest = 0.9f, Peak = -0.9f }, 0, out dead, out scale), "pulled to 0");
+
             Func<int, float, int, Detect.Hit> h = (i, p, s) => new Detect.Hit { Index = i, Peak = p, Sign = s };
             hit = Detect.Majority(new[] { h(1, 0.3f, -1), h(1, 0.1f, 1), h(1, 0.1f, 1) });
             Same("1,1", hit.Index + "," + hit.Sign, "two of three pushes decide the direction");
@@ -130,6 +194,28 @@ namespace PinBot.Controls.Tests
                 new[] { 0x06, 0, 0x35, 34 }, new[] { 0x01, 0, 0x1B, 41 }, new[] { 0x58, 0, 0x7B, 69 }, new[] { 0x4F, 1, 0x23, 77 }, new[] { 0x35, 0, 0xBF, 56 }, new[] { 0x2C, 0, 0x5A, 29 }, new[] { 0x3F, 0, 0x74, 62 },
                 new[] { 0x4C, 0, 0x65, 93 }, new[] { 0x45, 1, 0x90, 83 }, new[] { 0x45, 0, 0x13, 72 }, new[] { 0x76, 0, 0x87, 115 }, new[] { 0x38, 0, 0x12, 226 }, new[] { 0x14, 0, 0x54, 23 } })
                 Same(k[3], KeyCodes.FromWindows(k[0], k[1] == 1, k[2]), "key " + k[0].ToString("X") + " (" + KeyCodes.Name(k[3]) + ")");
+            // Windows' calibration of a board nobody has
+            const string Board = "SDLJoy_03008a5affff0000fdff000000000000_1";
+            Same(@"System\CurrentControlSet\Control\MediaProperties\PrivateProperties\DirectInput\VID_2207&PID_0019\Calibration", WindowsCalibration.KeyOf("SDLJoy_03008a5a072200001900000000000000_1"), "its place");
+            Same(false, WindowsCalibration.Exists("SDLJoy_board_1"), "a name without a vendor");
+            var key = WindowsCalibration.KeyOf(Board);
+            var copy = Path.Combine(Path.GetTempPath(), "pinbot-controls-" + Guid.NewGuid().ToString("N") + ".reg");
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key + @"\0\Type")) k.SetValue("", "");
+                Same(false, WindowsCalibration.Exists(Board), "Windows numbers a board without calibrating it");
+                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(key + @"\0\Type\Axes\2")) k.SetValue("Calibration", new byte[12]);
+                Same(true, WindowsCalibration.Exists(Board), "calibrated");
+                WindowsCalibration.Clear(Board, copy);
+                Same(false, WindowsCalibration.Exists(Board), "cleared");
+                Same(true, File.ReadAllText(copy).Contains(@"Type\Axes\2]"), "the copy has it");
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key + @"\0\Type")) Same(true, k != null, "the rest stays");
+            }
+            finally
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(Path.GetDirectoryName(key), false);
+                File.Delete(copy);
+            }
             Same("F12,F24,5,0,Numpad 5,Z", string.Join(",", new[] { 69, 115, 34, 39, 93, 29 }.Select(KeyCodes.Name)), "key names");
         }
     }

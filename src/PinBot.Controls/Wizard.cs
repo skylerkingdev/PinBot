@@ -61,6 +61,9 @@ namespace PinBot.Controls
 
         internal Func<bool> VpxIsOpen = () => Process.GetProcesses().Any(p => p.ProcessName.StartsWith("VPinballX", StringComparison.OrdinalIgnoreCase));
 
+        internal Func<string, bool> HasCalibration = WindowsCalibration.Exists;
+        internal Action<string, string> ClearCalibration = WindowsCalibration.Clear;
+
         internal Func<bool> InFront = () => ActiveForm != null;
 
         public Wizard(Pads pads, string ini)
@@ -306,18 +309,34 @@ namespace PinBot.Controls
                     if (!back) { home = null; Status("I see it. Pull all the way, then let go", Good); return; }
                     if (home == null) home = Stopwatch.StartNew();
                     if (home.ElapsedMilliseconds < 700) return;
-                    if (Detect.NotCalibrated(hit))
-                    {
-                        Failed("Your plunger needs to be calibrated first", "I can see it move, but its board does not know where it rests. Calibrate it with the program that came with the board, then come back. Everything else can be set up now.", PlungerPage, "Go on without a plunger", AskNudge);
-                        return;
-                    }
                     int axis;
                     var pad = _pads.PadOf(hit.Index, out axis);
-                    _c.Plunger = new AxisUse { Device = pad.Id, Axis = axis, Scale = Detect.PlungerScale(hit) };
+                    float dead = 0, scale = Detect.PlungerScale(hit);
+                    if (Detect.NotCalibrated(hit) && !Detect.FromRest(hit, noise[hit.Index], out dead, out scale))
+                    {
+                        if (HasCalibration(pad.Id)) Go(() => OldCalibration(pad.Id));
+                        else Failed("Your plunger needs to be calibrated first", "I can see it move, but its board does not know where it rests. If a program came with the board, calibrate the plunger with that, then come back. Everything else can be set up now.", PlungerPage, "Go on without a plunger", AskNudge);
+                        return;
+                    }
+                    _c.Plunger = new AxisUse { Device = pad.Id, Axis = axis, Scale = scale, Dead = dead };
                     Status("Got it. Your plunger works.", Good);
                     Later(1200, () => Go(AskNudge));
                 };
             });
+        }
+
+        void OldCalibration(string pad)
+        {
+            Show("Plunger", "Windows has an old calibration for this board", "It can make your plunger rest in the wrong place. Clearing it usually fixes that.\n\nIt counts for every game on this PC. A copy is kept next to your Visual Pinball settings.");
+            Choice("Clear it and try again", null, () =>
+            {
+                try { ClearCalibration(pad, Path.Combine(Path.GetDirectoryName(_ini), "plunger-calibration-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".reg")); }
+                catch (Exception ex) { Status("That did not work.\n" + ex.Message, Accent); return; }
+                _pads.Reopen();
+                _now = _history.Pop(); // the plunger page asked this: back on it
+                _now();
+            });
+            Choice("Go on without a plunger", null, () => Go(AskNudge));
         }
 
         void Later(int ms, Action go)
@@ -336,9 +355,10 @@ namespace PinBot.Controls
 
         void AskNudge()
         {
+            _c.NoSensor = false;
             Show("Nudge", "How do you nudge?", "Nudging is bumping the machine to steer the ball.");
             Choice("I push the cabinet", "A sensor inside the cabinet feels it.", () => Go(PushPage));
-            Choice("I press buttons", "A button or key bumps the table for me.", () => Go(NudgeButtonPages));
+            Choice("I press buttons", "A button or key bumps the table for me.", () => { _c.NoSensor = true; Go(NudgeButtonPages); });
             Choice("I'm not sure, check for me", "You push the cabinet, and I see if anything feels it.", () => Go(PushPage));
             Skip("Skip", () => Go(Review));
         }
@@ -405,7 +425,23 @@ namespace PinBot.Controls
             };
         }
 
+        /// <summary>A button with a new job that already had one, given to it by hand: which of the two is meant is not for this program to say.</summary>
         void Review()
+        {
+            _c.KeepBoth = false;
+            try { _c.Apply(IniFile.Load(_ini)); }
+            catch (Exception) { CheckPage(); return; } // Save says what is wrong
+            var taken = _c.Taken.Where(t => !Choices.Follows(t.Key, _c.Taken.Where(o => o.Value == t.Value).Select(o => o.Key))).ToList();
+            if (taken.Count == 0) { CheckPage(); return; }
+            var lines = taken.Select(t => "Your button for " + string.Join(" and ", _c.Buttons.Where(b => b.Value == t.Value).Select(b => Called(b.Key))) + " is already the one for " + Called(t.Key) + ".").Distinct();
+            Show("Check", "Some buttons already have a job", string.Join("\n", lines) + "\n\nShould they do both?");
+            Choice("Yes, do both", "These buttons keep their old job too.", () => { _c.KeepBoth = true; Go(CheckPage); });
+            Choice("No, only the new job", "You lose that button for: " + string.Join(", ", taken.Select(t => Called(t.Key)).Distinct()), () => { _c.KeepBoth = false; Go(CheckPage); });
+        }
+
+        static string Called(string id) { return VpxAction.Of(id).Label.ToLowerInvariant(); }
+
+        void CheckPage()
         {
             var lines = MainButtons.Concat(DoorButtons).Concat(NudgeButtons).Where(_labels.ContainsKey).Select(id => VpxAction.Of(id).Label + ":  " + _labels[id]).ToList();
             if (_c.Plunger != null) lines.Add("Plunger:  found");
@@ -418,7 +454,9 @@ namespace PinBot.Controls
             string warn = "";
             try
             {
-                var lost = _c.Apply(IniFile.Load(_ini)).Where(id => !id.EndsWith("StagedFlipper")).Select(id => VpxAction.Of(id).Label).ToList();
+                var all = _c.Apply(IniFile.Load(_ini));
+                var lost = all.Where(id => !Choices.Follows(id, all)).Select(id => VpxAction.Of(id).Label).ToList();
+                if (_c.SensorOff) lines.Add("Nudge by pushing the cabinet:  off, you use buttons");
                 if (lost.Count > 0) warn = "\n\nThese no longer have that button, because you gave it a new job:  " + string.Join(", ", lost) + ".";
             }
             catch (Exception) { } // Save says what is wrong
@@ -441,7 +479,7 @@ namespace PinBot.Controls
             {
                 var ini = IniFile.Load(_ini);
                 _c.Apply(ini);
-                backup = VpxPlaces.Backup(_ini);
+                backup = VpxPlaces.Backup(_ini, _c.Raised);
                 ini.Save(_ini);
             }
             catch (Exception ex)
@@ -452,7 +490,7 @@ namespace PinBot.Controls
                 return;
             }
             _history.Clear();
-            Show("Done", "Your controls are set up", "Open a table and try them.\n\nNudge too weak, or it tilts too soon? In a table, press F12 and open Nudge & Tilt Settings: raise Nudge Strength and Plumb Threshold together.");
+            Show("Done", "Your controls are set up", "Open a table and try them.\n\nNudge too weak, or it tilts too soon? In a table, press F12 and open Nudge & Tilt Settings: raise Nudge Strength (Keyboard Nudge Strength if you use buttons) and Plumb Threshold together.");
             Choice("Close", null, Close);
             Choice("Undo", "Puts back the controls you had before.", () => Undo(backup));
         }

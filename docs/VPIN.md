@@ -71,7 +71,10 @@ opens by itself, and PinBot works the same if you never use it.
 
 - Close Visual Pinball first. The window then asks for one thing at a time: press this button, pull the plunger, push the cabinet.
 - You can skip anything. What you skip stays as it is.
-- If nothing feels your push, you can use nudge buttons instead.
+- If a button you press already has another job, it asks before you save whether the button should do both.
+- If nothing feels your push, you can use nudge buttons instead. If you choose **I press buttons** and set one, a nudge sensor left in the settings is turned off.
+- If Windows has an old calibration that makes your plunger rest in the wrong place, it offers to clear it. That counts for every
+  game on the PC. A copy is kept next to VPX's settings; double-click it to put the calibration back.
 - Nothing changes until you click **Save** at the end. **Undo** brings your old controls back, also when you open it again later.
 - If you have several copies of VPX 10.9, it sets up the one whose settings were saved last. The top of the window says which.
 
