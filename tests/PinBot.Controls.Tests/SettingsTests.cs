@@ -127,6 +127,11 @@ namespace PinBot.Controls.Tests
             ini = Ini(Cab);
             c.Apply(ini);
             Same("Pin;8,Key;41 | Pin;0,Pin;1,Key;30", string.Join(",", new[] { "Start", "ExitGame", "ExtraBall", "Credit1" }.Select(id => Map(ini, id))), "a key with a new job goes, VPX's default key stays, no key stays none");
+            c = new Choices { KeepBoth = true };
+            c.Buttons["Credit1"] = "Key;5"; c.Buttons["Start"] = "Pin;8";
+            ini = Ini("[Input]\r\nMapping.Start = Key;5 | Pin;7\r\n");
+            c.Apply(ini);
+            Same("Pin;8", Map(ini, "Start"), "a key given to another action goes, also when buttons keep both jobs");
 
             // a second stage with a switch of its own is asked about; one that only follows its flipper is not
             c = new Choices();

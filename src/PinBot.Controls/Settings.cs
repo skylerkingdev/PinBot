@@ -212,7 +212,7 @@ namespace PinBot.Controls
                 if (set.TryGetValue(a.Id, out mapping))
                 {
                     // a controller's button replaces the one before it; the keyboard key goes on working beside it
-                    if (!IsKey(mapping)) mapping = string.Join(" | ", left.Where(b => IsKey(b) && b != Nothing).Concat(new[] { mapping }));
+                    if (!IsKey(mapping)) mapping = string.Join(" | ", old.Where(b => IsKey(b) && b != Nothing && !taken.Contains(b)).Concat(new[] { mapping }));
                 }
                 else
                 {
