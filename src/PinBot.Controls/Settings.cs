@@ -179,6 +179,8 @@ namespace PinBot.Controls
 
         static List<string> Split(string mapping) { return mapping.Split('|').Select(b => b.Trim()).Where(b => b.Length > 0).ToList(); }
 
+        static bool IsKey(string button) { return button.StartsWith("Key;", StringComparison.OrdinalIgnoreCase) && !button.Contains("&"); }
+
         static string PartnerOf(string id)
         {
             return id == "LeftStagedFlipper" ? "LeftFlipper" : id == "RightStagedFlipper" ? "RightFlipper" : null;
@@ -203,12 +205,17 @@ namespace PinBot.Controls
             foreach (var a in VpxAction.All)
             {
                 string mapping;
-                if (!set.TryGetValue(a.Id, out mapping))
+                var partner = PartnerOf(a.Id);
+                var taken = new HashSet<string>(set.Where(s => s.Key != a.Id && s.Key != partner && PartnerOf(s.Key) != a.Id).Select(s => s.Value));
+                var old = Split(before[a.Id]);
+                var left = old.Where(b => !taken.Contains(b) || (KeepBoth && b != a.Default)).ToList();
+                if (set.TryGetValue(a.Id, out mapping))
                 {
-                    var partner = PartnerOf(a.Id);
-                    var taken = new HashSet<string>(set.Where(s => s.Key != partner && PartnerOf(s.Key) != a.Id).Select(s => s.Value));
-                    var old = Split(before[a.Id]);
-                    var left = old.Where(b => !taken.Contains(b) || (KeepBoth && b != a.Default)).ToList();
+                    // a controller's button replaces the one before it; the keyboard key goes on working beside it
+                    if (!IsKey(mapping)) mapping = string.Join(" | ", left.Where(b => IsKey(b) && b != Nothing).Concat(new[] { mapping }));
+                }
+                else
+                {
                     if (left.Count == old.Count) continue;
                     Taken.AddRange(old.Where(b => !left.Contains(b) && b != a.Default).Select(b => new KeyValuePair<string, string>(a.Id, b)));
                     mapping = left.Count > 0 ? string.Join(" | ", left) : Nothing;

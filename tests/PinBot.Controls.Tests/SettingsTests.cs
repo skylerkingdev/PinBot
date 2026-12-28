@@ -63,7 +63,7 @@ namespace PinBot.Controls.Tests
             c.Buttons["LeftFlipper"] = "Pin;5";
             ini = Ini(Sample);
             c.Apply(ini);
-            Same("Pin;5", Map(ini, "LeftStagedFlipper"), "second stage follows");
+            Same("Key;225 | Pin;5", Map(ini, "LeftStagedFlipper"), "second stage follows");
             Same("1", ini.Get("Input", "Device.Pin.NoAutoLayout"), "VPX does not offer its own layout over it");
             ini = Ini("[Input]\r\nMapping.LeftStagedFlipper = Pin;9\r\n");
             c.Apply(ini);
@@ -112,8 +112,21 @@ namespace PinBot.Controls.Tests
             c.KeepBoth = true;
             ini = Ini(Magna);
             Same("CenterNudge", string.Join(",", c.Apply(ini)), "both jobs: only the default key moves");
-            Same("Key;29 | Pin;10|Pin;10|" + Choices.Nothing, Map(ini, "LeftNudge") + "|" + Map(ini, "LeftMagna") + "|" + Map(ini, "CenterNudge"), "both jobs");
+            Same("Key;29 | Pin;10|Key;224 | Pin;10|" + Choices.Nothing, Map(ini, "LeftNudge") + "|" + Map(ini, "LeftMagna") + "|" + Map(ini, "CenterNudge"), "both jobs");
             Same(0, c.Taken.Count, "nothing left to ask");
+
+            // a controller's button replaces the one before it, and the keyboard key stays (a friend's cabinet lost its keys, 2026-12-27)
+            const string Cab = "[Input]\r\nMapping.LeftNudge = Key;29 | Pin;10\r\nMapping.LeftFlipper = Key;225 | Pin;4\r\nMapping.LeftStagedFlipper = Key;225 | Pin;4\r\nMapping.Start = Key;30 | Pin;7\r\nMapping.ExitGame = \r\nMapping.ExtraBall = " + Choices.Nothing + "\r\n";
+            c = new Choices();
+            c.Buttons["Start"] = "Pin;7"; c.Buttons["LeftFlipper"] = "Pin;4";
+            ini = Ini(Cab);
+            Same(0, c.Apply(ini).Count, "the same buttons again take nothing away");
+            Same("Key;29 | Pin;10,Key;225 | Pin;4,Key;225 | Pin;4,Key;30 | Pin;7,", string.Join(",", new[] { "LeftNudge", "LeftFlipper", "LeftStagedFlipper", "Start", "ExitGame" }.Select(id => Map(ini, id))), "and change nothing");
+            c = new Choices();
+            c.Buttons["Start"] = "Pin;8"; c.Buttons["ExitGame"] = "Pin;0"; c.Buttons["ExtraBall"] = "Pin;1"; c.Buttons["Credit1"] = "Key;30";
+            ini = Ini(Cab);
+            c.Apply(ini);
+            Same("Pin;8,Key;41 | Pin;0,Pin;1,Key;30", string.Join(",", new[] { "Start", "ExitGame", "ExtraBall", "Credit1" }.Select(id => Map(ini, id))), "a key with a new job goes, VPX's default key stays, no key stays none");
 
             // a second stage with a switch of its own is asked about; one that only follows its flipper is not
             c = new Choices();
