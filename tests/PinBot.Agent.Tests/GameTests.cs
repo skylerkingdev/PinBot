@@ -23,7 +23,8 @@ public sealed partial class GameTests : IDisposable
     {
         public readonly string Root = TestData.TempDir();
         public readonly string NvDir, NvPath, Table;
-        public readonly byte[] Original = TestData.Nv("afm_113b");
+        public readonly string Rom;
+        public readonly byte[] Original;
         public readonly List<int> Running = [];
         public readonly Dictionary<int, string?> CommandLines = [];
         readonly Dictionary<int, DateTime> _started = [];
@@ -44,13 +45,14 @@ public sealed partial class GameTests : IDisposable
 
         /// <summary>One start of a ROM, in place of PinMAME: gets the folder to leave the score file in, and says whether it ran.</summary>
         public Func<string, CancellationToken, Task<bool>> StartRom = (_, _) => throw new InvalidOperationException("no ROM is to be started here");
-        public string RomZip => Path.Combine(Root, "PinMAME", "roms", "afm_113b.zip");
+        public string RomZip => Path.Combine(Root, "PinMAME", "roms", Rom + ".zip");
 
         /// <param name="rom">the ROM is installed, and a VPX 10.9 with its PinMAME</param>
-        public Rig(bool withScoreFile = true, int tables = 1, bool rom = false)
+        public Rig(bool withScoreFile = true, int tables = 1, bool rom = false, string name = "afm_113b", byte[]? original = null)
         {
+            (Rom, Original) = (name, original ?? TestData.Nv(name));
             NvDir = Directory.CreateDirectory(Path.Combine(Root, "PinMAME", "nvram")).FullName;
-            NvPath = Path.Combine(NvDir, "afm_113b.nv");
+            NvPath = Path.Combine(NvDir, Rom + ".nv");
             if (withScoreFile)
             {
                 File.WriteAllBytes(NvPath, Original);
@@ -74,7 +76,7 @@ public sealed partial class GameTests : IDisposable
             {
                 var vpx = i == 0 ? Table : Path.Combine(tableDir, $"Attack from Mars (copy {i}).vpx");
                 File.WriteAllText(vpx, "");
-                File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), "Const cGameName = \"afm_113b\"");
+                File.WriteAllText(Path.ChangeExtension(vpx, ".vbs"), $"Const cGameName = \"{Rom}\"");
                 Tables.Add(Inventory.Describe(vpx, Inst, TestData.Maps, new LocalState()));
             }
             if (withScoreFile) Assert.True(Tables[0].Eligible, Tables[0].Problem);
@@ -113,7 +115,7 @@ public sealed partial class GameTests : IDisposable
 
         public LocalCompetition Compete(double hours = 1)
         {
-            var c = new LocalCompetition("7", "afm_113b", NvPath, "Attack from Mars", Now.AddMinutes(-1), Now.AddHours(hours));
+            var c = new LocalCompetition("7", Rom, NvPath, "Attack from Mars", Now.AddMinutes(-1), Now.AddHours(hours));
             LocalState.Update(s => s.Competitions.Add(c));
             return c;
         }

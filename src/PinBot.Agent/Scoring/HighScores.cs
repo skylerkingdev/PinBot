@@ -108,6 +108,10 @@ public static class HighScoreReader
         return scores.Count(e => e.Score is > 0) >= Math.Min(2, scores.Count) && map.BuildCompetitionImage(nv).Ok;
     }
 
+    /// <summary>Whether the score file there is one its game never set up (<see cref="RomMap.NeverSetUp"/>). False when it can't be read.</summary>
+    public static bool NeverSetUp(RomMap? map, string nvPath) =>
+        map?.Platform.StartsWith("gottlieb-system3", StringComparison.Ordinal) == true && ReadShared(nvPath).Bytes is { } nv && map.NeverSetUp(nv);
+
     public static string Sha256(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 
     /// <summary>

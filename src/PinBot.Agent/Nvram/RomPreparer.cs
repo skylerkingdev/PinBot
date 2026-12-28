@@ -58,7 +58,13 @@ sealed class RomPreparer(Func<RomJob, string, CancellationToken, Task<bool>> sta
         Directory.CreateDirectory(Path.Combine(dir, "nvram"));
         Directory.CreateDirectory(Path.Combine(dir, "cfg"));
         for (int tries = 0, good = 0; tries < MostStarts; tries++)
-            if (await start(job, dir, ct) && File.Exists(nv) && ++good >= GoodStarts && await File.ReadAllBytesAsync(nv, ct) is var file && Scoring.HighScoreReader.Finished(maps, job.Rom, file)) return file;
+        {
+            if (!await start(job, dir, ct) || !File.Exists(nv)) continue;
+            good++;
+            var file = await File.ReadAllBytesAsync(nv, ct);
+            if (maps.TryLoad(job.Rom, out _)?.ForNextStart(file) is { } next) await File.WriteAllBytesAsync(nv, next, ct);
+            else if (good >= GoodStarts && Scoring.HighScoreReader.Finished(maps, job.Rom, file)) return file;
+        }
         return null;
     }
 

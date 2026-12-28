@@ -130,6 +130,8 @@ public static class Inventory
             (nvPath, nvState, candidates) = ResolveNv(rom, vpxPath, inst, NvFileName(rom, nvOffset));
 
         var map = maps.TryLoad(rom, out var why);
+        // a file its game never set up is as good as none: no game can be started on it (RomMap.NeverSetUp)
+        if (nvState == NvState.Resolved && HighScoreReader.NeverSetUp(map, nvPath!)) nvState = NvState.NotCreatedYet;
         // Attribution needs initials; many pre-1983 machines store only a score.
         if (map is { HasInitials: false }) why = "ROM stores no initials, so scores cannot be attributed";
         else if (map?.CompetitionBlocker is { } blocker) why = blocker;
