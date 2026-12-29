@@ -342,6 +342,11 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
     /// </summary>
     public static async Task<JsonObject?> UndoAsync(NpgsqlConnection conn, string userId, string messageId, Vps.VpsIndex? index, DateTime now)
     {
+        // a report from the VPin takes the same row first: Undo never reopens a table that report is removing or replacing
+        await using var tx = await conn.BeginTransactionAsync();
+        await conn.ExecuteAsync("""
+            SELECT 1 FROM cabinet WHERE id IN (SELECT cabinet_id FROM table_update WHERE dm_message_id = @messageId) FOR UPDATE
+            """, new { messageId }, tx);
         var ids = new List<long>();
         foreach (var u in await DeclinedAsync(conn, userId, messageId))
             if (DateTime.SpecifyKind(u.DetectedAtUtc, DateTimeKind.Utc) >= now - AnswerWithin && await SetupInstalls.StillThereAsync(conn, u)) ids.Add(u.Id);
@@ -356,6 +361,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
                 WHERE dm_message_id = @messageId
                 """, new { messageId });
         }
+        await tx.CommitAsync();
         var rows = await OpenQuestionAsync(conn, userId, messageId);
         if (rows.Count == 0) return null;
         var (cabinet, channel) = await WhereAsync(conn, rows[0]);
