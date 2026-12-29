@@ -242,16 +242,17 @@ public class ResultTests
     }
 
     [Fact]
-    public async Task Leaderboard_is_best_per_member_across_initials_and_cabinets_with_shared_ranks()
+    public async Task Leaderboard_is_best_per_initials_across_cabinets_with_shared_ranks()
     {
         var (s, cab1, comp) = await SetupAsync();
         await using var _ = s;
         var (_, cab2, _) = await s.PairCabinetAsync("Second cabinet", TestServer.Table("afm_113b"));
         await TestServer.SubmitAsync(cab1, s.Event(comp.Id, "SKY", 500), s.Event(comp.Id, "BOB", 700));
-        await TestServer.SubmitAsync(cab2, s.Event(comp.Id, "AVK", 700), s.Event(comp.Id, "BOB", 300)); // AVK is u1 too
+        await TestServer.SubmitAsync(cab2, s.Event(comp.Id, "AVK", 700), s.Event(comp.Id, "BOB", 300), s.Event(comp.Id, "SKY", 600)); // AVK is u1 too: a line of its own
 
         var board = await s.LeaderboardAsync(comp.Id);
-        Assert.Equal([("u1", 700L, 1), ("u2", 700L, 1)], board.Select(r => (r.DiscordUserId, r.Score, r.Rank)).OrderBy(r => r.DiscordUserId));
+        Assert.Equal([("u1", "AVK", 700L, 1), ("u1", "SKY", 600L, 3), ("u2", "BOB", 700L, 1)],
+            board.Select(r => (r.DiscordUserId, r.Initials, r.Score, r.Rank)).OrderBy(r => r.DiscordUserId).ThenBy(r => r.Initials));
     }
 
     [Fact]

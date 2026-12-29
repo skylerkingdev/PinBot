@@ -222,11 +222,12 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// </summary>
     async Task AnnouncePassesAsync(NpgsqlConnection conn, CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, CancellationToken ct)
     {
-        var current = rows.ToDictionary(r => r.DiscordUserId, r => r.Score);
+        var current = rows.ToDictionary(Players.Line, r => r.Score);
         var stored = await conn.ExecuteScalarAsync<string?>("SELECT announced_bests FROM competition WHERE id = @Id", new { c.Id });
-        if (stored != null)
+        var before = stored is null ? null : JsonNode.Parse(stored)!.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<long>());
+        // saved per member by an earlier release: start again from the lines as they are now, announcing nothing
+        if (before != null && before.Keys.All(k => k.Contains(' ')))
         {
-            var before = JsonNode.Parse(stored)!.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<long>());
             var notices = PassNotices(c, rows, before, CardLink(c));
             var channel = c.DiscordChannelId ?? discord.ChannelFor(c.Kind);
             if (notices.Count > 0 && channel is null) return;
@@ -246,8 +247,8 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     }
 
     /// <summary>
-    /// One message per member whose score improved, when it changed something: a new leader (including the first score),
-    /// the leader raising the top score, a better place (also a first entry), or closing in: a raise that at least halves
+    /// One message per leaderboard line (<see cref="Players.Line"/>) whose score improved, when it changed something: a
+    /// new leader (including the first score), the leader raising the top score, a better place (also a first entry), or closing in: a raise that at least halves
     /// the gap to the player directly ahead. Everyone who was ahead before and is behind now is mentioned. Any other
     /// better score that changes no place stays quiet.
     /// </summary>
@@ -257,24 +258,26 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         var notices = new List<JsonObject>();
         var oldLeader = before.Count == 0 ? null : before.MaxBy(kv => kv.Value).Key;
         var game = $"**{Interactions.Md(c.Title)}**";
-        foreach (var p in rows.Where(r => !before.TryGetValue(r.DiscordUserId, out var old) || r.Score > old))
+        foreach (var p in rows.Where(r => !before.TryGetValue(Players.Line(r), out var old) || r.Score > old))
         {
-            var hadScore = before.TryGetValue(p.DiscordUserId, out var pOld);
-            var oldRank = hadScore ? 1 + before.Count(kv => kv.Key != p.DiscordUserId && kv.Value > pOld) : int.MaxValue;
-            var passed = rows.Where(o => o.DiscordUserId != p.DiscordUserId && o.Score < p.Score
-                                         && before.TryGetValue(o.DiscordUserId, out var oOld) && (!hadScore || oOld > pOld)).ToList();
-            var soleFirst = rows.All(o => o.DiscordUserId == p.DiscordUserId || o.Score < p.Score);
-            // the overtaken are mentioned; the one who moved is named, except a guest, whose host hears about it
+            var line = Players.Line(p);
+            var hadScore = before.TryGetValue(line, out var pOld);
+            var oldRank = hadScore ? 1 + before.Count(kv => kv.Key != line && kv.Value > pOld) : int.MaxValue;
+            var passed = rows.Where(o => Players.Line(o) != line && o.Score < p.Score
+                                         && before.TryGetValue(Players.Line(o), out var oOld) && (!hadScore || oOld > pOld)).ToList();
+            var soleFirst = rows.All(o => Players.Line(o) == line || o.Score < p.Score);
+            // the overtaken are mentioned (not for passing their own other initials); the one who moved is named, except a
+            // guest, whose host hears about it
             var pings = new List<string>();
             var who = Named(p, mention: Players.GuestHost(p.DiscordUserId) != null, pings);
-            var names = string.Join(", ", passed.Select(o => Named(o, mention: true, pings)));
+            var names = string.Join(", ", passed.Select(o => Named(o, mention: o.DiscordUserId != p.DiscordUserId, pings)));
             var passing = passed.Count > 0 ? $", passing {names}." : ".";
             var score = $"**{p.Score.ToString("N0", CultureInfo.InvariantCulture)}**";
             // the player directly ahead, when the raise at least halved the gap to them (named, not pinged: nobody was passed)
             var ahead = rows.Where(o => o.Score > p.Score).MinBy(o => o.Score);
             var closesIn = hadScore && ahead != null && 2 * (ahead.Score - p.Score) <= ahead.Score - pOld;
             string? text =
-                soleFirst && oldLeader != p.DiscordUserId ? $"👑 {who} takes the lead on {game} with {score}{passing}"
+                soleFirst && oldLeader != line ? $"👑 {who} takes the lead on {game} with {score}{passing}"
                 : soleFirst ? $"👑 {who} raises the top score on {game} to {score}."
                 : p.Rank < oldRank ? $"⚡ {who} takes **{Ordinal(p.Rank)} place** on {game} with {score}{passing}"
                 : closesIn ? $"📈 {who} closes in on {Named(ahead!, mention: false, pings)} on {game} with {score} ({Ordinal(p.Rank)})."
@@ -365,12 +368,13 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
 
     /// <summary>
     /// The highest unclaimed scores, one per initials. Initials several members share are left out: those members were
-    /// told privately, and this line's advice would not help them.
+    /// told privately, and this line's advice would not help them. So are initials a nickname tag cannot hold ("A.B").
     /// </summary>
     static async Task<List<UnclaimedScore>> UnclaimedAsync(NpgsqlConnection conn, CompetitionRow c) =>
         (await conn.QueryAsync<UnclaimedScore>("""
             SELECT r.initials, max(r.score) AS score FROM result r
             WHERE r.competition_id = @Id AND r.status = 'unattributed'
+              AND r.initials ~ '^[A-Z0-9]+$'
               AND NOT EXISTS (SELECT 1 FROM member_initial m WHERE m.initials = r.initials)
             GROUP BY r.initials ORDER BY score DESC, r.initials LIMIT 5
             """, new { c.Id })).ToList();

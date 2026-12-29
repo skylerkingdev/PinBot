@@ -51,7 +51,8 @@ answers `{"status":"ok","release":<release number or null>}` once the server is 
 - **Exactly once:** results deduplicate on `eventId`. A replay returns the original outcome; an id reused with
   different content is rejected.
 - **Accepted scores keep their member.** A later nickname change does not move them.
-- **Leaderboard:** best accepted score per member. Ties share a rank (1, 1, 3).
+- **Leaderboard:** best accepted score per member and initials, so people who share a member's
+  tag each have a line. Ties share a rank (1, 1, 3).
 - **Status is computed from the clock** (`scheduled`, `active`, `finalizing`, `complete`, `cancelled`). No scheduler is
   needed for deadlines.
 

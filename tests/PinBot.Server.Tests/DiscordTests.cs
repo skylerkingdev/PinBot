@@ -484,20 +484,52 @@ public class DiscordMembersAndLeaderboardTests
         Assert.Equal(["333", "222", "111"], Pinged(end));
     }
 
+    /// <summary>People who share a VPin and one member's tag each have a line; standings saved per member announce nothing.</summary>
+    [Fact]
+    public async Task Each_set_of_initials_has_its_own_line_and_place()
+    {
+        await using var s = await TestServer.StartWithDiscordAsync();
+        var (_, cab, _) = await s.PairCabinetAsync("VPin", TestServer.Table("afm_113b", "Attack from Mars"));
+        await DiscordRequests.AskAsync(s, DiscordRequests.Command("start", [DiscordRequests.Opt("game", "afm_113b")]));
+        s.Discord!.Members = [new("111", "Alex | [SKY,ALX]", false), new("222", "Avery [AVK]", false)];
+        await s.Service<MemberSync>().RunOnceAsync();
+        var publisher = s.Service<LeaderboardPublisher>();
+        await publisher.RunOnceAsync();
+        List<JsonObject> Notices() => s.Discord.Messages.Values.Where(m => m.Message["embeds"] is null).Select(m => m.Message).ToList();
+
+        s.Clock.Advance(TimeSpan.FromMinutes(10));
+        await TestServer.SubmitAsync(cab, s.Event(1, "SKY", 500), s.Event(1, "SKY", 450), s.Event(1, "AVK", 400), s.Event(1, "ALX", 300));
+        await using var conn = new Npgsql.NpgsqlConnection(s.ConnectionString);
+        await conn.OpenAsync();
+        await using (var old = new Npgsql.NpgsqlCommand("""UPDATE competition SET announced_bests = '{"111": 500}'""", conn)) await old.ExecuteNonQueryAsync();
+        await publisher.RunOnceAsync(); // saved by an earlier release: nothing announced
+        Assert.Empty(Notices());
+        var body = FakeDiscord.Body(Assert.Single(s.Discord.Cards));
+        Assert.Contains("**Alex (SKY)**: 500", body);
+        Assert.Contains("**Avery (AVK)**: 400", body);
+        Assert.Contains("**Alex (ALX)**: 300", body);
+
+        await TestServer.SubmitAsync(cab, s.Event(1, "ALX", 600)); // passes both, one of them on the same member's tag: not pinged
+        await publisher.RunOnceAsync();
+        var lead = Assert.Single(Notices());
+        Assert.Contains("**Alex (ALX)** takes the lead on **Attack from Mars** with **600**, passing **Alex (SKY)**, <@222>.", lead["content"]!.GetValue<string>());
+        Assert.Equal(["222"], lead["allowed_mentions"]!["users"]!.AsArray().Select(u => u!.GetValue<string>()));
+    }
+
     [Fact]
     public void A_raise_that_halves_the_gap_ahead_closes_in_and_a_small_one_stays_quiet()
     {
         var comp = new CompetitionRow { Id = 1, Title = "TAF", Kind = "weekly", CreatedBy = "1", StartsAtUtc = DateTime.UtcNow.AddDays(-1), EndsAtUtc = DateTime.UtcNow.AddDays(1) };
         LeaderboardRow Row(int rank, string id, string name, long score) => new(rank, id, name, score, "AAA", "taf", DateTime.UtcNow);
         // Bking, still second, takes the gap to Skyler from 38.9M to 10.0M
-        var before = new Dictionary<string, long> { ["1"] = 43_562_480, ["2"] = 4_629_370 };
+        var before = new Dictionary<string, long> { ["1 AAA"] = 43_562_480, ["2 AAA"] = 4_629_370 };
         var rows = new[] { Row(1, "1", "Skyler", 43_562_480), Row(2, "2", "Bking", 33_564_690) };
         var notice = Assert.Single(LeaderboardPublisher.PassNotices(comp, rows, before));
         Assert.Equal("📈 **Bking (AAA)** closes in on **Skyler (AAA)** on **TAF** with **33,564,690** (2nd).", notice["content"]!.GetValue<string>());
         Assert.Empty(notice["allowed_mentions"]!["users"]!.AsArray());
 
         // Tech, still third, takes the gap to Bking only from 15.0M to 13.8M: quiet
-        before = new Dictionary<string, long> { ["1"] = 43_562_480, ["2"] = 33_564_690, ["3"] = 18_582_060 };
+        before = new Dictionary<string, long> { ["1 AAA"] = 43_562_480, ["2 AAA"] = 33_564_690, ["3 AAA"] = 18_582_060 };
         rows = [Row(1, "1", "Skyler", 43_562_480), Row(2, "2", "Bking", 33_564_690), Row(3, "3", "Tech", 19_731_540)];
         Assert.Empty(LeaderboardPublisher.PassNotices(comp, rows, before));
     }

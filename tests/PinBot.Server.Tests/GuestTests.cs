@@ -66,7 +66,8 @@ public class GuestTests
         await TestServer.SubmitAsync(cab, s.Event(comp, "SKY", 9_000));
         Assert.DoesNotContain("Not counted yet", await CardAsync());
 
-        await TestServer.SubmitAsync(cab, s.Event(comp, "ABC", 5_000), s.Event(comp, "ABC", 7_000), s.Event(comp, "XYZ", 6_000));
+        await TestServer.SubmitAsync(cab, s.Event(comp, "ABC", 5_000), s.Event(comp, "ABC", 7_000), s.Event(comp, "XYZ", 6_000),
+            s.Event(comp, "A.B", 8_000)); // no tag or guest can have these: nothing to advise
         Assert.Contains("Not counted yet: **ABC** 7,000, **XYZ** 6,000. ", await CardAsync()); // the best one of each
 
         await Guest(s, "ABC");

@@ -185,16 +185,16 @@ public static class Competitions
     }
 
     /// <summary>
-    /// Best accepted score per Discord member, highest first. Ties share a rank (1, 1, 3). An earlier achievement
-    /// is listed first among ties but ranked equally. A player who left, or took the tag off, is shown by their initials.
+    /// Best accepted score per member and initials (people who share a VPin can share a member's tag), highest first.
+    /// Ties share a rank (1, 1, 3). An earlier achievement is listed first among ties but ranked equally. A player who left, or took the tag off, is shown by their initials.
     /// </summary>
     public static async Task<List<LeaderboardRow>> LeaderboardAsync(NpgsqlConnection conn, long competitionId) =>
         (await conn.QueryAsync<LeaderboardRow>("""
             WITH best AS (
-                SELECT DISTINCT ON (r.discord_user_id) r.discord_user_id, r.score, r.initials, r.rom_id, r.session_exited_at_utc
+                SELECT DISTINCT ON (r.discord_user_id, r.initials) r.discord_user_id, r.score, r.initials, r.rom_id, r.session_exited_at_utc
                 FROM result r
                 WHERE r.competition_id = @competitionId AND r.status = 'accepted'
-                ORDER BY r.discord_user_id, r.score DESC, r.session_exited_at_utc
+                ORDER BY r.discord_user_id, r.initials, r.score DESC, r.session_exited_at_utc
             )
             SELECT CAST(RANK() OVER (ORDER BY b.score DESC) AS int) AS rank, b.discord_user_id,
                    COALESCE((SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = b.discord_user_id LIMIT 1),
