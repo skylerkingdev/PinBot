@@ -21,44 +21,47 @@ public static class CabinetStatus
     /// <param name="Tables">the tables a challenge can be started on, by .vpx, each with its ROM</param>
     public sealed record Status(int Format, IReadOnlyList<int> Hours, IReadOnlyList<Competition> Competitions, IReadOnlyDictionary<string, string> Tables);
 
+    /// <param name="StartsUtc">by this PC's clock, like <paramref name="EndsUtc"/>: a program that shows the time left reads that clock, right or wrong</param>
     /// <param name="Tables">the .vpx files here it is played on</param>
     public sealed record Competition(long Id, string Title, bool Weekly, bool Mine, DateTime StartsUtc, DateTime EndsUtc, int Players,
         IReadOnlyList<Standing> Top, Standing? Me, IReadOnlyList<string> Tables);
 
-    public static Status Build(IEnumerable<AgentCompetition> offered, IReadOnlyList<TableInfo> tables, LocalState state)
+    public static Status Build(IEnumerable<AgentCompetition> offered, IReadOnlyList<TableInfo> tables, LocalState state, TimeSpan clock = default)
     {
         var usable = tables.Where(t => t is { Eligible: true, Rom: not null } && !RejectedRom.Applies(state, t.Rom, AutoUpdate.Version)).ToList();
         var byTable = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in usable) byTable[t.TablePath] = t.Rom!;
         return new Status(1, ChallengeRequest.Lengths,
             offered.Where(c => c.Standings is not null) // a server from before standings: nothing to show
-                .Select(c => new Competition(c.Id, c.Title, c.Standings!.Weekly, c.Standings.Mine, c.StartsAtUtc, c.EndsAtUtc, c.Standings.Players, c.Standings.Top, c.Standings.Me,
+                .Select(c => new Competition(c.Id, c.Title, c.Standings!.Weekly, c.Standings.Mine, c.StartsAtUtc - clock, c.EndsAtUtc - clock, c.Standings.Players, c.Standings.Top, c.Standings.Me,
                     byTable.Where(t => c.RomIds.Contains(t.Value, StringComparer.OrdinalIgnoreCase)).Select(t => t.Key).ToList()))
                 .Where(c => c.Tables.Count > 0).OrderBy(c => c.EndsUtc).ToList(),
             byTable);
     }
 
     static readonly Lock Writing = new();
-    static (string? Offered, IReadOnlyList<TableInfo>? Tables) _written;
+    static (string? Offered, IReadOnlyList<TableInfo>? Tables, TimeSpan Clock) _written;
 
     /// <summary>Writes the file when something in it changed. Called with every answer of the server; a file that can't be written now is tried at the next.</summary>
-    public static void Write(IReadOnlyList<AgentCompetition> offered, IReadOnlyList<TableInfo> tables)
+    /// <param name="serverMinusPc">how far the server's clock is ahead of this PC's</param>
+    public static void Write(IReadOnlyList<AgentCompetition> offered, IReadOnlyList<TableInfo> tables, TimeSpan serverMinusPc = default)
     {
+        var clock = TimeSpan.FromSeconds(Math.Round(serverMinusPc.TotalSeconds)); // whole seconds: not written again for less
         lock (Writing)
         {
             // most answers bring nothing new: seen without touching the disk
             var said = JsonSerializer.Serialize(offered, Json);
-            if (said == _written.Offered && ReferenceEquals(tables, _written.Tables)) return;
+            if (said == _written.Offered && ReferenceEquals(tables, _written.Tables) && clock == _written.Clock) return;
             try
             {
-                var text = JsonSerializer.Serialize(Build(offered, tables, LocalState.Load()), Json);
+                var text = JsonSerializer.Serialize(Build(offered, tables, LocalState.Load(), clock), Json);
                 if (!File.Exists(FilePath) || File.ReadAllText(FilePath) != text)
                 {
                     Directory.CreateDirectory(LocalState.Dir);
                     File.WriteAllText(FilePath + ".tmp", text);
                     File.Move(FilePath + ".tmp", FilePath, overwrite: true);
                 }
-                _written = (said, tables);
+                _written = (said, tables, clock);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // being read this instant
         }

@@ -70,6 +70,17 @@ public class CabinetStatusTests
             CabinetStatus.Write(offered.ToArray(), tables);
             CabinetStatus.Write(offered, tables.ToArray()); // another list of the same tables
             Assert.Equal(Start, File.GetLastWriteTimeUtc(file));
+            CabinetStatus.Write(offered, tables, TimeSpan.FromSeconds(0.3)); // a clock that is right, as well as can be told
+            Assert.Equal(Start, File.GetLastWriteTimeUtc(file));
+            // a PC 10 s slow gets times by its own clock, so the time left it shows is right
+            CabinetStatus.Write(offered, tables, TimeSpan.FromSeconds(10.2));
+            using (var doc = JsonDocument.Parse(File.ReadAllText(file)))
+            {
+                var c = doc.RootElement.GetProperty("competitions")[0];
+                Assert.Equal((Start.AddSeconds(-10), Start.AddDays(2).AddSeconds(-10)),
+                    (c.GetProperty("startsUtc").GetDateTime().ToUniversalTime(), c.GetProperty("endsUtc").GetDateTime().ToUniversalTime()));
+            }
+            File.SetLastWriteTimeUtc(file, Start);
             CabinetStatus.Write([], tables);
             Assert.NotEqual(Start, File.GetLastWriteTimeUtc(file));
             CabinetStatus.Remove();

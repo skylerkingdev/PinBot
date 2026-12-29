@@ -61,7 +61,7 @@ public sealed partial class SessionWatcher(
                 Log.Info($"[sync] inventory sent: {Plural.Of(tables.Count(t => t.Eligible), "eligible table")}");
             }
             ApplyCompetitions(await sync.PullCompetitionsAsync(_tables, ct));
-            Sync.CabinetStatus.Write(sync.Offered, _tables);
+            Sync.CabinetStatus.Write(sync.Offered, _tables, ServerOffset);
             NoteVolume(sync.Volume);
             NoteFrame(sync.Frame);
             library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
@@ -441,7 +441,7 @@ public sealed partial class SessionWatcher(
                 _liveConnection = true;
                 library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote); // the library works in its own task; this only tells it
                 if (version != known) ApplyCompetitions(comps);
-                Sync.CabinetStatus.Write(sync.Offered, _tables); // with every answer: scores of others don't change the version
+                Sync.CabinetStatus.Write(sync.Offered, _tables, ServerOffset); // with every answer: scores of others don't change the version
                 NoteVolume(sync.Volume);
                 NoteFrame(sync.Frame);
                 known = version;
