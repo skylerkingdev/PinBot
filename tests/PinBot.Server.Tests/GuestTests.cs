@@ -51,6 +51,41 @@ public class GuestTests
         Assert.Equal(ResultStatus.Unattributed, Assert.Single(await TestServer.SubmitAsync(cab, s.Event(late.Id, "ABC", 10))).Status);
     }
 
+    /// <summary>A score with initials that are nobody's is on the card until someone claims it, and not on final standings.</summary>
+    [Fact]
+    public async Task The_card_shows_scores_nobody_has_claimed_until_they_count()
+    {
+        var (s, cab, comp) = await SetupAsync();
+        await using var _ = s;
+        var publisher = s.Service<LeaderboardPublisher>();
+        async Task<string> CardAsync()
+        {
+            await publisher.RunOnceAsync();
+            return FakeDiscord.Body(Assert.Single(s.Discord!.Messages.Values, m => m.Message["embeds"] is not null).Message);
+        }
+        await TestServer.SubmitAsync(cab, s.Event(comp, "SKY", 9_000));
+        Assert.DoesNotContain("Not counted yet", await CardAsync());
+
+        await TestServer.SubmitAsync(cab, s.Event(comp, "ABC", 5_000), s.Event(comp, "ABC", 7_000), s.Event(comp, "XYZ", 6_000));
+        Assert.Contains("Not counted yet: **ABC** 7,000, **XYZ** 6,000. ", await CardAsync()); // the best one of each
+
+        await Guest(s, "ABC");
+        var card = await CardAsync();
+        Assert.Contains("JB's guest ABC**: 7,000", card);
+        Assert.Contains("Not counted yet: **XYZ** 6,000. ", card);
+
+        // shared by two members: they are told privately, and adding a tag would not help
+        await s.SetMembersAsync(("111", "Alex | [SKY]"), ("222", "JB | [JBJ,XYZ]"), ("333", "Dan | [XYZ]"));
+        Assert.DoesNotContain("Not counted yet", await CardAsync());
+
+        await s.SetMembersAsync(("111", "Alex | [SKY]"), ("222", "JB | [JBJ]"));
+        Assert.Contains("**XYZ** 6,000", await CardAsync());
+        s.Clock.Advance(TimeSpan.FromHours(24)); // final: nothing can be claimed any more
+        card = await CardAsync();
+        Assert.Contains("Final standings", card);
+        Assert.DoesNotContain("Not counted yet", card);
+    }
+
     [Fact]
     public async Task Guest_initials_never_clash_with_a_member_or_another_hosts_guest()
     {

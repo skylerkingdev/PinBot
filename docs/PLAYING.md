@@ -10,6 +10,7 @@ on the machine when you get a high score. Nobody registers or joins a competitio
 
 - Initials that two members both use count for neither (PinBot can't tell who played). Both get a private message as
   soon as PinBot notices, so one of you can change.
+- A score with initials nobody uses shows on the competition card as "Not counted yet" until someone claims it.
 - A score entered before you added the initials to your nickname still counts once you add them, as long as the
   competition hasn't finished. PinBot reads nicknames every 10 minutes.
 - Leaderboards show your name with the initials you entered, e.g. `Name (ABC)`. Your initials count for you on anyone's

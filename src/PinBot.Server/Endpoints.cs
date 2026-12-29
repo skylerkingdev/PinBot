@@ -222,7 +222,7 @@ public static class Endpoints
             var outcomes = new List<ResultOutcome>(req.Events.Count);
             foreach (var ev in req.Events)
                 outcomes.Add(await ResultIngest.IngestAsync(conn, ctx.CabinetId(), ev, now, options));
-            if (outcomes.Any(o => o.Status == ResultStatus.Accepted)) publisher.Wake();
+            if (outcomes.Any(o => o.Status is ResultStatus.Accepted or ResultStatus.Unattributed)) publisher.Wake(); // the card shows both
             return Results.Ok(new ResultsResponse(outcomes));
         });
     }

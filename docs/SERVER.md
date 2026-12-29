@@ -47,7 +47,7 @@ answers `{"status":"ok","release":<release number or null>}` once the server is 
   - its initials match exactly one member, or a guest registered with `/pinbot guest`.
 
   Unknown or ambiguous initials are stored as `unattributed` and counted later if exactly one member or guest claims
-  them before the competition is final.
+  them before the competition is final. Until then the card lists the unknown ones as "Not counted yet".
 - **Exactly once:** results deduplicate on `eventId`. A replay returns the original outcome; an id reused with
   different content is rejected.
 - **Accepted scores keep their member.** A later nickname change does not move them.

@@ -184,7 +184,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     async Task PublishCardAsync(NpgsqlConnection conn, CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, CancellationToken ct)
     {
         var running = c.Status(now, options.UploadGrace) is "scheduled" or "active";
-        var message = Render(c, rows, now, options.UploadGrace, running ? await ReadinessAsync(conn, c, now) : null);
+        var message = Render(c, rows, now, options.UploadGrace, running ? await ReadinessAsync(conn, c, now) : null, await UnclaimedAsync(conn, c));
         var json = message.ToJsonString();
         var hash = Security.Sha256(json);
         if (hash == c.PublishedHash) return;
@@ -360,10 +360,31 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         return sb.ToString();
     }
 
+    /// <summary>The best score entered with initials that are nobody's: it counts once a member or a guest has them.</summary>
+    public sealed record UnclaimedScore(string Initials, long Score);
+
+    /// <summary>
+    /// The highest unclaimed scores, one per initials. Initials several members share are left out: those members were
+    /// told privately, and this line's advice would not help them.
+    /// </summary>
+    static async Task<List<UnclaimedScore>> UnclaimedAsync(NpgsqlConnection conn, CompetitionRow c) =>
+        (await conn.QueryAsync<UnclaimedScore>("""
+            SELECT r.initials, max(r.score) AS score FROM result r
+            WHERE r.competition_id = @Id AND r.status = 'unattributed'
+              AND NOT EXISTS (SELECT 1 FROM member_initial m WHERE m.initials = r.initials)
+            GROUP BY r.initials ORDER BY score DESC, r.initials LIMIT 5
+            """, new { c.Id })).ToList();
+
+    static string UnclaimedLine(IReadOnlyList<UnclaimedScore> unclaimed) =>
+        $"❔ Not counted yet: {string.Join(", ", unclaimed.Select(u => $"**{Interactions.Md(u.Initials)}** {u.Score.ToString("N0", CultureInfo.InvariantCulture)}"))}. " +
+        "Yours? Add the initials to your nickname. A guest's? Use `/pinbot guest`.";
+
     public static JsonObject Render(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, TimeSpan grace,
-        IReadOnlyList<CabinetReadiness>? cabinets = null)
+        IReadOnlyList<CabinetReadiness>? cabinets = null, IReadOnlyList<UnclaimedScore>? unclaimed = null)
     {
         var status = c.Status(now, grace);
+        // only while claiming still helps: final standings do not change
+        var notCounted = status is "active" or "finalizing" && unclaimed is { Count: > 0 } ? UnclaimedLine(unclaimed) : "";
         var sb = new StringBuilder();
         sb.AppendLine(c.Kind == "weekly"
             ? "📅 Weekly competition"
@@ -385,11 +406,12 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         {
             var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => $"`{r.Rank,2}.`" };
             var line = $"{medal} **{Interactions.Md(Players.Shown(r))}**: {r.Score.ToString("N0", CultureInfo.InvariantCulture)}";
-            if (sb.Length + line.Length > Limit) break;
+            if (sb.Length + line.Length + notCounted.Length > Limit) break;
             sb.AppendLine(line);
             shown++;
         }
         if (shown < rows.Count) sb.AppendLine($"_…and {rows.Count - shown} more_");
+        if (notCounted.Length > 0) sb.AppendLine().AppendLine(notCounted);
         return new JsonObject
         {
             // a headline while it runs: it is what members' Discord notifications show for the new card (nobody is pinged)
