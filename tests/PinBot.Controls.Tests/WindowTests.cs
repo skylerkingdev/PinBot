@@ -138,7 +138,7 @@ namespace PinBot.Controls.Tests
             var got = IniFile.Load(ini);
             foreach (var want in new Dictionary<string, string>
             {
-                { "LeftFlipper", "Key;225" }, { "RightFlipper", "SDLJoy_board_1;4" }, { "Start", "Key;40" }, { "Credit1", "Key;34" }, { "LaunchBall", "SDLJoy_board_1;4" },
+                { "LeftFlipper", "Key;225" }, { "RightFlipper", "Key;229 | SDLJoy_board_1;4" }, { "Start", "Key;40" }, { "Credit1", "Key;34" }, { "LaunchBall", "SDLJoy_board_1;4" },
                 { "ExitGame", "Key;41" }, { "Lockbar", "Key;44" }, { "CenterNudge", Choices.Nothing }, { "Service4", "Key;39" },
                 { "Plunger0.Position", "SDLJoy_board_1;515;P;0.000000;-1.428571;1.000000" }, { "Nudge0.Type", "1" },
                 { "Nudge0.AccX", "SDLJoy_board_1;513;A;0.000000;-9.806650;1.000000" }, { "Nudge0.AccY", "SDLJoy_board_1;512;A;0.000000;9.806650;1.000000" },
@@ -176,7 +176,7 @@ namespace PinBot.Controls.Tests
             Until("Press the button for a nudge from the LEFT"); Click("Skip"); Button(3); Until("Press the button for a nudge FORWARD"); Click("Skip");
             Until("Some buttons"); Click("Yes, do both"); Until("Does this look right"); Click("Save"); Until("Your controls are set up");
             var got = IniFile.Load(ini);
-            Check(got.Get("Input", "Mapping.LeftNudge") == "Key;29 | SDLJoy_board_1;10" && got.Get("Input", "Mapping.LeftMagna") == "SDLJoy_board_1;10", "both jobs");
+            Check(got.Get("Input", "Mapping.LeftNudge") == "Key;29 | SDLJoy_board_1;10" && got.Get("Input", "Mapping.LeftMagna") == "Key;224 | SDLJoy_board_1;10", "both jobs");
             Check(got.Get("Player", "NudgeStrength") == "1.000000" && got.Get("Input", "NudgeSensorCount") == "0", "a nudge that shows, and no sensor");
             Check(got.Get("Input", "Mapping.Plunger0.Position") == "SDLJoy_board_1;515;P;0.000000;1.000000;1.000000", "plunger " + got.Get("Input", "Mapping.Plunger0.Position"));
         });
