@@ -908,8 +908,8 @@ public sealed partial class SessionWatcher(
     }
 
     /// <summary>
-    /// How far this PC's clock is from the server's (the server's minus this PC's), once that is more than half a
-    /// minute. A game's end is stamped with the server's time and its deadline judged by it, so a PC whose clock is
+    /// How far this PC's clock is from the server's (the server's minus this PC's).
+    /// A game's end is stamped with the server's time and its deadline judged by it, so a PC whose clock is
     /// wrong loses no score: the server refuses results from "the future". Remembered, for games played offline.
     /// </summary>
     long _serverOffsetTicks = TimeSpan.FromSeconds(state.ServerOffsetSeconds ?? 0).Ticks; // written by the waiting connection too
@@ -934,6 +934,8 @@ public sealed partial class SessionWatcher(
         var was = ServerOffset;
         if (offset <= was && was - offset < ClockNoise) return;
         Interlocked.Exchange(ref _serverOffsetTicks, offset.Ticks);
+        // this PC's clock was set forward: until now a competition may have seemed over that is not, so it is prepared again
+        if (offset < was) { _tickSoon = true; Wake(); }
         if ((offset - was).Duration() < TimeSpan.FromSeconds(1)) return; // not worth a disk write
         try { LocalState.Update(s => { s.ServerOffsetSeconds = offset.TotalSeconds; }); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         bool said = offset.Duration() >= ClockSaid, wasSaid = was.Duration() >= ClockSaid;
