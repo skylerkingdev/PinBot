@@ -47,7 +47,7 @@ answers `{"status":"ok","release":<release number or null>}` once the server is 
   - its initials match exactly one member, or a guest registered with `/pinbot guest`.
 
   Unknown or ambiguous initials are stored as `unattributed` and counted later if exactly one member or guest claims
-  them before the competition is final. Until then the card lists the unknown ones as "Not counted yet".
+  them before the competition is final. Until then the card lists them as "Not counted yet".
 - **Exactly once:** results deduplicate on `eventId`. A replay returns the original outcome; an id reused with
   different content is rejected.
 - **Accepted scores keep their member.** A later nickname change does not move them.
@@ -74,7 +74,7 @@ they share one memory map. The list is generated from the pinned maps (`tools/Pi
 |---|---|
 | `POST /api/v1/pair/redeem` | `{code, cabinetName}` → `{cabinetId, credential}`; single-use code, rate-limited per client |
 | `PUT /api/v1/agent/inventory` | full table list; replaces the previous one |
-| `GET /api/v1/agent/competitions` | competitions this VPin can take part in, up to the end of their delivery window, each with its standings (the best five, and the place of the VPin's member). `ended` holds the ones that ended within the last day and have scores, only to show their final standings. With `known=<version>&wait=<seconds>` (at most 25) the server holds the request until competitions change. Also carries the volume its member asked for with `/pinbot setup`; `volume=<id>` says which of those changes the VPin has noted, and the server lets go of them before it waits |
+| `GET /api/v1/agent/competitions` | competitions this VPin can take part in, up to the end of their delivery window, each with its standings (the best ten, and the place of the VPin's member). `ended` holds the ones that ended within the last day and have scores, only to show their final standings. With `known=<version>&wait=<seconds>` (at most 25) the server holds the request until competitions change. Also carries the volume its member asked for with `/pinbot setup`; `volume=<id>` says which of those changes the VPin has noted, and the server lets go of them before it waits |
 | `PUT /api/v1/agent/activity` | a VPX opened, or none is open any more (busy, not offline) |
 | `PUT /api/v1/agent/competition-states` | which competitions this VPin is ready for (shown on the leaderboard card) |
 | `POST /api/v1/agent/challenges`, `POST …/challenges/{id}/end` | a challenge started or ended at the VPin, as its owner: the member who paired it, or for a VPin paired before pairing went through Discord, the member with the most scores on it. The same rules as `/pinbot start` and `/pinbot end`, never with a manager's rights. The answer says in plain text what happened |

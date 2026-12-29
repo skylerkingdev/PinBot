@@ -66,8 +66,7 @@ public class GuestTests
         await TestServer.SubmitAsync(cab, s.Event(comp, "SKY", 9_000));
         Assert.DoesNotContain("Not counted yet", await CardAsync());
 
-        await TestServer.SubmitAsync(cab, s.Event(comp, "ABC", 5_000), s.Event(comp, "ABC", 7_000), s.Event(comp, "XYZ", 6_000),
-            s.Event(comp, "A.B", 8_000)); // no tag or guest can have these: nothing to advise
+        await TestServer.SubmitAsync(cab, s.Event(comp, "ABC", 5_000), s.Event(comp, "ABC", 7_000), s.Event(comp, "XYZ", 6_000));
         Assert.Contains("Not counted yet: **ABC** 7,000, **XYZ** 6,000. ", await CardAsync()); // the best one of each
 
         await Guest(s, "ABC");
@@ -75,9 +74,9 @@ public class GuestTests
         Assert.Contains("JB's guest ABC**: 7,000", card);
         Assert.Contains("Not counted yet: **XYZ** 6,000. ", card);
 
-        // shared by two members: they are told privately, and adding a tag would not help
+        // shared by two members: counts for neither, and still shows
         await s.SetMembersAsync(("111", "Alex | [SKY]"), ("222", "JB | [JBJ,XYZ]"), ("333", "Dan | [XYZ]"));
-        Assert.DoesNotContain("Not counted yet", await CardAsync());
+        Assert.Contains("Not counted yet: **XYZ** 6,000. ", await CardAsync());
 
         await s.SetMembersAsync(("111", "Alex | [SKY]"), ("222", "JB | [JBJ]"));
         Assert.Contains("**XYZ** 6,000", await CardAsync());

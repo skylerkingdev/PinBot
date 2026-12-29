@@ -135,7 +135,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     }
 
     /// <summary>
-    /// Once per competition: the final podium, mentioning the top three (who all played it). Posted when the standings
+    /// Once per competition: the ten best, mentioning the top three (who all played it). Posted when the standings
     /// are final: a few minutes after the deadline, once results of games finished in time have had time to arrive.
     /// </summary>
     async Task AnnounceEndAsync(NpgsqlConnection conn, CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, CancellationToken ct)
@@ -159,17 +159,17 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// <param name="link">appended to the message: a jump link to the card, or ""</param>
     public static JsonObject EndNotice(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, string link = "")
     {
-        var podium = rows.Where(r => r.Rank <= 3).ToList();
+        var best = rows.Where(r => r.Rank <= 10).ToList();
         var pings = new List<string>();
         var sb = new StringBuilder();
         if (rows.Count == 0) sb.Append($"🏁 **{Interactions.Md(c.Title)}** has ended with no scores.");
         else
         {
             sb.Append($"🏁 **{Interactions.Md(c.Title)}** has ended!\n");
-            foreach (var r in podium)
+            foreach (var r in best)
             {
-                var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", _ => "🥉" };
-                var who = Named(r, mention: true, pings);
+                var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => $"`{r.Rank,2}.`" };
+                var who = Named(r, mention: r.Rank <= 3, pings);
                 sb.Append($"{medal} {who} {r.Score.ToString("N0", CultureInfo.InvariantCulture)}\n");
             }
             sb.Append("These are the final standings.");
@@ -363,25 +363,31 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         return sb.ToString();
     }
 
-    /// <summary>The best score entered with initials that are nobody's: it counts once a member or a guest has them.</summary>
+    /// <summary>The best score entered with initials that are not one member's or guest's: it counts once they are.</summary>
     public sealed record UnclaimedScore(string Initials, long Score);
 
-    /// <summary>
-    /// The highest unclaimed scores, one per initials. Initials several members share are left out: those members were
-    /// told privately, and this line's advice would not help them. So are initials a nickname tag cannot hold ("A.B").
-    /// </summary>
+    /// <summary>The unclaimed scores, the best of each initials, highest first: everyone who played is on the card.</summary>
     static async Task<List<UnclaimedScore>> UnclaimedAsync(NpgsqlConnection conn, CompetitionRow c) =>
         (await conn.QueryAsync<UnclaimedScore>("""
-            SELECT r.initials, max(r.score) AS score FROM result r
-            WHERE r.competition_id = @Id AND r.status = 'unattributed'
-              AND r.initials ~ '^[A-Z0-9]+$'
-              AND NOT EXISTS (SELECT 1 FROM member_initial m WHERE m.initials = r.initials)
-            GROUP BY r.initials ORDER BY score DESC, r.initials LIMIT 5
+            SELECT initials, max(score) AS score FROM result
+            WHERE competition_id = @Id AND status = 'unattributed'
+            GROUP BY initials ORDER BY max(score) DESC, initials
             """, new { c.Id })).ToList();
 
-    static string UnclaimedLine(IReadOnlyList<UnclaimedScore> unclaimed) =>
-        $"❔ Not counted yet: {string.Join(", ", unclaimed.Select(u => $"**{Interactions.Md(u.Initials)}** {u.Score.ToString("N0", CultureInfo.InvariantCulture)}"))}. " +
-        "Yours? Add the initials to your nickname. A guest's? Use `/pinbot guest`.";
+    static string UnclaimedLine(IReadOnlyList<UnclaimedScore> unclaimed)
+    {
+        const int Limit = 1000; // of the card's length: the standings come first
+        var sb = new StringBuilder("❔ Not counted yet: ");
+        var shown = 0;
+        foreach (var u in unclaimed)
+        {
+            var score = $"**{Interactions.Md(u.Initials)}** {u.Score.ToString("N0", CultureInfo.InvariantCulture)}";
+            if (sb.Length + score.Length > Limit) break;
+            sb.Append(shown++ > 0 ? ", " : "").Append(score);
+        }
+        if (shown < unclaimed.Count) sb.Append($", and {unclaimed.Count - shown} more");
+        return sb.Append(". They count once one member has the initials in their nickname. For a guest, use `/pinbot guest`.").ToString();
+    }
 
     public static JsonObject Render(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, TimeSpan grace,
         IReadOnlyList<CabinetReadiness>? cabinets = null, IReadOnlyList<UnclaimedScore>? unclaimed = null)

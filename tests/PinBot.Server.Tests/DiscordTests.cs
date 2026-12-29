@@ -562,6 +562,15 @@ public class DiscordMembersAndLeaderboardTests
         var body = FakeDiscord.Body(LeaderboardPublisher.Render(comp, rows, DateTime.UtcNow, TimeSpan.FromHours(24)));
         Assert.Contains("**Player 40 (AAA)**: 960", body);
         Assert.DoesNotContain("more_", body);
+        // a crowd of unclaimed scores still fits Discord's limit, next to a crowd of players
+        var crowd = Enumerable.Range(1, 400).Select(i => new LeaderboardRow(i, i.ToString(), $"Player {i}", 1000 - i, "AAA", "afm", DateTime.UtcNow)).ToList();
+        var unclaimed = Enumerable.Range(100, 200).Select(i => new LeaderboardPublisher.UnclaimedScore(i.ToString(), 1000 - i)).ToList();
+        var end = LeaderboardPublisher.EndNotice(comp, crowd);
+        Assert.Contains("`10.` **Player 10 (AAA)** 990\nThese are", end["content"]!.GetValue<string>());
+        Assert.Equal(["1", "2", "3"], end["allowed_mentions"]!["users"]!.AsArray().Select(u => u!.GetValue<string>()));
+        body = FakeDiscord.Body(LeaderboardPublisher.Render(comp, crowd, DateTime.UtcNow, TimeSpan.FromHours(24), unclaimed: unclaimed));
+        Assert.Contains("Not counted yet: **100** 900, **101** 899", body);
+        Assert.InRange(body.Length, 3000, 4096);
         Assert.Equal(["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st"],
             new[] { 1, 2, 3, 4, 11, 12, 13, 21, 22, 101 }.Select(LeaderboardPublisher.Ordinal));
     }
