@@ -10,10 +10,13 @@ on the machine when you get a high score. Nobody registers or joins a competitio
 
 - Initials that two members both use count for neither (PinBot can't tell who played). Both get a private message as
   soon as PinBot notices, so one of you can change.
+- The competition card shows everyone who played. Scores whose initials belong to nobody, or to two members, are listed
+  as "Not counted yet".
 - A score entered before you added the initials to your nickname still counts once you add them, as long as the
   competition hasn't finished. PinBot reads nicknames every 10 minutes.
 - Leaderboards show your name with the initials you entered, e.g. `Name (ABC)`. Your initials count for you on anyone's
   VPin.
+- Several initials in one nickname, e.g. for people who share a VPin, each get their own line and place.
 - Playing with a friend who isn't on Discord? `/pinbot guest initials:XYZ` makes scores entered as XYZ count for your
   guest for 24 hours (run it again to extend), including games they already played. You can host up to 5 guests.
 
@@ -45,7 +48,7 @@ it (`all` means every VPin):
 - **📈 … closes in on …**: a better score that keeps the same place but at least halves the gap to the player just
   ahead. Nobody is pinged. Smaller raises that change no place stay quiet; the card always shows the latest scores.
 - **⏰ ends in 10 minutes**: time for one more game (not for competitions shorter than 30 minutes).
-- **🏁 … has ended!**: the final podium, pinging the top three.
+- **🏁 … has ended!**: the ten best scores, pinging the top three.
 
 Every message about a competition has a **leaderboard** link that jumps to its card.
 

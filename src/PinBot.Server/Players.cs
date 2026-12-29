@@ -45,6 +45,9 @@ public static partial class Players
         return GuestHost(r.DiscordUserId) != null || name == $"[{r.Initials}]" || Regex.IsMatch(name, $@"(?<![A-Za-z0-9]){Regex.Escape(r.Initials)}$") ? name : $"{name} ({r.Initials})";
     }
 
+    /// <summary>One line of a leaderboard: a member (or guest) and the initials. Discord ids and initials hold no space.</summary>
+    public static string Line(LeaderboardRow r) => $"{r.DiscordUserId} {r.Initials}";
+
     /// <summary>
     /// SQL for a cabinet's owner (Discord user id): the member who paired it; for a cabinet paired before Discord
     /// pairing, the member with the most accepted scores on it (in practice its owner; never a guest).

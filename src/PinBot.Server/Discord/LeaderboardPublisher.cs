@@ -135,7 +135,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     }
 
     /// <summary>
-    /// Once per competition: the final podium, mentioning the top three (who all played it). Posted when the standings
+    /// Once per competition: the ten best, mentioning the top three (who all played it). Posted when the standings
     /// are final: a few minutes after the deadline, once results of games finished in time have had time to arrive.
     /// </summary>
     async Task AnnounceEndAsync(NpgsqlConnection conn, CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, CancellationToken ct)
@@ -159,17 +159,17 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// <param name="link">appended to the message: a jump link to the card, or ""</param>
     public static JsonObject EndNotice(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, string link = "")
     {
-        var podium = rows.Where(r => r.Rank <= 3).ToList();
+        var best = rows.Where(r => r.Rank <= 10).ToList();
         var pings = new List<string>();
         var sb = new StringBuilder();
         if (rows.Count == 0) sb.Append($"🏁 **{Interactions.Md(c.Title)}** has ended with no scores.");
         else
         {
             sb.Append($"🏁 **{Interactions.Md(c.Title)}** has ended!\n");
-            foreach (var r in podium)
+            foreach (var r in best)
             {
-                var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", _ => "🥉" };
-                var who = Named(r, mention: true, pings);
+                var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => $"`{r.Rank,2}.`" };
+                var who = Named(r, mention: r.Rank <= 3, pings);
                 sb.Append($"{medal} {who} {r.Score.ToString("N0", CultureInfo.InvariantCulture)}\n");
             }
             sb.Append("These are the final standings.");
@@ -184,7 +184,7 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     async Task PublishCardAsync(NpgsqlConnection conn, CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, CancellationToken ct)
     {
         var running = c.Status(now, options.UploadGrace) is "scheduled" or "active";
-        var message = Render(c, rows, now, options.UploadGrace, running ? await ReadinessAsync(conn, c, now) : null);
+        var message = Render(c, rows, now, options.UploadGrace, running ? await ReadinessAsync(conn, c, now) : null, await UnclaimedAsync(conn, c));
         var json = message.ToJsonString();
         var hash = Security.Sha256(json);
         if (hash == c.PublishedHash) return;
@@ -222,11 +222,12 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     /// </summary>
     async Task AnnouncePassesAsync(NpgsqlConnection conn, CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, CancellationToken ct)
     {
-        var current = rows.ToDictionary(r => r.DiscordUserId, r => r.Score);
+        var current = rows.ToDictionary(Players.Line, r => r.Score);
         var stored = await conn.ExecuteScalarAsync<string?>("SELECT announced_bests FROM competition WHERE id = @Id", new { c.Id });
-        if (stored != null)
+        var before = stored is null ? null : JsonNode.Parse(stored)!.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<long>());
+        // saved per member by an earlier release: start again from the lines as they are now, announcing nothing
+        if (before != null && before.Keys.All(k => k.Contains(' ')))
         {
-            var before = JsonNode.Parse(stored)!.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<long>());
             var notices = PassNotices(c, rows, before, CardLink(c));
             var channel = c.DiscordChannelId ?? discord.ChannelFor(c.Kind);
             if (notices.Count > 0 && channel is null) return;
@@ -246,8 +247,8 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
     }
 
     /// <summary>
-    /// One message per member whose score improved, when it changed something: a new leader (including the first score),
-    /// the leader raising the top score, a better place (also a first entry), or closing in: a raise that at least halves
+    /// One message per leaderboard line (<see cref="Players.Line"/>) whose score improved, when it changed something: a
+    /// new leader (including the first score), the leader raising the top score, a better place (also a first entry), or closing in: a raise that at least halves
     /// the gap to the player directly ahead. Everyone who was ahead before and is behind now is mentioned. Any other
     /// better score that changes no place stays quiet.
     /// </summary>
@@ -257,24 +258,26 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         var notices = new List<JsonObject>();
         var oldLeader = before.Count == 0 ? null : before.MaxBy(kv => kv.Value).Key;
         var game = $"**{Interactions.Md(c.Title)}**";
-        foreach (var p in rows.Where(r => !before.TryGetValue(r.DiscordUserId, out var old) || r.Score > old))
+        foreach (var p in rows.Where(r => !before.TryGetValue(Players.Line(r), out var old) || r.Score > old))
         {
-            var hadScore = before.TryGetValue(p.DiscordUserId, out var pOld);
-            var oldRank = hadScore ? 1 + before.Count(kv => kv.Key != p.DiscordUserId && kv.Value > pOld) : int.MaxValue;
-            var passed = rows.Where(o => o.DiscordUserId != p.DiscordUserId && o.Score < p.Score
-                                         && before.TryGetValue(o.DiscordUserId, out var oOld) && (!hadScore || oOld > pOld)).ToList();
-            var soleFirst = rows.All(o => o.DiscordUserId == p.DiscordUserId || o.Score < p.Score);
-            // the overtaken are mentioned; the one who moved is named, except a guest, whose host hears about it
+            var line = Players.Line(p);
+            var hadScore = before.TryGetValue(line, out var pOld);
+            var oldRank = hadScore ? 1 + before.Count(kv => kv.Key != line && kv.Value > pOld) : int.MaxValue;
+            var passed = rows.Where(o => Players.Line(o) != line && o.Score < p.Score
+                                         && before.TryGetValue(Players.Line(o), out var oOld) && (!hadScore || oOld > pOld)).ToList();
+            var soleFirst = rows.All(o => Players.Line(o) == line || o.Score < p.Score);
+            // the overtaken are mentioned (not for passing their own other initials); the one who moved is named, except a
+            // guest, whose host hears about it
             var pings = new List<string>();
             var who = Named(p, mention: Players.GuestHost(p.DiscordUserId) != null, pings);
-            var names = string.Join(", ", passed.Select(o => Named(o, mention: true, pings)));
+            var names = string.Join(", ", passed.Select(o => Named(o, mention: o.DiscordUserId != p.DiscordUserId, pings)));
             var passing = passed.Count > 0 ? $", passing {names}." : ".";
             var score = $"**{p.Score.ToString("N0", CultureInfo.InvariantCulture)}**";
             // the player directly ahead, when the raise at least halved the gap to them (named, not pinged: nobody was passed)
             var ahead = rows.Where(o => o.Score > p.Score).MinBy(o => o.Score);
             var closesIn = hadScore && ahead != null && 2 * (ahead.Score - p.Score) <= ahead.Score - pOld;
             string? text =
-                soleFirst && oldLeader != p.DiscordUserId ? $"👑 {who} takes the lead on {game} with {score}{passing}"
+                soleFirst && oldLeader != line ? $"👑 {who} takes the lead on {game} with {score}{passing}"
                 : soleFirst ? $"👑 {who} raises the top score on {game} to {score}."
                 : p.Rank < oldRank ? $"⚡ {who} takes **{Ordinal(p.Rank)} place** on {game} with {score}{passing}"
                 : closesIn ? $"📈 {who} closes in on {Named(ahead!, mention: false, pings)} on {game} with {score} ({Ordinal(p.Rank)})."
@@ -360,10 +363,38 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         return sb.ToString();
     }
 
+    /// <summary>The best score entered with initials that are not one member's or guest's: it counts once they are.</summary>
+    public sealed record UnclaimedScore(string Initials, long Score);
+
+    /// <summary>The unclaimed scores, the best of each initials, highest first: everyone who played is on the card.</summary>
+    static async Task<List<UnclaimedScore>> UnclaimedAsync(NpgsqlConnection conn, CompetitionRow c) =>
+        (await conn.QueryAsync<UnclaimedScore>("""
+            SELECT initials, max(score) AS score FROM result
+            WHERE competition_id = @Id AND status = 'unattributed'
+            GROUP BY initials ORDER BY max(score) DESC, initials
+            """, new { c.Id })).ToList();
+
+    static string UnclaimedLine(IReadOnlyList<UnclaimedScore> unclaimed)
+    {
+        const int Limit = 1000; // of the card's length: the standings come first
+        var sb = new StringBuilder("❔ Not counted yet: ");
+        var shown = 0;
+        foreach (var u in unclaimed)
+        {
+            var score = $"**{Interactions.Md(u.Initials)}** {u.Score.ToString("N0", CultureInfo.InvariantCulture)}";
+            if (sb.Length + score.Length > Limit) break;
+            sb.Append(shown++ > 0 ? ", " : "").Append(score);
+        }
+        if (shown < unclaimed.Count) sb.Append($", and {unclaimed.Count - shown} more");
+        return sb.Append(". They count once one member has the initials in their nickname. For a guest, use `/pinbot guest`.").ToString();
+    }
+
     public static JsonObject Render(CompetitionRow c, IReadOnlyList<LeaderboardRow> rows, DateTime now, TimeSpan grace,
-        IReadOnlyList<CabinetReadiness>? cabinets = null)
+        IReadOnlyList<CabinetReadiness>? cabinets = null, IReadOnlyList<UnclaimedScore>? unclaimed = null)
     {
         var status = c.Status(now, grace);
+        // only while claiming still helps: final standings do not change
+        var notCounted = status is "active" or "finalizing" && unclaimed is { Count: > 0 } ? UnclaimedLine(unclaimed) : "";
         var sb = new StringBuilder();
         sb.AppendLine(c.Kind == "weekly"
             ? "📅 Weekly competition"
@@ -385,11 +416,12 @@ public sealed class LeaderboardPublisher(Db db, IDiscordApi api, DiscordOptions 
         {
             var medal = r.Rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => $"`{r.Rank,2}.`" };
             var line = $"{medal} **{Interactions.Md(Players.Shown(r))}**: {r.Score.ToString("N0", CultureInfo.InvariantCulture)}";
-            if (sb.Length + line.Length > Limit) break;
+            if (sb.Length + line.Length + notCounted.Length > Limit) break;
             sb.AppendLine(line);
             shown++;
         }
         if (shown < rows.Count) sb.AppendLine($"_…and {rows.Count - shown} more_");
+        if (notCounted.Length > 0) sb.AppendLine().AppendLine(notCounted);
         return new JsonObject
         {
             // a headline while it runs: it is what members' Discord notifications show for the new card (nobody is pinged)
