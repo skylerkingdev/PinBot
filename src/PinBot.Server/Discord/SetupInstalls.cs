@@ -74,6 +74,19 @@ public static class SetupInstalls
         return s.Settings.All(o => TableSettings.Same(o.Key, o.Value, here.GetValueOrDefault(o.Key)));
     }
 
+    /// <summary>Whether a VPin's table is still as this update of it says: the same version and, for a POV, settings or a fix, still with those.</summary>
+    internal static async Task<bool> StillThereAsync(NpgsqlConnection conn, TableUpdateRow u)
+    {
+        var c = await conn.QuerySingleOrDefaultAsync<Candidate?>("""
+            SELECT c.id AS cabinet_id, c.name AS cabinet_name, f.table_name, f.name, f.rom_id, f.version, f.pov_mode, f.pov, f.script_hash, f.options
+            FROM cabinet c JOIN table_file f ON f.cabinet_id = c.id
+            WHERE c.id = @CabinetId AND lower(f.table_name) = lower(@TableName)
+            """, new { u.CabinetId, u.TableName });
+        if (c is null || !string.Equals(c.Version ?? "", u.Version ?? "", StringComparison.OrdinalIgnoreCase)) return false;
+        var s = new Shared(u.Id, u.Kind, u.CabinetId, u.TableName, u.Name, u.RomId, u.Version, u.PovMode, u.Pov, u.ScriptHash, u.ScriptBase, u.ScriptDiff, u.OwnerUserId, u.Options);
+        return u.Kind switch { "fix" => c.ScriptHash == s.ScriptHash, "pov" => HasView(s, c) && HasSettings(s, c), _ => true };
+    }
+
     static string Title(Shared s) => Interactions.Md(s.Name ?? s.TableName);
 
     static string What(Shared s) => s.Kind == "fix" ? "script fix" : What(s.Pov is not null, s.Settings.Count > 0, Mode(s.PovMode));

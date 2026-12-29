@@ -201,11 +201,11 @@ public static class TableUpdates
             """, files.Select(f => Params(cabinet, f)), tx);
         await conn.ExecuteAsync("UPDATE cabinet SET files_reported_at_utc = @now WHERE id = @cabinet", new { cabinet, now }, tx);
 
-        // a renamed file keeps its open update (it follows the new name)
+        // a renamed file keeps its open update (it follows the new name), and one declined, which Undo can open again
         foreach (var (f, b) in renamed)
             await conn.ExecuteAsync("""
                 UPDATE table_update SET table_name = @to
-                WHERE cabinet_id = @cabinet AND table_name = @from AND state IN ('pending', 'asked', 'approved', 'undeliverable')
+                WHERE cabinet_id = @cabinet AND table_name = @from AND state IN ('pending', 'asked', 'approved', 'undeliverable', 'skipped')
                 """, new { cabinet, from = b!.Table, to = f.Table }, tx);
 
         // a table taken off the cabinet before its member answered: nothing to share any more
@@ -252,6 +252,11 @@ public static class TableUpdates
                 UPDATE table_update SET state = 'superseded', decided_at_utc = @now
                 WHERE cabinet_id = @cabinet AND state IN ('pending', 'asked') AND table_name = @table AND (NOT @pov OR kind = @kind)
                 """, new { cabinet, table = c.File.Table, now, pov, kind = c.Kind }, tx);
+            // one the member declined stays declined, and its message's Undo no longer finds it
+            await conn.ExecuteAsync("""
+                UPDATE table_update SET dm_message_id = NULL
+                WHERE cabinet_id = @cabinet AND state = 'skipped' AND dm_message_id IS NOT NULL AND table_name = @table AND (NOT @pov OR kind = @kind)
+                """, new { cabinet, table = c.File.Table, pov, kind = c.Kind }, tx);
             var p = Params(cabinet, c.File);
             p.Add("kind", c.Kind);
             p.Add("old", c.OldVersion);
@@ -266,15 +271,15 @@ public static class TableUpdates
                 """, p, tx);
         }
         // an update not posted yet describes the file as it is now: a backglass, colorization or alt sound copied in after
-        // the table (installers copy the .vpx first) is part of the same setup
+        // the table (installers copy the .vpx first) is part of the same setup. So is one that Undo can still open again
         await conn.ExecuteAsync("""
             UPDATE table_update u SET rom_id = f.rom_id, name = f.name, authors = f.authors, script_hash = f.script_hash,
                 backglass_name = f.backglass_name, backglass_author = f.backglass_author, backglass_dmd = f.backglass_dmd,
                 alt_color = f.alt_color, alt_sound = f.alt_sound
             FROM table_file f
-            WHERE u.cabinet_id = @cabinet AND u.state IN ('pending', 'asked', 'approved') AND u.kind <> 'fix' -- a fix is its own script
+            WHERE u.cabinet_id = @cabinet AND (u.state IN ('pending', 'asked', 'approved') OR u.state = 'skipped' AND u.detected_at_utc >= @undoable) AND u.kind <> 'fix' -- a fix is its own script
               AND f.cabinet_id = u.cabinet_id AND f.table_name = u.table_name AND COALESCE(f.version, '') = COALESCE(u.version, '')
-            """, new { cabinet }, tx);
+            """, new { cabinet, undoable = now - Discord.TableUpdatePublisher.AnswerWithin }, tx);
         // the same for a post shared in the last day: the setup it describes was completed (edited by the publisher)
         var completed = await conn.ExecuteAsync("""
             UPDATE table_update u SET backglass_name = f.backglass_name, backglass_author = f.backglass_author,

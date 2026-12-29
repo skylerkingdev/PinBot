@@ -828,6 +828,191 @@ public class TableUpdateFlowTests
         Assert.Equal([oldDm], s.Discord.Edits);
     }
 
+    static async Task<JsonObject> ClickAsync(TestServer s, string customId, string messageId, string userId = Owner)
+    {
+        var r = await SendAsync(s, DmPress(customId, messageId, userId));
+        r.EnsureSuccessStatusCode();
+        var json = (await r.Content.ReadFromJsonAsync<JsonObject>())!;
+        Assert.Equal(7, json["type"]!.GetValue<int>()); // the same message
+        return json["data"]!.AsObject();
+    }
+
+    static List<string> Buttons(JsonNode message) =>
+        message["components"]!.AsArray().SelectMany(row => row!["components"]!.AsArray()).Select(b => b!["custom_id"]!.GetValue<string>()).ToList();
+
+    static string Text(JsonNode message) => message["content"]!.GetValue<string>();
+
+    /// <summary>These changes, asked about in one DM.</summary>
+    static async Task<(string Id, JsonObject Message)> AskedAsync(TestServer s, HttpClient cab, params TableFile[] files)
+    {
+        await ReportAsync(cab, files);
+        s.Clock.Advance(TimeSpan.FromMinutes(3));
+        await s.Service<TableUpdatePublisher>().RunOnceAsync(default);
+        return Assert.Single(In(s, "dm-" + Owner));
+    }
+
+    static async Task AssertNoUndoAsync(TestServer s, string dmId)
+    {
+        var refused = await ClickAsync(s, TableUpdatePublisher.Undo, dmId);
+        Assert.Contains("can't be undone any more", Text(refused));
+        Assert.Empty(Buttons(refused));
+        Assert.Equal(0, await s.CountAsync("SELECT count(*) FROM table_update WHERE state = 'asked'"));
+    }
+
+    [Fact]
+    public async Task Undo_after_not_this_time_brings_the_same_question_back_to_share()
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var publisher = s.Service<TableUpdatePublisher>();
+        var (dmId, dm) = await AskedAsync(s, cab, File24("2.4.1") with { BackglassName = null, BackglassAuthor = null, BackglassDmdType = null });
+        var declined = await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        Assert.Equal("👍 Not shared.", Text(declined));
+        Assert.Equal([TableUpdatePublisher.Undo], Buttons(declined));
+        Assert.Equal([TableUpdatePublisher.Undo], Buttons(await ClickAsync(s, TableUpdatePublisher.Skip, dmId))); // pressed twice: Undo stays
+
+        await s.Service<Db>().MigrateAsync(); // the server restarted in between
+        await ReportAsync(cab, File24("2.4.1", table: "24 v2.4.1")); // only renamed, and its backglass came: the same change
+
+        Assert.Contains("can't be undone", Text(await ClickAsync(s, TableUpdatePublisher.Undo, dmId, userId: "999"))); // not theirs
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM table_update WHERE state = 'skipped'"));
+
+        var again = await ClickAsync(s, TableUpdatePublisher.Undo, dmId);
+        Assert.Equal(Text(dm), Text(again));
+        Assert.Equal(Buttons(dm), Buttons(again));
+        var twice = await ClickAsync(s, TableUpdatePublisher.Undo, dmId); // pressed twice: still the open question
+        Assert.Equal(again.ToJsonString(), twice.ToJsonString());
+
+        await publisher.RunOnceAsync(default);
+        Assert.Single(In(s, "dm-" + Owner)); // no new DM
+        Assert.Empty(s.Discord!.Edits);
+        Assert.Empty(In(s, "chanU"));
+
+        var shared = await ClickAsync(s, TableUpdatePublisher.Share, dmId);
+        Assert.Contains("Shared in <#chanU>", Text(shared));
+        Assert.Empty(Buttons(shared));
+        await AssertNoUndoAsync(s, dmId); // a stale press after sharing
+        await publisher.RunOnceAsync(default);
+        await publisher.RunOnceAsync(default);
+        Assert.Contains("Backglass by HauntFreaks", Assert.Single(In(s, "chanU")).Message["embeds"]![0]!["fields"]![0]!["value"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Undo_is_not_offered_after_dont_ask_again()
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var (dmId, _) = await AskedAsync(s, cab, File24("2.4.1"));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        await ClickAsync(s, TableUpdatePublisher.Undo, dmId);
+        Assert.Empty(Buttons(await ClickAsync(s, TableUpdatePublisher.Never, dmId)));
+        await AssertNoUndoAsync(s, dmId); // a stale press
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM table_update WHERE state = 'skipped'"));
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM member_pref WHERE share_updates = 'never'"));
+    }
+
+    [Theory]
+    [InlineData("removed")]
+    [InlineData("updated")]
+    [InlineData("put back")] // removed and installed again: a change of its own, with its own question
+    [InlineData("from the library")] // a new version that is no change of the member's own
+    public async Task Undo_is_over_once_the_table_was_removed_or_changed(string what)
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var (dmId, _) = await AskedAsync(s, cab, File24("2.4.1"));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        if (what is "removed" or "put back") await ReportAsync(cab);
+        if (what == "put back") await ReportAsync(cab, File24("2.4.1"));
+        if (what == "updated") await ReportAsync(cab, File24("2.5"));
+        if (what == "from the library") await ReportAsync(cab, File24("2.5") with { FromLibrary = true });
+        await AssertNoUndoAsync(s, dmId);
+        await s.Service<TableUpdatePublisher>().RunOnceAsync(default);
+        Assert.Empty(s.Discord!.Edits);
+    }
+
+    [Fact]
+    public async Task Undo_works_for_the_days_the_question_would_have_been_open()
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var publisher = s.Service<TableUpdatePublisher>();
+        var (dmId, _) = await AskedAsync(s, cab, File24("2.4.1"));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        s.Clock.Advance(TimeSpan.FromDays(6));
+        Assert.Contains(TableUpdatePublisher.Share, Buttons(await ClickAsync(s, TableUpdatePublisher.Undo, dmId)));
+
+        s.Clock.Advance(TimeSpan.FromDays(1)); // open again and not answered: closed like any question, 7 days after the change
+        await publisher.RunOnceAsync(default);
+        Assert.Equal([dmId], s.Discord!.Edits);
+        Assert.Contains("(not answered within 7 days)", Text(s.Discord.Messages[dmId].Message));
+        await AssertNoUndoAsync(s, dmId);
+    }
+
+    [Fact]
+    public async Task Undo_is_over_after_seven_days()
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var (dmId, _) = await AskedAsync(s, cab, File24("2.4.1"));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        s.Clock.Advance(TimeSpan.FromDays(7));
+        await AssertNoUndoAsync(s, dmId);
+        Assert.Equal(1, await s.CountAsync("SELECT count(*) FROM table_update WHERE state = 'skipped'"));
+    }
+
+    [Fact]
+    public async Task Undo_on_several_tables_brings_back_those_that_did_not_change()
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var publisher = s.Service<TableUpdatePublisher>();
+        var other = new TableFile("Old EM", null, "Old EM", null, "someone", null); // states no version
+        var (dmId, dm) = await AskedAsync(s, cab, File24("2.4.1"), other);
+        Assert.Contains("2 table changes", Text(dm));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        await ReportAsync(cab, other); // 24 removed
+        var again = Text(await ClickAsync(s, TableUpdatePublisher.Undo, dmId));
+        Assert.Contains("a table change", again);
+        Assert.Contains("**Old EM**: new", again);
+        Assert.DoesNotContain("24 (Stern 2009)", again);
+
+        await ReportAsync(cab); // that one removed too: the message is closed, as for any open question
+        await publisher.RunOnceAsync(default);
+        Assert.Equal([dmId], s.Discord!.Edits);
+        Assert.Contains("(no longer on the VPin)", Text(s.Discord.Messages[dmId].Message));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_on_a_pov_works_until_the_view_changes(bool changed)
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        await ReportAsync(cab, WithPov(File24("2.0"), "ViewCabFOV = 40"));
+        var (dmId, dm) = await AskedAsync(s, cab, WithPov(File24("2.0"), "ViewCabFOV = 45"));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        await ReportAsync(cab, WithPov(File24("2.0"), changed ? "ViewCabFOV = 50" : "ViewCabFOV = 45.000001")); // VPX's rounding is no change
+        if (changed) await AssertNoUndoAsync(s, dmId);
+        else Assert.Equal(Text(dm), Text(await ClickAsync(s, TableUpdatePublisher.Undo, dmId)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Undo_on_a_script_fix_works_until_the_script_changes(bool changed)
+    {
+        var (s, cab) = await SetupAsync();
+        await using var _ = s;
+        var (dmId, dm) = await AskedAsync(s, cab, WithScript(File24("2.0"), ScriptB, ScriptA, FastFlips));
+        Assert.Contains("a script change", Text(dm));
+        await ClickAsync(s, TableUpdatePublisher.Skip, dmId);
+        if (changed) await ReportAsync(cab, WithScript(File24("2.0"), ScriptC)); // too large a change to be a fix: no question of its own
+        if (changed) await AssertNoUndoAsync(s, dmId);
+        else Assert.Equal(Text(dm), Text(await ClickAsync(s, TableUpdatePublisher.Undo, dmId)));
+    }
+
     [Fact]
     public async Task Updates_command_lists_what_happened_to_recent_changes()
     {
