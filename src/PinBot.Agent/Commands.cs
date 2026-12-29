@@ -135,7 +135,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
     }
 
     PinBot.Agent.Nvram.NvramCoordinator Coordinator() =>
-        new(Path.Combine(LocalState.Dir, "nvram"), maps, _ => !SessionWatcher.VpxRunning(), () => DateTime.UtcNow);
+        new(Path.Combine(LocalState.Dir, "nvram"), maps, _ => !SessionWatcher.VpxRunning(), () => LocalState.Load().ServerNow());
 
     /// <summary>What a file that is to get the player's own scores back is really waiting for.</summary>
     static string WaitsFor(PinBot.Agent.Nvram.JournalEntry e)
@@ -154,8 +154,8 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
 
     public int ListCompetitions()
     {
-        var now = DateTime.UtcNow;
-        var comps = LocalState.Load().Competitions;
+        var state = LocalState.Load();
+        var (now, comps) = (state.ServerNow(), state.Competitions);
         var (entries, unreadable) = Coordinator().LoadAll();
         if (comps.Count == 0 && entries.Count == 0) Log.Out("no competitions");
         foreach (var c in comps.OrderBy(c => c.StartsUtc))
@@ -414,7 +414,7 @@ sealed class Commands(MemoryMaps maps, IReadOnlyDictionary<string, List<string>>
         // fails, nothing has been ended yet.
         var (_, tablesNow, _) = Discover();
         // end every competition locally so the original NVRAM is restored before PinBot lets go
-        var now = DateTime.UtcNow;
+        var now = LocalState.Load().ServerNow();
         var ended = LocalState.Update(s => s.Competitions = s.Competitions
             .Select(c => c.IsActive(now) ? c with { EndedEarlyUtc = now } : c).ToList()).Competitions;
         var coordinator = Coordinator();

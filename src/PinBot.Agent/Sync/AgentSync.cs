@@ -175,10 +175,10 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         if (r.StatusCode != System.Net.HttpStatusCode.NotFound) r.EnsureSuccessStatusCode(); // not found: already settled
     }
 
-    /// <summary>Server competitions mapped onto this VPin's actual NVRAM files.</summary>
-    /// <summary>The server's clock minus this PC's, as of the last answer (the request's travel time included); null before one.</summary>
-    public TimeSpan? ServerOffset { get; private set; }
+    /// <summary>Told with every answer, before its competitions are used: the server's clock minus this PC's (too low by the time the answer travelled).</summary>
+    public Action<TimeSpan>? ClockSeen { get; set; }
 
+    /// <summary>Server competitions mapped onto this VPin's actual NVRAM files.</summary>
     public async Task<List<LocalCompetition>> PullCompetitionsAsync(IReadOnlyList<TableInfo> tables, CancellationToken ct = default)
     {
         var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?volume={VolumeNoted}", ct)
@@ -187,7 +187,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
         (Volume, Frame) = (resp.Volume, resp.Frame);
-        ServerOffset = resp.ServerTimeUtc - DateTime.UtcNow;
+        ClockSeen?.Invoke(resp.ServerTimeUtc - DateTime.UtcNow);
         Offered = [.. resp.Competitions, .. resp.Ended ?? []];
         return Map(resp.Competitions, tables);
     }
@@ -201,6 +201,7 @@ public sealed class AgentSync(HttpClient http, Outbox outbox)
     {
         var resp = await http.GetFromJsonAsync<AgentCompetitionsResponse>($"api/v1/agent/competitions?known={known}&wait={LiveWaitSeconds}&volume={VolumeNoted}", ct)
                    ?? throw new InvalidDataException("empty competitions response");
+        ClockSeen?.Invoke(resp.ServerTimeUtc - DateTime.UtcNow);
         PendingSetups = resp.Setups;
         (LibraryNumber, LibraryRole, LibraryNote) = (resp.Library, resp.LibraryRole, resp.LibraryNote);
         (Volume, Frame) = (resp.Volume, resp.Frame);

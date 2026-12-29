@@ -167,7 +167,7 @@ try
                 : "development build: does not update itself");
             // a score file is swapped while no VPX is open, or right after its own save (SessionWatcher.MayTouch)
             var coordinator = new PinBot.Agent.Nvram.NvramCoordinator(Path.Combine(LocalState.Dir, "nvram"), maps,
-                nv => running?.MayTouch(nv) ?? !SessionWatcher.VpxRunning(), () => DateTime.UtcNow);
+                nv => running?.MayTouch(nv) ?? !SessionWatcher.VpxRunning(), () => running?.ServerNow ?? state.ServerNow());
             running = new SessionWatcher(maps, inst, tables, state, coordinator, sync, sync is null ? null : outbox, updater, PinBot.Agent.Discovery.TableScriptCache.Default, library);
             await running.RunAsync(cts.Token);
             if (libraryTask is not null) await libraryTask;
