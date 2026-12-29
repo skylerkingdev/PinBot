@@ -75,12 +75,12 @@ public class DiscordInteractionTests
         Assert.Contains("Pair it again", (await Start(me, "afm_113b")).Message);
         await using (var conn = await s.Service<Db>().OpenAsync())
             await Dapper.SqlMapper.ExecuteAsync(conn, "UPDATE cabinet SET paired_by = CASE id WHEN @mine THEN 'u1' ELSE 'u2' END, paired_by_name = CASE id WHEN @mine THEN 'Avery | [AVK]' ELSE 'Bob [BOB]' END", new { mine });
-        await s.SetMembersAsync(("u1", "Avery | [AVK]"), ("u2", "Bob [BOB]"));
+        await s.SetMembersAsync(("u1", "Avery | [AVK,TLK]"), ("u2", "Bob [BOB]"));
 
         Assert.False((await Start(me, "afm_113b", hours: 5)).Ok);
         Assert.False((await Start(friend, "mm_109c")).Ok); // not on that VPin
         var ask = await Start(me, "mm_109c");
-        Assert.Equal((false, true, "Only [AVK] has Medieval Madness (Williams 1997), so nobody else can play it. Start anyway?"), (ask.Ok, ask.Ask, ask.Message));
+        Assert.Equal((false, true, "Only [AVK,TLK] has Medieval Madness (Williams 1997), so nobody else can play it. Start anyway?"), (ask.Ok, ask.Ask, ask.Message));
         Assert.True((await Start(me, "AFM_113b")).Ok);
         Assert.Contains("already has a competition running", (await Start(friend, "afm_113b")).Message);
         Assert.True((await Start(me, "mm_109c", anyway: true)).Ok);
@@ -93,12 +93,12 @@ public class DiscordInteractionTests
         var id = (await Running(me)).Single(c => c.Title.StartsWith("Attack")).Id;
         s.Clock.Advance(TimeSpan.FromMinutes(5));
         await TestServer.SubmitAsync(friend, s.Event(id, "BOB", 900));
-        await TestServer.SubmitAsync(me, s.Event(id, "AVK", 500));
+        await TestServer.SubmitAsync(me, s.Event(id, "AVK", 500), s.Event(id, "TLK", 400)); // two people on Avery's VPin
         var here = (await Running(me)).Single(c => c.Id == id).Standings!;
-        Assert.Equal((false, true, 2, new Standing(2, "Avery (AVK)", 500)), (here.Weekly, here.Mine, here.Players, here.Me));
-        Assert.Equal([new Standing(1, "Bob (BOB)", 900), new Standing(2, "Avery (AVK)", 500)], here.Top);
+        Assert.Equal((false, true, 3, new Standing(2, "Avery (AVK)", 500, true)), (here.Weekly, here.Mine, here.Players, here.Me));
+        Assert.Equal([new Standing(1, "Bob (BOB)", 900), new Standing(2, "Avery (AVK)", 500, true), new Standing(3, "Avery (TLK)", 400, true)], here.Top);
         var there = Assert.Single(await Running(friend)).Standings!;
-        Assert.Equal((false, new Standing(1, "Bob (BOB)", 900)), (there.Mine, there.Me));
+        Assert.Equal((false, new Standing(1, "Bob (BOB)", 900, true)), (there.Mine, there.Me));
 
         // someone whose name PinBot no longer knows goes by their initials, never by their Discord id
         await s.SetMembersAsync(("u1", "Avery | [AVK]"));
@@ -130,7 +130,7 @@ public class DiscordInteractionTests
         s.Clock.Advance(TimeSpan.FromHours(1));
         Assert.DoesNotContain(id, (await Told()).Competitions.Select(c => c.Id));
         var over = Assert.Single((await Told()).Ended!);
-        Assert.Equal((id, 2, new Standing(1, "Bob (BOB)", 900)), (over.Id, over.Standings!.Players, over.Standings.Me));
+        Assert.Equal((id, 3, new Standing(1, "Bob (BOB)", 900, true)), (over.Id, over.Standings!.Players, over.Standings.Me));
         Assert.True(over.EndsAtUtc <= s.Clock.GetUtcNow().UtcDateTime);
         s.Clock.Advance(TimeSpan.FromDays(1));
         Assert.Empty((await Told()).Ended!);

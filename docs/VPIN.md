@@ -223,7 +223,7 @@ Everything lives in `%LOCALAPPDATA%\PinBot` (set `PINBOT_HOME` to use another fo
 PinBot works without any frontend, and it does not know which one you use. A frontend can show your competitions:
 
 - It reads `%LOCALAPPDATA%\PinBot\competitions.json`. The file names the running competitions, their tables on this
-  VPin, when they end, the best ten scores and your own place. It also lists the tables a challenge can be started on.
+  VPin, when they end and everyone's best score, yours marked `mine`. It also lists the tables a challenge can be started on.
   A competition that has ended stays in the file for a day with its final standings: `endsUtc` is in the past then.
   PinBot replaces the file when something changes. It holds names as Discord shows them, and no Discord ids.
 - To start or end a challenge it runs `pinbot challenge` and reads the one line of JSON it prints: `ok`, `message`, and

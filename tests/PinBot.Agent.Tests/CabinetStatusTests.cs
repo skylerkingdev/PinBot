@@ -46,7 +46,7 @@ public class CabinetStatusTests
         await InHome(home, () =>
         {
             var file = Path.Combine(home, CabinetStatus.FileName);
-            var standings = new Standings(true, false, 2, [new(1, "Bob", 900), new(2, "Ävery", 500)], new(2, "Ävery", 500));
+            var standings = new Standings(true, false, 2, [new(1, "Bob", 900), new(2, "Ävery", 500, true)], new(2, "Ävery", 500, true));
             TableInfo[] tables = [Table(@"C:\T\AFM.vpx", "afm_113b"), Table(@"C:\T\AFM mod.vpx", "AFM_113b"), Table(@"C:\T\TZ.vpx", "tz_94h"), Table(@"C:\T\EM.vpx", null, false)];
             AgentCompetition[] offered = [Competition(2, "afm_113b", standings), Competition(1, "tz_94h", null), Competition(3, "mm_109c", standings)];
             CabinetStatus.Write(offered, tables);
@@ -63,6 +63,7 @@ public class CabinetStatusTests
                 Assert.Equal(Start.AddDays(2), c.GetProperty("endsUtc").GetDateTime().ToUniversalTime());
                 Assert.Equal([@"C:\T\AFM mod.vpx", @"C:\T\AFM.vpx"], c.GetProperty("tables").EnumerateArray().Select(t => t.GetString()));
                 Assert.Equal("Ävery", c.GetProperty("top")[1].GetProperty("name").GetString());
+                Assert.Equal([false, true], c.GetProperty("top").EnumerateArray().Select(t => t.GetProperty("mine").GetBoolean()));
             }
 
             File.SetLastWriteTimeUtc(file, Start);
