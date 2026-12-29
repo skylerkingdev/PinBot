@@ -61,7 +61,7 @@ public sealed class Challenges(LeaderboardPublisher publisher, CompetitionChange
     {
         var (id, name) = await conn.QuerySingleAsync<(string?, string?)>($"""
             SELECT o.id, COALESCE((SELECT m.display_name FROM member_initial m WHERE m.discord_user_id = o.id LIMIT 1), c.paired_by_name,
-                       (SELECT r.initials FROM result r WHERE r.discord_user_id = o.id AND r.cabinet_id = c.id LIMIT 1))
+                       (SELECT r.initials FROM result r WHERE r.discord_user_id = o.id AND r.cabinet_id = c.id ORDER BY r.received_at_utc, r.score DESC LIMIT 1))
             FROM cabinet c CROSS JOIN LATERAL (SELECT {Players.OwnerOf("c")} AS id) o WHERE c.id = @cabinet
             """, new { cabinet });
         return (id, name ?? "a member"); // shown in Discord: never the id

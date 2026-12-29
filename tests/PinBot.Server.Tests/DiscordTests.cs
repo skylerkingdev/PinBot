@@ -130,7 +130,7 @@ public class DiscordInteractionTests
         s.Clock.Advance(TimeSpan.FromHours(1));
         Assert.DoesNotContain(id, (await Told()).Competitions.Select(c => c.Id));
         var over = Assert.Single((await Told()).Ended!);
-        Assert.Equal((id, 2, new Standing(1, "Bob (BOB)", 900)), (over.Id, over.Standings!.Players, over.Standings.Me));
+        Assert.Equal((id, 3, new Standing(1, "Bob (BOB)", 900, true)), (over.Id, over.Standings!.Players, over.Standings.Me));
         Assert.True(over.EndsAtUtc <= s.Clock.GetUtcNow().UtcDateTime);
         s.Clock.Advance(TimeSpan.FromDays(1));
         Assert.Empty((await Told()).Ended!);
