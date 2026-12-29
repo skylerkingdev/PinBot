@@ -58,11 +58,12 @@ public sealed record AgentCompetition(
 /// <param name="Weekly">the weekly competition; otherwise a challenge a member started</param>
 /// <param name="Mine">the member this VPin belongs to started it, so they may end it</param>
 /// <param name="Players">how many have a counting score</param>
-/// <param name="Top">the best few, highest first</param>
-/// <param name="Me">the VPin's member, when they have a score</param>
+/// <param name="Top">everyone with a counting score, highest first (a server before 2026-12-29: the best few)</param>
+/// <param name="Me">the best line of the VPin's member, when they have a score</param>
 public sealed record Standings(bool Weekly, bool Mine, int Players, IReadOnlyList<Standing> Top, Standing? Me);
 
-public sealed record Standing(int Rank, string Name, long Score);
+/// <param name="Mine">a line of the member this VPin belongs to: one for each of their initials</param>
+public sealed record Standing(int Rank, string Name, long Score, bool Mine = false);
 
 /// <summary>From the VPin: its member starts a challenge on the game of a ROM installed there.</summary>
 /// <param name="Anyway">they were told that nobody else has the game, and said yes</param>
