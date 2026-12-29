@@ -67,5 +67,8 @@ Every message about a competition has a **leaderboard** link that jumps to its c
 2. Did you **exit the table** before the deadline? A game still running at the deadline doesn't count.
 3. Is the table supported? `/pinbot games` in Discord lists the games that can be used. On the VPin, `pinbot scan` lists each table and why it can or can't be.
 4. Was the VPin **online** within 5 minutes of the deadline? `/pinbot status` shows each VPin.
-5. Still missing? Open **PinBot report** in the Start menu of the VPin and attach the zip from the desktop to a
+5. Did the machine **not ask for initials**? If Visual Pinball was already open when the competition began, the table still
+   had its own high scores, and only a score that beats those is asked about. Exit the table: the next game is played on
+   the competition's low scores. The card shows when a VPin is ready.
+6. Still missing? Open **PinBot report** in the Start menu of the VPin and attach the zip from the desktop to a
    [bug report](https://github.com/skylerkingdev/PinBot/issues/new/choose), or give it to your server's admin.

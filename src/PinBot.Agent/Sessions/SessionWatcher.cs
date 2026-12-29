@@ -64,7 +64,6 @@ public sealed partial class SessionWatcher(
             Sync.CabinetStatus.Write(sync.Offered, _tables);
             NoteVolume(sync.Volume);
             NoteFrame(sync.Frame);
-            NoteClock(sync.ServerOffset);
             library?.Notify(sync.LibraryNumber, sync.LibraryRole, sync.LibraryNote);
             // the waiting connection normally announces releases; without it (a proxy that cuts long requests) this does
             if (sync.LatestRelease > Sync.AutoUpdate.Version && Sync.AutoUpdate.Enabled && !_updatePending) _updatePending = true;
@@ -127,8 +126,9 @@ public sealed partial class SessionWatcher(
 
     static bool Competing(TableInfo table)
     {
-        var now = DateTime.UtcNow;
-        return LocalState.Load().Competitions.Any(c => c.IsActive(now) && (c.Table.Equals(table.TablePath, StringComparison.OrdinalIgnoreCase)
+        var state = LocalState.Load();
+        var now = state.ServerNow();
+        return state.Competitions.Any(c => c.IsActive(now) && (c.Table.Equals(table.TablePath, StringComparison.OrdinalIgnoreCase)
                                                                            || (table.Rom is not null && c.Rom.Equals(table.Rom, StringComparison.OrdinalIgnoreCase))));
     }
 
@@ -308,10 +308,10 @@ public sealed partial class SessionWatcher(
 
     void TickIfDue()
     {
-        var now = Now();
+        var now = ServerNow; // competitions start and end by the server's clock
         // a VPX closed a moment ago: after the quiet period. While one is open the coordinator asks MayTouch for each
         // file, and only a file that was saved a moment ago is touched then
-        if (nvram is null || (_vpx.Count == 0 && now - _lastExit < QuietPeriod) || (!_tickSoon && now < _nextTick)) return;
+        if (nvram is null || (_vpx.Count == 0 && !Quiet) || (!_tickSoon && now < _nextTick)) return;
         _tickSoon = false;
         _nextTick = now + RetryInterval; // if this pass fails: not again at once, and what comes after it in the loop has its turn
         _romsToStart = _volumesToSet = true; // what an unfinished competition held back may go on now
@@ -327,7 +327,7 @@ public sealed partial class SessionWatcher(
         // the library never replaces the ROM of a competition on this VPin: its high-score file is prepared (or about
         // to be), and another ROM file could reset it (docs/LIBRARY.md, Competitions)
         library?.SetHeldRoms(entries.Where(e => e.Blocking).Select(e => e.Rom)
-            .Concat(comps.Where(c => DateTime.UtcNow < c.EffectiveEndUtc).Select(c => c.Rom)));
+            .Concat(comps.Where(c => now < c.EffectiveEndUtc).Select(c => c.Rom)));
     }
 
     /// <summary>Whether the table file now at <paramref name="vpx"/> names <paramref name="rom"/> in its script (after VPMAlias). False when it can't be read.</summary>
@@ -468,7 +468,7 @@ public sealed partial class SessionWatcher(
     {
         if (sync is null || nvram is null || !_readinessChanged) return;
         _readinessChanged = false;
-        var now = DateTime.UtcNow;
+        var now = ServerNow;
         var entries = nvram.LoadEntries();
         var states = new Dictionary<long, (string State, string? Detail)>();
         foreach (var c in LocalState.Load().Competitions.Where(c => c.IsActive(now)))
@@ -908,11 +908,12 @@ public sealed partial class SessionWatcher(
     }
 
     /// <summary>
-    /// How far this PC's clock is from the server's (the server's minus this PC's), once that is more than half a
-    /// minute. A game's end is stamped with the server's time and its deadline judged by it, so a PC whose clock is
+    /// How far this PC's clock is from the server's (the server's minus this PC's).
+    /// A game's end is stamped with the server's time and its deadline judged by it, so a PC whose clock is
     /// wrong loses no score: the server refuses results from "the future". Remembered, for games played offline.
     /// </summary>
-    TimeSpan _serverOffset = TimeSpan.FromSeconds(state.ServerOffsetSeconds ?? 0);
+    long _serverOffsetTicks = TimeSpan.FromSeconds(state.ServerOffsetSeconds ?? 0).Ticks; // written by the waiting connection too
+    TimeSpan ServerOffset => new(Interlocked.Read(ref _serverOffsetTicks));
 
     /// <summary>From this much, the owner is told (window and status): Windows should be keeping the clock right.</summary>
     public static readonly TimeSpan ClockSaid = TimeSpan.FromMinutes(2);
@@ -921,20 +922,32 @@ public sealed partial class SessionWatcher(
         $"This PC's clock is {Math.Abs(serverMinusPc.TotalMinutes):0} min {(serverMinusPc < TimeSpan.Zero ? "ahead of" : "behind")} the server's. " +
         "PinBot stamps your scores with the server's time, so they still count. Set the clock in Windows (Settings, Time & language) to be safe.";
 
-    void NoteClock(TimeSpan? offset)
+    /// <summary>A smaller drop than this is an answer that took longer to arrive, not a clock that was set.</summary>
+    static readonly TimeSpan ClockNoise = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Follows the server's clock. An answer's travel time only ever makes the difference look too low, so the highest
+    /// one seen is the best, and a competition that has started or ended never seems not to have.
+    /// </summary>
+    internal void NoteClock(TimeSpan offset)
     {
-        if (offset is not { } o) return;
-        var use = Math.Abs(o.TotalSeconds) < 30 ? TimeSpan.Zero : o;
-        if (Math.Abs((use - _serverOffset).TotalSeconds) < 30) return;
-        bool wasSaid = _serverOffset.Duration() >= ClockSaid;
-        _serverOffset = use;
-        try { LocalState.Update(s => { s.ServerOffsetSeconds = use == TimeSpan.Zero ? null : use.TotalSeconds; }); } catch (IOException) { }
-        if (use.Duration() >= ClockSaid) Log.Warn(ClockText(use));
-        else if (wasSaid) Log.Good("This PC's clock agrees with the server's again.");
+        var was = ServerOffset;
+        if (offset <= was && was - offset < ClockNoise) return;
+        Interlocked.Exchange(ref _serverOffsetTicks, offset.Ticks);
+        // this PC's clock was set forward: until now a competition may have seemed over that is not, so it is prepared again
+        if (offset < was) { _tickSoon = true; Wake(); }
+        if ((offset - was).Duration() < TimeSpan.FromSeconds(1)) return; // not worth a disk write
+        try { LocalState.Update(s => { s.ServerOffsetSeconds = offset.TotalSeconds; }); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        bool said = offset.Duration() >= ClockSaid, wasSaid = was.Duration() >= ClockSaid;
+        if (said && (!wasSaid || (offset - was).Duration() >= TimeSpan.FromSeconds(30))) Log.Warn(ClockText(offset));
+        else if (wasSaid && !said) Log.Good("This PC's clock agrees with the server's again.");
     }
 
     /// <summary>A moment on this PC's clock as the server's clock has it.</summary>
-    DateTime ServerTime(DateTime local) => local + _serverOffset;
+    DateTime ServerTime(DateTime local) => local + ServerOffset;
+
+    /// <summary>The time by the server's clock: competitions start and end by it, whatever this PC's clock says.</summary>
+    internal DateTime ServerNow => ServerTime(Now());
 
     /// <summary>Every folder PinMAME may save a score file in here: each VPX setup's, each table's, and where a game was seen to save.</summary>
     IReadOnlyList<string> _allDirs = ScoreFolders(inst, initialTables, state);
@@ -959,6 +972,7 @@ public sealed partial class SessionWatcher(
         {
             sync.VolumeTaken = _link?.VolumeTaken ?? 0;
             sync.Vpx = () => VpxHere()?.Report;
+            sync.ClockSeen = NoteClock;
         }
         if (nvram is null) return;
         nvram.Replaced = ScoreFileReplaced;

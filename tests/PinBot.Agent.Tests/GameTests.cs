@@ -86,7 +86,7 @@ public sealed partial class GameTests : IDisposable
         /// <summary>PinBot starts (again): a new coordinator and watcher over the same folders.</summary>
         public void Restart()
         {
-            Nvram = new NvramCoordinator(Path.Combine(Root, "journal"), TestData.Maps, nv => Watcher.MayTouch(nv), () => Now);
+            Nvram = new NvramCoordinator(Path.Combine(Root, "journal"), TestData.Maps, nv => Watcher.MayTouch(nv), () => Watcher.ServerNow);
             Outbox = new Outbox(Path.Combine(Root, "outbox"));
             Watcher = new SessionWatcher(TestData.Maps, Inst, Tables, LocalState.Load(), Nvram, Sync, Outbox, github: GitHub)
             {
@@ -160,20 +160,90 @@ public sealed partial class GameTests : IDisposable
         Assert.True(r.Watcher.MayTouch(r.NvPath));
     }
 
+    /// <summary>
+    /// A PC whose clock is 10 s slow: a competition that starts now is prepared at once, not when that clock gets
+    /// there. A game begun in between was played on the table's own high scores, and a low score got no initials.
+    /// </summary>
+    [Fact]
+    public async Task A_competition_starts_and_ends_by_the_servers_clock()
+    {
+        var r = new Rig();
+        r.Watcher.NoteClock(TimeSpan.FromSeconds(10));
+        var c = new LocalCompetition("7", r.Rom, r.NvPath, "Attack from Mars", r.Now.AddSeconds(10), r.Now.AddMinutes(10));
+        LocalState.Update(s => s.Competitions.Add(c));
+        await r.Step();
+        Assert.True(r.HoldsCompetitionFile);
+
+        r.Skew += TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(11); // a second before its end by the server's clock
+        await r.Step();
+        Assert.True(r.HoldsCompetitionFile);
+        r.Skew += TimeSpan.FromSeconds(1);
+        await r.Step();
+        Assert.Equal(CompState.Restored, r.Entry.State);
+        Assert.Equal(r.Original, r.Live);
+    }
+
+    /// <summary>
+    /// Windows sets a slow clock right: until the server's next answer PinBot is ahead, and takes a competition near
+    /// its end to be over. That answer brings its file back, without waiting for anything else to happen.
+    /// </summary>
+    [Fact]
+    public async Task A_competition_that_only_seemed_over_when_the_clock_was_set_is_prepared_again()
+    {
+        var r = new Rig();
+        r.Watcher.NoteClock(TimeSpan.FromMinutes(10));
+        LocalState.Update(s => s.Competitions.Add(new LocalCompetition("7", r.Rom, r.NvPath, "Attack from Mars", r.Now, r.Now.AddMinutes(15))));
+        await r.Watcher.StepAsync(default);
+        Assert.True(r.HoldsCompetitionFile);
+
+        r.Skew += TimeSpan.FromMinutes(10); // the clock is right now, and the difference is not known yet
+        await r.Watcher.StepAsync(default);
+        Assert.Equal(r.Original, r.Live);
+        r.Watcher.NoteClock(TimeSpan.Zero);
+        await r.Watcher.StepAsync(default);
+        Assert.True(r.HoldsCompetitionFile);
+    }
+
+    /// <summary>An answer that took a while makes the clock look slower than it is: only a clock that was really set counts.</summary>
+    [Fact]
+    public void A_slow_answer_does_not_turn_the_servers_clock_back()
+    {
+        var r = new Rig();
+        r.Watcher.NoteClock(TimeSpan.FromSeconds(10));
+        r.Watcher.NoteClock(TimeSpan.FromSeconds(8.5));
+        Assert.Equal(r.Now.AddSeconds(10), r.Watcher.ServerNow);
+        r.Watcher.NoteClock(TimeSpan.FromSeconds(0.1)); // Windows set the clock right
+        Assert.Equal(r.Now.AddSeconds(0.1), r.Watcher.ServerNow);
+        Assert.Equal(0.1, LocalState.Load().ServerOffsetSeconds);
+        r.Watcher.NoteClock(TimeSpan.FromSeconds(-90)); // a clock that is ahead
+        Assert.Equal(r.Now.AddSeconds(-90), r.Watcher.ServerNow);
+    }
+
     // ---------------- the table list ----------------
 
     /// <summary>A server that only counts how often the table list arrives.</summary>
     sealed class CountingServer : HttpMessageHandler
     {
         public int Inventories;
+        public TimeSpan Ahead;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/inventory")) Inventories++;
-            var body = path.EndsWith("/competitions") ? $$"""{"serverTimeUtc":"{{DateTime.UtcNow:O}}","competitions":[]}""" : "[]";
+            var body = path.EndsWith("/competitions") ? $$"""{"serverTimeUtc":"{{DateTime.UtcNow + Ahead:O}}","competitions":[]}""" : "[]";
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") });
         }
+    }
+
+    [Fact]
+    public async Task Every_answer_of_the_server_tells_its_clock()
+    {
+        var r = new Rig();
+        r.Sync = new AgentSync(new HttpClient(new CountingServer { Ahead = TimeSpan.FromSeconds(10) }) { BaseAddress = new Uri("http://pinbot.test/") }, r.Outbox);
+        r.Restart();
+        await r.Sync.WaitForCompetitionsAsync(r.Tables, 0);
+        Assert.InRange((r.Watcher.ServerNow - r.Now).TotalSeconds, 5, 10);
     }
 
     /// <summary>

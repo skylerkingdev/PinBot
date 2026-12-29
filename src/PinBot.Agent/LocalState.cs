@@ -31,9 +31,13 @@ public sealed class LocalState
     /// <summary>Set by `pinbot pair`; when present, competitions come from the server and results are uploaded.</summary>
     public Sync.ServerLink? Server { get; set; }
 
-    /// <summary>When the server answered that it does not know this VPin (removed there, or the server was set up again); cleared by pairing.</summary>
-    /// <summary>The server's clock minus this PC's, in seconds, when they differ by more than half a minute: results are stamped with it.</summary>
+    /// <summary>The server's clock minus this PC's, in seconds: competitions start and end by it, and results are stamped with it.</summary>
     public double? ServerOffsetSeconds { get; set; }
+
+    /// <summary>The time by the server's clock, as last known.</summary>
+    public DateTime ServerNow() => DateTime.UtcNow + TimeSpan.FromSeconds(ServerOffsetSeconds ?? 0);
+
+    /// <summary>When the server answered that it does not know this VPin (removed there, or the server was set up again); cleared by pairing.</summary>
     public DateTime? ServerRefusedUtc { get; set; }
 
     /// <summary>
