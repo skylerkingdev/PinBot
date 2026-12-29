@@ -243,7 +243,7 @@ CREATE TABLE IF NOT EXISTS table_update (
                      CHECK (state IN ('pending', 'asked', 'approved', 'shared', 'skipped', 'superseded', 'expired', 'undeliverable')),
     owner_user_id    text,
     dm_channel_id    text,
-    dm_message_id    text,
+    dm_message_id    text, -- the question; NULL again on a 'skipped' one whose Undo is over
     post_channel_id  text,
     post_message_id  text,
     decided_at_utc   timestamptz

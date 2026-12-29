@@ -19,11 +19,13 @@ About 45 seconds after the change, PinBot sends you a direct message. Installing
 message. The message shows what PinBot found and asks whether to share it:
 
 - **Share**: post it now. **Always share**: post this and every later one of that kind without asking.
-- **Not this time**: nothing is posted. **Don't ask again**: never share that kind, and stop asking.
+- **Not this time**: nothing is posted. Changed your mind? **Undo** brings the question back.
+- **Don't ask again**: never share that kind, and stop asking.
 - **Wrong match?**: PinBot matched your table to the wrong VPS entry. Pick the right table or backglass from the
   lists, or **Not on VPS**.
 
-A message you don't answer closes after 7 days. Tables, POVs (with settings) and fixes each have their own setting, so you can always
+A message you don't answer closes after 7 days. **Undo** works for those same 7 days, unless the table was removed or
+changed again. Tables, POVs (with settings) and fixes each have their own setting, so you can always
 share tables but be asked about every camera tweak.
 
 ## The posts

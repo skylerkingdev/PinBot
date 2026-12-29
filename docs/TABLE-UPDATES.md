@@ -112,6 +112,9 @@ or extras arriving later still join the update, or its post for a day, so the wa
 
 - The DM goes to `cabinet.paired_by`, with buttons **[Share]**, **[Always share]**, **[Not this time]** and
   **[Don't ask again]**. A batch DM gets **[Share all]**.
+- **[Not this time]** leaves an **[Undo]** in the same message, which opens the same question there again. It works while
+  the question would still have been open: 7 days from the change, and not once the table was removed or changed again. In
+  a batch, only the tables that still qualify come back. Sharing and **[Don't ask again]** have no Undo.
 - **The DM shows what PinBot matched, so the member can correct it in the same message:** "Table: v2.4.1 by
   RobbyKingPin, 32assassin +12 (VPS `QcOG228URt`)", and the same for the backglass. On a question about one table,
   dropdowns list that game's VPS table entries and backglasses (version, authors, features), plus "Not on VPS", with

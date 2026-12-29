@@ -34,7 +34,7 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
     const int MaxPerQuestion = 10;
 
     public const string SharePrefix = "tu:";
-    public const string Share = "tu:share", Always = "tu:always", Skip = "tu:skip", Never = "tu:never";
+    public const string Share = "tu:share", Always = "tu:always", Skip = "tu:skip", Never = "tu:never", Undo = "tu:undo";
     /// <summary>The dropdowns on a one-table question: which VPS table entry / backglass entry it is.</summary>
     public const string PickTable = "tu:pick:table", PickBackglass = "tu:pick:b2s", NotOnVps = "none";
     /// <summary>"Wrong match?" on a question PinBot is sure about: shows the dropdowns.</summary>
@@ -297,7 +297,8 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         var ids = (await conn.QueryAsync<long>("""
             SELECT id FROM table_update WHERE dm_message_id = @messageId AND owner_user_id = @userId AND state = 'asked'
             """, new { messageId, userId })).ToArray();
-        if (ids.Length == 0) return null;
+        if (ids.Length == 0) // pressed twice: the same answer again, which keeps its Undo
+            return customId == Skip && (await DeclinedAsync(conn, userId, messageId)).Count > 0 ? NotShared : null;
         // the answer redraws the message: never edited again when its other tables are closed later
         await conn.ExecuteAsync("UPDATE table_update SET dm_closed_at_utc = @now WHERE dm_message_id = @messageId", new { now, messageId });
         var cls = await conn.ExecuteScalarAsync<string>("""
@@ -317,14 +318,54 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
                 return $"✅ Shared in {where}. From now on your {setting} shared automatically (change it with `/pinbot setup`, under **Sharing**).";
             case Skip:
                 await SetStateAsync(conn, ids, "skipped", now);
-                return "👍 Not shared.";
+                return NotShared;
             case Never:
                 await SetPrefAsync(conn, userId, "never", cls);
                 await SetStateAsync(conn, ids, "skipped", now);
+                // a setting, not an answer to take back: Undo finds a declined question by its message
+                await conn.ExecuteAsync("UPDATE table_update SET dm_message_id = NULL WHERE id = ANY(@ids)", new { ids });
                 return "👍 Not shared, and PinBot won't ask again (change it with `/pinbot setup`, under **Sharing**).";
             default:
                 return null;
         }
+    }
+
+    const string NotShared = "👍 Not shared.";
+
+    /// <summary>The button under "Not shared", after "Not this time" only.</summary>
+    public static JsonArray UndoRow() => new(new JsonObject { ["type"] = 1, ["components"] = new JsonArray(Button("Undo", Undo, 2)) });
+
+    /// <summary>
+    /// "Undo" after "Not this time": the same question, open again in the same message, with the tables that can still be
+    /// shared. Pressed again while it is open, it only shows it. Null when nothing in it can be asked about any more: too
+    /// old, removed or changed since, answered otherwise, or someone else's.
+    /// </summary>
+    public static async Task<JsonObject?> UndoAsync(NpgsqlConnection conn, string userId, string messageId, Vps.VpsIndex? index, DateTime now)
+    {
+        // a report from the VPin takes the same row first: Undo never reopens a table that report is removing or replacing
+        await using var tx = await conn.BeginTransactionAsync();
+        await conn.ExecuteAsync("""
+            SELECT 1 FROM cabinet WHERE id IN (SELECT cabinet_id FROM table_update WHERE dm_message_id = @messageId) FOR UPDATE
+            """, new { messageId }, tx);
+        var ids = new List<long>();
+        foreach (var u in await DeclinedAsync(conn, userId, messageId))
+            if (DateTime.SpecifyKind(u.DetectedAtUtc, DateTimeKind.Utc) >= now - AnswerWithin && await SetupInstalls.StillThereAsync(conn, u)) ids.Add(u.Id);
+        if (ids.Count > 0)
+        {
+            await conn.ExecuteAsync("""
+                UPDATE table_update SET state = 'asked', decided_at_utc = NULL WHERE id = ANY(@ids) AND state = 'skipped' AND dm_message_id = @messageId
+                """, new { ids = ids.ToArray(), messageId });
+            // an open question again: closed like any other (CloseQuestionsAsync), without the tables that stay declined
+            await conn.ExecuteAsync("""
+                UPDATE table_update SET dm_closed_at_utc = NULL, dm_message_id = CASE state WHEN 'skipped' THEN NULL ELSE dm_message_id END
+                WHERE dm_message_id = @messageId
+                """, new { messageId });
+        }
+        await tx.CommitAsync();
+        var rows = await OpenQuestionAsync(conn, userId, messageId);
+        if (rows.Count == 0) return null;
+        var (cabinet, channel) = await WhereAsync(conn, rows[0]);
+        return Question(cabinet, channel, rows, index);
     }
 
     /// <summary>
@@ -412,11 +453,16 @@ public sealed class TableUpdatePublisher(Db db, IDiscordApi api, TimeProvider cl
         return Question(cabinet, channel, rows, index, showPicks: true, focus: id);
     }
 
-    static async Task<List<TableUpdateRow>> OpenQuestionAsync(NpgsqlConnection conn, string userId, string messageId) =>
+    static Task<List<TableUpdateRow>> OpenQuestionAsync(NpgsqlConnection conn, string userId, string messageId) => InMessageAsync(conn, userId, messageId, "asked");
+
+    /// <summary>What the member answered "Not this time" to in this message, and that hasn't changed since.</summary>
+    static Task<List<TableUpdateRow>> DeclinedAsync(NpgsqlConnection conn, string userId, string messageId) => InMessageAsync(conn, userId, messageId, "skipped");
+
+    static async Task<List<TableUpdateRow>> InMessageAsync(NpgsqlConnection conn, string userId, string messageId, string state) =>
         (await conn.QueryAsync<TableUpdateRow>($"""
-            SELECT {Columns} FROM table_update u WHERE u.dm_message_id = @messageId AND u.owner_user_id = @userId AND u.state = 'asked'
+            SELECT {Columns} FROM table_update u WHERE u.dm_message_id = @messageId AND u.owner_user_id = @userId AND u.state = @state
             ORDER BY u.id
-            """, new { messageId, userId })).ToList();
+            """, new { messageId, userId, state })).ToList();
 
     static async Task<(string Cabinet, string Channel)> WhereAsync(NpgsqlConnection conn, TableUpdateRow u) =>
         (await conn.ExecuteScalarAsync<string?>("SELECT name FROM cabinet WHERE id = @CabinetId", new { u.CabinetId }) ?? "your VPin",
