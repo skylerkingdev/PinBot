@@ -38,6 +38,7 @@ if (args.Length > 0 && args[0] is "-h" or "--help" or "help")
 }
 
 if (args.Length > 0 && args[0] == PinBot.Agent.Nvram.RomStart.Command) return PinBot.Agent.Nvram.RomStart.Run(args); // PinBot starts itself with this
+if (args.Length > 0 && args[0] == PinBot.Agent.Library.RomParents.Command) return PinBot.Agent.Library.RomParents.Run(args); // and with this
 
 if (args.Length > 0 && args[0] == PinBot.Agent.Sync.CabinetStatus.Command) // for another program: one line of JSON, nothing else
 {

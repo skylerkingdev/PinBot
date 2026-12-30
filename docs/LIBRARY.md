@@ -63,7 +63,7 @@ that holds a file named `nosync`; that folder and everything under it stay out.
 | view and options | its `.ini` | placed whole **only if the follower has none** (VPX writes this file itself). After that its settings travel one by one |
 | table settings | views, table options and volume levels in that `.ini` | written into the follower's `.ini`, unless the member set their own (see "Table settings") |
 | score display | its `.nix`: where VPX 10.9 shows the score display of a game with several displays | next to the table; never over one the member has. Pictures it names are not sent, and VPX shows the display without them |
-| ROM | the ROM `.zip` the table uses, as the agent resolves it (script, aliases) | where the follower's PinMAME looks for that table's ROMs; never over a ROM the library didn't place |
+| ROM | the ROM `.zip` the table uses, as the agent resolves it (script, aliases), and its parent's `.zip` when the curator has it | where the follower's PinMAME looks for that table's ROMs; never over a ROM the library didn't place |
 | colour | altcolor and serum files for that ROM | where the follower's PinMAME looks for them |
 
 Also in the library: playlist files (`*.multiball-playlist.json`) in the library folder, which Multiball shows as
@@ -387,6 +387,21 @@ library, and keep what they change themselves.
   to update, so it comes with the member's next yes.
 - **An older PinBot** gets the volume levels and ignores the rest.
 
+### A ROM's parent (2026-12-29)
+
+PinMAME looks for a ROM's files in its own `.zip` and then in its parent's, and many `.zip` files hold only what differs
+from the parent. Without the parent such a table has no sound, or does not start.
+
+- **The curator's PinMAME says which ROM is whose parent.** PinBot asks it in a process of its own (`rom-parents`),
+  without starting a game, once for each ROM while PinBot runs. It keeps the answer in `library.json`: when PinMAME can't
+  answer for a while, what it said before still counts.
+- **A parent's `.zip` is listed** with the table when it is in the same ROM folder as the table's own ROM. It has a field
+  of its own (`parents`), which an older PinBot ignores. In the list of files it would refuse a second ROM.
+- **On a follower** it goes where the table's ROM goes, also for tables that are already there. One the member has with
+  other content stays, and is not counted on the **Library** page.
+- **During a competition** a parent's `.zip` is held like the ROM's own. A follower's VPin also asks its own PinMAME about
+  the ROMs in its competitions, because those need not be in the library. Until it has an answer, no ROM is replaced.
+
 ### The library folder on a VPin with several table folders
 
 A folder inside another table folder never counts on its own. Among the rest, PinBot picks by itself only when
@@ -425,8 +440,6 @@ When PinBot can't tell:
 - **A held list says what kind of change it is.** Tables whose file name is in the new list at a new place are
   called moved ("160 of 160 tables are in a new place"), not removed. The curator is still asked: PinBot compares
   names here, not contents. Followers' VPins move such tables too and download nothing.
-- **The ROM hold goes by the `.zip` name.** A clone ROM needs its parent's `.zip`, which has another name. A
-  parent `.zip` could be replaced while a competition uses the clone. The library does not know parents.
 - **Every change in the library wakes every VPin's waiting request**, also VPins with no part in the library.
   It costs one extra request each. A wake for library VPins only would need a second signal.
 - **One direct message per held list.** A curator whose folder keeps changing while a list is held gets a new
@@ -458,8 +471,3 @@ no game, no transfer.
   may take long. It can't fail half way: files come down in parts of 4 MB, a part that stopped is continued, and
   every file is checked. **Still unknown:** the real speed. If it is too slow, followers on the same tailnet or
   LAN can pair with the server's tailnet or LAN address instead; nothing in PinBot needs changing for that.
-- **Whether a clone ROM needs its parent ROM's `.zip` beside it.** It can. PinMAME looks for a ROM's files in its
-  own `.zip` and then in its parent's, and some `.zip` files in circulation hold only what differs from the
-  parent. PinBot does not know which ROM is whose parent, so the library sends the `.zip` the table names and
-  nothing more. **Known gap:** a follower who lacks the parent gets a table that does not start until they add the
-  parent ROM themselves. The curator can avoid it by keeping the parent's table in the library too.

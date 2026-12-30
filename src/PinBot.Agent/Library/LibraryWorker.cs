@@ -29,6 +29,13 @@ public sealed class LibraryStore
     public long SeenNumber { get; set; }
     public string? SeenSha { get; set; }
 
+    /// <summary>
+    /// Each ROM's parents, nearest first, as PinMAME last named them (<see cref="Library.RomParents"/>). Kept, so a time
+    /// without an answer never takes them out of the list. The names are in lower case.
+    /// </summary>
+    public Dictionary<string, List<string>> RomParents { get; set; } = [];
+    public IReadOnlyList<string> ParentsOf(string rom) => RomParents.GetValueOrDefault(rom.ToLowerInvariant()) ?? [];
+
     public static string FilePath => Path.Combine(LocalState.Dir, "library.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -376,6 +383,34 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         return PinMameFolders.For(vpx, installed()) is { } place ? (rom, place) : null;
     }
 
+    /// <summary>The ROMs this VPin's PinMAME was asked about since PinBot started, also those it does not know.</summary>
+    readonly HashSet<string> _asked = [];
+
+    /// <summary>In place of PinMAME (tests): gets ROM names, gives each one's parents, or null for no answer.</summary>
+    internal Func<IReadOnlyCollection<string>, CancellationToken, Task<Dictionary<string, IReadOnlyList<string>>?>>? AskParents { get; set; }
+
+    /// <summary>
+    /// Asks this VPin's PinMAME for the parents of these ROMs, once for each while PinBot runs, and keeps them in
+    /// <paramref name="store"/>. Without an answer what was known before stays, and the next pass asks again.
+    /// </summary>
+    async Task LearnParentsAsync(LibraryStore store, IEnumerable<string> roms, CancellationToken ct)
+    {
+        var ask = roms.Select(r => r.ToLowerInvariant()).Distinct().Where(r => !_asked.Contains(r)).ToList();
+        if (ask.Count == 0) return;
+        var pinmame = installed().Setups.Where(s => !s.TooOld).Select(s => s.PluginDll).FirstOrDefault(File.Exists);
+        if (AskParents is null && pinmame is null) return;
+        if (await (AskParents?.Invoke(ask, ct) ?? RomParents.InOwnProcessAsync(pinmame!, ask, ct)) is not { } said) return;
+        bool learned = false;
+        foreach (var (rom, parents) in said)
+        {
+            if (store.RomParents.TryGetValue(rom, out var had) && had.SequenceEqual(parents)) continue;
+            store.RomParents[rom] = [.. parents];
+            learned = true;
+        }
+        if (learned) store.Save();
+        _asked.UnionWith(ask); // only now: what could not be saved is asked again
+    }
+
     /// <summary>
     /// The library folder of this VPin (<see cref="LibraryFolder.Pick"/>). When PinBot can't tell which of several it
     /// is, the VPin's owner is asked in Discord: their answer comes from the server, and counts only when it is one of
@@ -429,8 +464,13 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         var known = tables?.Invoke() ?? [];
         // this VPin followed a library before, with the frame on: shared is only what the curator then made
         if (!Directory.EnumerateFiles(dir, "*.nix", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList().TrueForAll(LibraryFrames.TakeOut)) return true;
+        await LearnParentsAsync(store, known.Select(t => t.Rom).OfType<string>(), ct);
         LibraryList list;
-        try { list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources, Discovery.TableIni.EyeDefaults(installed())); }
+        try
+        {
+            list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources, Discovery.TableIni.EyeDefaults(installed()),
+                store.ParentsOf);
+        }
         finally { cache.Save(); }
         foreach (var s in skipped) Log.Warn($"[library] left out: {s}");
 
@@ -624,6 +664,7 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         var offers = await InstallsAsync(ct);
         var cache = new HashCache(CachePath);
         var records = LibraryRecords.Load();
+        await LearnParentsAsync(store, _heldRoms ?? new HashSet<string>(), ct); // a ROM in a competition need not be in the list
         InstallOutcome did;
         LibraryInstaller installer;
         var own = offers.Where(o => o.Mode == LibraryInstallModes.Own).ToList();
@@ -644,7 +685,9 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
                 InCompetition = (vpx, roms) => tables?.Invoke().FirstOrDefault(t => t.TablePath.Equals(vpx, StringComparison.OrdinalIgnoreCase)) is { } known
                     ? known.Rom is { } rom && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false)
                     : roms.Any(r => _heldRoms?.Contains(r) == true),
-                RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)),
+                RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)
+                    // one PinMAME was not asked about yet, or gave no answer for: any ROM could be its parent
+                    || held.Any(h => !_asked.Contains(h.ToLowerInvariant()) || store.ParentsOf(h).Contains(rom, StringComparer.OrdinalIgnoreCase))),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
                 Replaced = (place, files, theirs) =>
                 {

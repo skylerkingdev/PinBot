@@ -1487,6 +1487,100 @@ public class LibraryWorkerTests
     }
 
     [Fact]
+    public async Task A_ROM_that_needs_its_parents_file_brings_it_along()
+    {
+        var server = new FakeServer();
+        var curator = new VPin(server);
+        static Task<Dictionary<string, IReadOnlyList<string>>?> PinMame(IReadOnlyCollection<string> roms, CancellationToken ct) =>
+            Task.FromResult<Dictionary<string, IReadOnlyList<string>>?>(roms.Where(r => r != "unknown").ToDictionary(r => r,
+                r => (IReadOnlyList<string>)(r is "kisse" or "kissa" ? ["kiss"] : r is "tz_94h" ? ["tz_92"] : [])));
+        curator.Worker.AskParents = PinMame;
+        void Rom(string rom, string content) => File.WriteAllText(Path.Combine(curator.Roms, rom + ".zip"), content);
+        foreach (var (table, rom) in new[] { ("Kiss", "kisse"), ("Old Kiss", "kiss"), ("TZ", "tz_94h"), ("Other", "unknown") })
+        {
+            curator.Put($"{table}.vpx", "table " + table);
+            curator.Uses($"{table}.vpx", rom);
+            Rom(rom, "rom " + rom); // tz_92.zip is not on the curator's VPin
+        }
+        await curator.PassAsync(LibraryVPin.Curator, 0);
+        var list = LibraryList.Parse(server.Published!.List.List)!;
+        Assert.Null(LibraryCheck.ListProblem(list));
+        // apart from the table's files: an older PinBot refuses a list with two ROMs there
+        Assert.All(list.Tables, t => Assert.Single(t.Files, f => f.Role == LibraryRoles.Rom));
+        var kiss = Assert.Single(list.Tables, t => t.Parents is not null);
+        Assert.Equal(("Kiss", "kiss.zip"), (kiss.Name, Assert.Single(kiss.Parents!).Place));
+
+        // PinBot starts again and PinMAME gives no answer: what it said before stays, and nothing new is published
+        var restarted = new VPin(server, same: curator, setups: (t, _) =>
+            [new VpxSetup(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), null, null, false, Path.Combine(curator.PinMame, "nvram"), "test", [t], null, curator.PinMame, curator.Roms)]);
+        restarted.Known.AddRange(curator.Known);
+        int asked = 0;
+        restarted.Worker.AskParents = (_, _) => { asked++; return Task.FromResult<Dictionary<string, IReadOnlyList<string>>?>(null); };
+        await restarted.PassAsync(LibraryVPin.Curator, 1);
+        Assert.Equal((1, 1), (asked, server.Published!.List.Number));
+
+        // the tables are here already, without their ROMs: those and the parent's file come by themselves
+        var follower = new VPin(server);
+        foreach (var t in new[] { "Kiss", "Old Kiss", "TZ", "Other" }) follower.Put($"{t}.vpx", "table " + t);
+        await follower.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal(new LibraryReport(1, Same: 4), server.Reports[^1]);
+        Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+        Assert.Equal("rom kisse", File.ReadAllText(Path.Combine(follower.Roms, "kisse.zip")));
+
+        // a parent's file of the member's own stays, and counts only for the table whose own ROM it is
+        var own = new VPin(server);
+        File.WriteAllText(Path.Combine(own.Roms, "kiss.zip"), "the member's own rom");
+        await own.PassAsync(LibraryVPin.Follower, 1);
+        Assert.Equal("the member's own rom", File.ReadAllText(Path.Combine(own.Roms, "kiss.zip")));
+        Assert.Equal(1, server.Reports[^1].RomKept);
+
+        // a competition on Kiss holds its parent's file too, and so does one on a revision the library doesn't have
+        Rom("kiss", "rom kiss, fixed");
+        await curator.PassAsync(LibraryVPin.Curator, 1);
+        follower.Worker.SetHeldRoms(["kisse"]);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+        follower.Worker.SetHeldRoms(["kissa"]);
+        await follower.PassAsync(LibraryVPin.Follower, 2); // nobody to ask whose parent kiss is
+        Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+        follower.Worker.AskParents = PinMame;
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+        follower.Worker.SetHeldRoms([]);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("rom kiss, fixed", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+    }
+
+    [Fact]
+    public void Only_a_ROMs_zip_can_stand_as_a_parent_in_a_list()
+    {
+        var Sha = new string('0', 64);
+        string? Parents(params LibraryFile[] parents) => LibraryCheck.ListProblem(new([new LibraryTable("T",
+            [new LibraryFile(LibraryRoles.Table, "T.vpx", 1, Sha), new LibraryFile(LibraryRoles.Rom, "kisse.zip", 1, Sha)], Parents: parents)]));
+        LibraryFile Named(string role, string place, long size = 1) => new(role, place, size, Sha);
+        Assert.Null(Parents(Named(LibraryRoles.Rom, "kiss.zip")));
+        Assert.Contains("parents", Parents(Named(LibraryRoles.Table, "Other.vpx")));
+        Assert.Contains("parents", Parents(Named(LibraryRoles.Sidecar, "T.vbs")));
+        Assert.Contains("parents", Parents([null!]));
+        Assert.Contains("parents", Parents([.. Enumerable.Range(0, 5).Select(i => Named(LibraryRoles.Rom, $"r{i}.zip"))]));
+        Assert.Contains("can't be", Parents(Named(LibraryRoles.Rom, "kiss.exe")));
+        Assert.Contains("leaves its folder", Parents(Named(LibraryRoles.Rom, "../kiss.zip")));
+        Assert.Contains("not a place for a rom", Parents(Named(LibraryRoles.Rom, "roms/kiss.zip")));
+        Assert.Contains("different content", Parents(Named(LibraryRoles.Rom, "kisse.zip", 2)));
+    }
+
+    [Fact]
+    public void What_PinMAME_says_about_parents_is_read_line_by_line()
+    {
+        var read = RomParents.Read("kisse|kiss\r\nafm_113b\r\na line of PinMAME's own\r\nnot_asked|x\r\nodd|../x\r\nthree|two|one\r\n",
+            ["KISSE", "afm_113b", "odd", "three", "unknown"]);
+        Assert.Equal(["kiss"], read["kisse"]);
+        Assert.Empty(read["afm_113b"]);
+        Assert.Equal(["two", "one"], read["three"]);
+        Assert.Equal(3, read.Count);
+    }
+
+    [Fact]
     public async Task A_follower_says_which_tables_came_without_a_ROM()
     {
         var server = new FakeServer();

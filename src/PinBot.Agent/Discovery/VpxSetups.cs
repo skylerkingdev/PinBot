@@ -90,6 +90,9 @@ public sealed record VpxSetup(
 {
     public bool Certain => Problem is null && NvramDir is not null;
 
+    /// <summary>The PinMAME of this VPX's own plugin (it need not be there).</summary>
+    public string PluginDll => Path.Combine(Path.GetDirectoryName(Launch.Exe) ?? "", "plugins", "pinmame", "pinmame64.dll");
+
     /// <summary>A VPX before 10.9: PinBot reads nothing from its games and writes nothing for it.</summary>
     public bool TooOld => Version is not null && Version < VpxSetups.Needed;
 
