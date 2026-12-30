@@ -393,12 +393,14 @@ PinMAME looks for a ROM's files in its own `.zip` and then in its parent's, and 
 from the parent. Without the parent such a table has no sound, or does not start.
 
 - **The curator's PinMAME says which ROM is whose parent.** PinBot asks it in a process of its own (`rom-parents`),
-  without starting a game, once for each ROM while PinBot runs. When there is no answer, tables are listed without parents.
+  without starting a game, once for each ROM while PinBot runs. It keeps the answer in `library.json`: when PinMAME can't
+  answer for a while, what it said before still counts.
 - **A parent's `.zip` is listed** with the table when it is in the same ROM folder as the table's own ROM. It has a field
   of its own (`parents`), which an older PinBot ignores. In the list of files it would refuse a second ROM.
 - **On a follower** it goes where the table's ROM goes, also for tables that are already there. One the member has with
   other content stays, and is not counted on the **Library** page.
-- **During a competition** a parent's `.zip` is held like the ROM's own.
+- **During a competition** a parent's `.zip` is held like the ROM's own. A follower's VPin also asks its own PinMAME about
+  the ROMs in its competitions, because those need not be in the library.
 
 ### The library folder on a VPin with several table folders
 

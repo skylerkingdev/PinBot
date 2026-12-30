@@ -1,6 +1,6 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using PinBot.Agent.Nvram;
 
 namespace PinBot.Agent.Library;
 
@@ -8,8 +8,8 @@ namespace PinBot.Agent.Library;
 /// Which ROM is whose parent, asked of VPX's own PinMAME: it is what reads the files, and no list of PinBot's own has to
 /// be kept up. PinMAME looks for a ROM's files in its own <c>.zip</c> and then in its parent's, and many <c>.zip</c>
 /// files hold only what differs from the parent. No game is started. Always in a process of its own
-/// ("pinbot rom-parents", a command nobody types), as in <see cref="Nvram.RomStart"/>: PinMAME's file is not kept in
-/// use, and a crash ends that process and nothing else.
+/// ("pinbot rom-parents", a command nobody types), as in <see cref="RomStart"/>: PinMAME's file is not kept in use, and
+/// a PinMAME that crashes or never answers ends that process and nothing else.
 /// </summary>
 static class RomParents
 {
@@ -20,37 +20,27 @@ static class RomParents
 
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
-    /// <summary>The parents of each ROM PinMAME knows, nearest first (none for a ROM that has no parent). Empty when it gave no answer.</summary>
-    public static async Task<Dictionary<string, IReadOnlyList<string>>> InOwnProcessAsync(string pinmame, IReadOnlyCollection<string> roms, CancellationToken ct)
+    /// <summary>
+    /// The parents of each ROM PinMAME knows, nearest first (none for a ROM that has no parent), or null when it gave no
+    /// answer. The names and the answer go through a file: waiting for a pipe could not be cut short.
+    /// </summary>
+    public static async Task<Dictionary<string, IReadOnlyList<string>>?> InOwnProcessAsync(string pinmame, IReadOnlyCollection<string> roms, CancellationToken ct)
     {
-        var start = new ProcessStartInfo(Environment.ProcessPath!, [Command, pinmame])
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
-        };
+        var file = Path.Combine(LocalState.Dir, "rom-parents.txt");
         try
         {
-            using var p = Process.Start(start)!;
-            using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            end.CancelAfter(Limit);
-            try
-            {
-                // it reads all names before it answers, so neither side waits for the other
-                foreach (var rom in roms) await p.StandardInput.WriteLineAsync(rom.AsMemory(), end.Token);
-                p.StandardInput.Close();
-                var said = await p.StandardOutput.ReadToEndAsync(end.Token);
-                await p.WaitForExitAsync(end.Token);
-                if (p.ExitCode == 0) return Read(said, roms);
-                Log.Warn($"[library] PinMAME did not say which ROMs belong together ({p.ExitCode})");
-            }
-            catch (OperationCanceledException)
-            {
-                try { p.Kill(); } catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { } // ended this moment
-                ct.ThrowIfCancellationRequested();
-                Log.Warn("[library] PinMAME did not say which ROMs belong together in time");
-            }
+            Directory.CreateDirectory(LocalState.Dir);
+            await File.WriteAllLinesAsync(file, roms, ct);
+            if (await RomStart.RunAsync(new ProcessStartInfo(Environment.ProcessPath!, [Command, pinmame, file, $"{Environment.ProcessId}"]), Limit, ct))
+                return Read(await File.ReadAllTextAsync(file, ct), roms);
         }
-        catch (Exception ex) when (ex is Win32Exception or IOException) { Log.Warn($"[library] {ex.Message}"); }
-        return [];
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException) { }
+        finally
+        {
+            try { File.Delete(file); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // written anew next time
+        }
+        Log.Warn("[library] PinMAME did not say which ROMs belong together: PinBot asks again later");
+        return null;
     }
 
     /// <summary>The answer: a line for each ROM, <c>rom|parent|its parent</c>. Any other line, or a ROM not asked about, is left out.</summary>
@@ -71,8 +61,9 @@ static class RomParents
 
     public static int Run(string[] args)
     {
-        if (args is not [_, var dll]) return 1;
+        if (args is not [_, var dll, var file, var starter]) return 1;
         SetErrorMode(0x8003); // no Windows message box when PinMAME crashes
+        RomStart.EndWith(int.Parse(starter));
         nint pinmame = NativeLibrary.Load(dll);
         NativeLibrary.SetDllImportResolver(typeof(RomParents).Assembly, (name, _, _) => name == PinMame ? pinmame : 0);
         // PinmameConfig (libpinmame.h): it answers nothing before it has one. No callbacks, and a folder it never uses
@@ -82,9 +73,8 @@ static class RomParents
         Marshal.Copy(".\\"u8.ToArray(), 0, config + 8, 2);
         PinmameSetConfig(config);
 
-        var roms = new List<string>();
-        while (Console.In.ReadLine() is { Length: > 0 } rom) roms.Add(rom);
-        foreach (var rom in roms)
+        var answer = new List<string>();
+        foreach (var rom in File.ReadAllLines(file))
         {
             var family = new List<string> { rom };
             for (string? next = rom; family.Count <= Most; family.Add(next))
@@ -101,8 +91,9 @@ static class RomParents
                 next = parent;
                 if (string.IsNullOrEmpty(next) || family.Contains(next, StringComparer.OrdinalIgnoreCase)) break;
             }
-            if (family.Count > 0) Console.Out.WriteLine(string.Join('|', family));
+            if (family.Count > 0) answer.Add(string.Join('|', family));
         }
+        File.WriteAllLines(file, answer);
         return 0;
     }
 

@@ -1491,8 +1491,10 @@ public class LibraryWorkerTests
     {
         var server = new FakeServer();
         var curator = new VPin(server);
-        curator.Worker.AskParents = (roms, _) => Task.FromResult(roms.Where(r => r != "unknown").ToDictionary(r => r,
-            r => (IReadOnlyList<string>)(r is "kisse" ? ["kiss"] : r is "tz_94h" ? ["tz_92"] : [])));
+        static Task<Dictionary<string, IReadOnlyList<string>>?> PinMame(IReadOnlyCollection<string> roms, CancellationToken ct) =>
+            Task.FromResult<Dictionary<string, IReadOnlyList<string>>?>(roms.Where(r => r != "unknown").ToDictionary(r => r,
+                r => (IReadOnlyList<string>)(r is "kisse" or "kissa" ? ["kiss"] : r is "tz_94h" ? ["tz_92"] : [])));
+        curator.Worker.AskParents = PinMame;
         void Rom(string rom, string content) => File.WriteAllText(Path.Combine(curator.Roms, rom + ".zip"), content);
         foreach (var (table, rom) in new[] { ("Kiss", "kisse"), ("Old Kiss", "kiss"), ("TZ", "tz_94h"), ("Other", "unknown") })
         {
@@ -1507,6 +1509,15 @@ public class LibraryWorkerTests
         Assert.All(list.Tables, t => Assert.Single(t.Files, f => f.Role == LibraryRoles.Rom));
         var kiss = Assert.Single(list.Tables, t => t.Parents is not null);
         Assert.Equal(("Kiss", "kiss.zip"), (kiss.Name, Assert.Single(kiss.Parents!).Place));
+
+        // PinBot starts again and PinMAME gives no answer: what it said before stays, and nothing new is published
+        var restarted = new VPin(server, same: curator, setups: (t, _) =>
+            [new VpxSetup(new VpxLaunch(@"C:\vpx\VPinballX64.exe"), null, null, false, Path.Combine(curator.PinMame, "nvram"), "test", [t], null, curator.PinMame, curator.Roms)]);
+        restarted.Known.AddRange(curator.Known);
+        int asked = 0;
+        restarted.Worker.AskParents = (_, _) => { asked++; return Task.FromResult<Dictionary<string, IReadOnlyList<string>>?>(null); };
+        await restarted.PassAsync(LibraryVPin.Curator, 1);
+        Assert.Equal((1, 1), (asked, server.Published!.List.Number));
 
         // the tables are here already, without their ROMs: those and the parent's file come by themselves
         var follower = new VPin(server);
@@ -1523,10 +1534,14 @@ public class LibraryWorkerTests
         Assert.Equal("the member's own rom", File.ReadAllText(Path.Combine(own.Roms, "kiss.zip")));
         Assert.Equal(1, server.Reports[^1].RomKept);
 
-        // a competition on Kiss holds its parent's file too
+        // a competition on Kiss holds its parent's file too, and so does one on a revision the library doesn't have
         Rom("kiss", "rom kiss, fixed");
         await curator.PassAsync(LibraryVPin.Curator, 1);
         follower.Worker.SetHeldRoms(["kisse"]);
+        await follower.PassAsync(LibraryVPin.Follower, 2);
+        Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+        follower.Worker.AskParents = PinMame;
+        follower.Worker.SetHeldRoms(["kissa"]);
         await follower.PassAsync(LibraryVPin.Follower, 2);
         Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
         follower.Worker.SetHeldRoms([]);

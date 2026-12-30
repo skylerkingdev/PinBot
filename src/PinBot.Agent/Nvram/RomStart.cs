@@ -82,6 +82,13 @@ static class RomStart
     // every callback PinMAME makes passes whole numbers and pointers only, so on x64 one shape fits them all
     delegate nint Callback(nint a, nint b, nint c);
 
+    /// <summary>This process never outlives the PinBot that started it, whatever PinMAME is doing.</summary>
+    internal static void EndWith(int starter)
+    {
+        var p = Process.GetProcessById(starter);
+        new Thread(() => { p.WaitForExit(); Process.GetCurrentProcess().Kill(); }) { IsBackground = true }.Start();
+    }
+
     public static int Run(string[] args)
     {
         if (args is not [_, var dll, var rom, var roms, var folder, var parent]) return 1;
@@ -89,9 +96,7 @@ static class RomStart
         // other games may be played meanwhile
         using var self = Process.GetCurrentProcess();
         self.PriorityClass = ProcessPriorityClass.Idle;
-        // never outlives the PinBot that started it, whatever PinMAME is doing
-        using var starter = Process.GetProcessById(int.Parse(parent));
-        new Thread(() => { starter.WaitForExit(); self.Kill(); }) { IsBackground = true }.Start();
+        EndWith(int.Parse(parent));
         nint pinmame = NativeLibrary.Load(dll);
         NativeLibrary.SetDllImportResolver(typeof(RomStart).Assembly, (name, _, _) => name == PinMame ? pinmame : 0);
 
