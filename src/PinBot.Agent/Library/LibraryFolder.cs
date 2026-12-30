@@ -185,9 +185,10 @@ public static class LibraryFolder
     /// <param name="pinmame">a table's ROM name and the PinMAME folders it uses, when both are certain: its ROM and colour files join the list</param>
     /// <param name="sources">filled with where each listed file is on this VPin, by SHA-256 (for uploading it)</param>
     /// <param name="eyeDefaults">the eye in VPX's own settings: what a table's view uses where its .ini names none</param>
+    /// <param name="parents">a ROM's parents (<see cref="RomParents"/>), nearest first: those that are here join the list with it</param>
     public static LibraryList Build(string root, HashCache cache, Func<bool> keepGoing, List<string>? skipped = null,
         Func<string, (string Rom, PinMamePlace Place)?>? pinmame = null, Dictionary<string, string>? sources = null,
-        IReadOnlyDictionary<string, string>? eyeDefaults = null)
+        IReadOnlyDictionary<string, string>? eyeDefaults = null, Func<string, IReadOnlyList<string>>? parents = null)
     {
         root = Path.GetFullPath(root).TrimEnd('\\');
         var tables = new List<LibraryTable>();
@@ -200,9 +201,10 @@ public static class LibraryFolder
                 continue;
             }
             var files = new List<LibraryFile>();
+            var family = new List<LibraryFile>();
             LibraryLevels? levels;
             IReadOnlyDictionary<string, string>? settings, eye;
-            void Add(string role, string file, string? place = null)
+            void Add(string role, string file, string? place = null, List<LibraryFile>? to = null)
             {
                 if (!File.Exists(file)) return;
                 place ??= PlaceOf(root, file);
@@ -215,7 +217,7 @@ public static class LibraryFolder
                     if (shared.TryGetValue(role + "|" + place, out var first)) entry = first;
                     else shared[role + "|" + place] = entry;
                 }
-                files.Add(entry);
+                (to ?? files).Add(entry);
                 if (sources is not null && entry.Sha256 == sha) sources.TryAdd(sha, file);
             }
             try
@@ -233,6 +235,9 @@ public static class LibraryFolder
                 {
                     var zip = Path.Combine(pm.Place.RomsDir, pm.Rom + ".zip");
                     Add(LibraryRoles.Rom, zip, Path.GetFileName(zip).ToLowerInvariant());
+                    if (files.Exists(f => f.Role == LibraryRoles.Rom))
+                        foreach (var parent in parents?.Invoke(pm.Rom) ?? [])
+                            Add(LibraryRoles.Rom, Path.Combine(pm.Place.RomsDir, parent + ".zip"), parent.ToLowerInvariant() + ".zip", family);
                     var colour = Path.Combine(pm.Place.AltColorDir, pm.Rom);
                     if (Directory.Exists(colour))
                         foreach (var c in Directory.EnumerateFiles(colour).Order(StringComparer.OrdinalIgnoreCase))
@@ -243,7 +248,8 @@ public static class LibraryFolder
             catch (FileNotFoundException) { continue; } // removed while the folder was read: not in this list
             var display = files.Find(f => f.Role == LibraryRoles.Display);
             if (display is not null) files.Remove(display);
-            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display, eye));
+            if (files.Count > 0 && files[0].Role == LibraryRoles.Table) tables.Add(new LibraryTable(Path.GetFileNameWithoutExtension(vpx), files, levels, settings, display, eye,
+                family.Count > 0 ? family : null));
         }
         // playlist files belong to no table; PinBot never reads what is in them
         var loose = new List<LibraryFile>();

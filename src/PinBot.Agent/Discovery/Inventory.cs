@@ -154,7 +154,7 @@ public static class Inventory
     static string? PinMameFor(string vpxPath, string nvPath, Installations inst) =>
         inst.Setups.Where(s => !s.TooOld).OrderByDescending(s => s.Claims(vpxPath))
             .ThenByDescending(s => string.Equals(s.NvramFor(vpxPath), Path.GetDirectoryName(nvPath), StringComparison.OrdinalIgnoreCase))
-            .Select(s => Path.Combine(Path.GetDirectoryName(s.Launch.Exe) ?? "", "plugins", "pinmame", "pinmame64.dll")).FirstOrDefault(File.Exists);
+            .Select(s => s.PluginDll).FirstOrDefault(File.Exists);
 
     /// <summary>
     /// The roms folder that holds the ROM for the PinMAME that would write this score file: its own zip or folder, or

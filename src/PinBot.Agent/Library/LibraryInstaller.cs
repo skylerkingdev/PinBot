@@ -151,6 +151,9 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
 
     /// <summary>A ROM whose NVRAM is prepared for a competition on this VPin is not replaced until the competition ended.</summary>
     public Func<string, bool>? RomHeld { get; init; }
+    /// <summary>The ROMs of the list that read a parent's <c>.zip</c> too, by that file's name: while one of them is held, so is its parent.</summary>
+    ILookup<string, string> _children = Enumerable.Empty<string>().ToLookup(r => r);
+    bool ZipHeld(string zip) => _children[zip].Append(Path.GetFileNameWithoutExtension(zip)).Any(r => RomHeld?.Invoke(r) == true);
     /// <summary>A table file was replaced or removed (new place null), or moved: what PinBot remembered about it goes with it.</summary>
     public Action<string, string?>? TableChanged { get; init; }
     /// <summary>The most a backups folder may hold. When more would not fit, installing stops and says so: nothing young is deleted to make room.</summary>
@@ -371,7 +374,7 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
             else if (found == Found.Same && !records.Untouched(dest)) records.Set(dest, display, tableFile.Place, adopted: !records.Files.ContainsKey(dest));
         }
         // ROM and colour files go where this VPin's PinMAME looks; never over a file the library did not place
-        var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).ToList();
+        var shared = t.Files.Where(f => LibraryRoles.InPinMame(f.Role)).Concat(t.Parents ?? []).ToList();
         var where = shared.Count > 0 ? pinmame(plan.Vpx) : null;
         if (shared.Count > 0 && where is null && NextToTable?.Invoke(t) is { } next)
         {
@@ -383,6 +386,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         if (where is { } pm)
             foreach (var f in shared)
             {
+                // a parent's .zip the member has with other content stays, and is not counted: it most likely has what the ROM needs
+                bool parent = f.Role == LibraryRoles.Rom && !t.Files.Contains(f);
                 var dest = f.Role == LibraryRoles.Rom ? Path.Combine(pm.RomsDir, f.Place) : Path.Combine(pm.AltColorDir, f.Place.Replace('/', '\\'));
                 // like a table's place: never through a link that leads out of PinMAME's folder (or, for a pinmame folder
                 // that is made here, out of the table's folder)
@@ -390,19 +395,19 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
                 var linked = pm.Own && Path.GetDirectoryName(plan.Vpx) is { } tableDir
                     ? LibraryCheck.LinkProblem(tableDir, Path.GetRelativePath(tableDir, folder).Replace('\\', '/') + "/" + f.Place)
                     : LibraryCheck.LinkProblem(folder, f.Place);
-                if (linked is not null) { kept = true; continue; }
+                if (linked is not null) { kept |= !parent; continue; }
                 // also when an interrupted pass made the folder already: its scores go there from now on
-                if (f.Role == LibraryRoles.Rom && Path.GetDirectoryName(plan.Vpx) is { } own
+                if (f.Role == LibraryRoles.Rom && !parent && Path.GetDirectoryName(plan.Vpx) is { } own
                     && pm.RomsDir.Equals(Path.Combine(own, "pinmame", "roms"), StringComparison.OrdinalIgnoreCase)) plan.OwnRom = dest;
                 switch (Look(dest, f))
                 {
                     case Found.Missing: plan.Place.Add(new Item(f, dest, false)); break;
                     case Found.Same: if (!records.Untouched(dest)) records.Set(dest, f, tableFile.Place, adopted: !records.Files.ContainsKey(dest)); break;
                     case Found.Ours:
-                        if (f.Role == LibraryRoles.Rom && RomHeld?.Invoke(Path.GetFileNameWithoutExtension(f.Place)) == true) _later = true;
+                        if (f.Role == LibraryRoles.Rom && ZipHeld(f.Place)) _later = true;
                         else plan.Place.Add(new Item(f, dest, true));
                         break;
-                    case Found.Theirs: kept = true; break;
+                    case Found.Theirs: kept |= !parent; break;
                 }
             }
         if (kept) RomKept++;
@@ -556,6 +561,8 @@ public sealed class LibraryInstaller(string root, LibraryRecords records, HashCa
         _later = false;
         (RomMissing, RomKept, OwnFolders, SettingsSet, SettingsLater) = (0, 0, 0, 0, 0);
         _backupBytes.Clear();
+        _children = list.Tables.SelectMany(t => (t.Parents ?? []).SelectMany(p => t.Files.Where(f => f.Role == LibraryRoles.Rom), (p, f) => (Parent: p.Place, Rom: Path.GetFileNameWithoutExtension(f.Place))))
+            .ToLookup(c => c.Parent, c => c.Rom, StringComparer.OrdinalIgnoreCase);
         string? problem = null;
         string? held = install && AskBeforeMuch ? LosesMuch(list) : null;
         if (held is not null) install = false;

@@ -376,6 +376,22 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         return PinMameFolders.For(vpx, installed()) is { } place ? (rom, place) : null;
     }
 
+    /// <summary>Each ROM's parents, as PinMAME named them since PinBot started. A ROM it does not know is not in here.</summary>
+    readonly Dictionary<string, IReadOnlyList<string>> _parents = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>In place of PinMAME (tests): gets ROM names, gives each one's parents.</summary>
+    internal Func<IReadOnlyCollection<string>, CancellationToken, Task<Dictionary<string, IReadOnlyList<string>>>>? AskParents { get; set; }
+
+    /// <summary>Asks this VPin's PinMAME for the parents of the ROMs not asked about yet. Without an answer their tables are listed without them.</summary>
+    async Task LearnParentsAsync(IReadOnlySet<string> roms, CancellationToken ct)
+    {
+        var ask = roms.Where(r => !_parents.ContainsKey(r)).ToList();
+        if (ask.Count == 0) return;
+        var pinmame = installed().Setups.Where(s => !s.TooOld).Select(s => s.PluginDll).FirstOrDefault(File.Exists);
+        if (AskParents is null && pinmame is null) return;
+        foreach (var (rom, parents) in await (AskParents?.Invoke(ask, ct) ?? RomParents.InOwnProcessAsync(pinmame!, ask, ct))) _parents[rom] = parents;
+    }
+
     /// <summary>
     /// The library folder of this VPin (<see cref="LibraryFolder.Pick"/>). When PinBot can't tell which of several it
     /// is, the VPin's owner is asked in Discord: their answer comes from the server, and counts only when it is one of
@@ -429,8 +445,13 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         var known = tables?.Invoke() ?? [];
         // this VPin followed a library before, with the frame on: shared is only what the curator then made
         if (!Directory.EnumerateFiles(dir, "*.nix", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList().TrueForAll(LibraryFrames.TakeOut)) return true;
+        await LearnParentsAsync(known.Select(t => t.Rom).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase), ct);
         LibraryList list;
-        try { list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources, Discovery.TableIni.EyeDefaults(installed())); }
+        try
+        {
+            list = LibraryFolder.Build(dir, cache, () => KeepGoing(ct), skipped, vpx => PinMameOf(vpx, known), sources, Discovery.TableIni.EyeDefaults(installed()),
+                rom => _parents.GetValueOrDefault(rom, []));
+        }
         finally { cache.Save(); }
         foreach (var s in skipped) Log.Warn($"[library] left out: {s}");
 
