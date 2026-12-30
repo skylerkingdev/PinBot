@@ -400,7 +400,7 @@ from the parent. Without the parent such a table has no sound, or does not start
 - **On a follower** it goes where the table's ROM goes, also for tables that are already there. One the member has with
   other content stays, and is not counted on the **Library** page.
 - **During a competition** a parent's `.zip` is held like the ROM's own. A follower's VPin also asks its own PinMAME about
-  the ROMs in its competitions, because those need not be in the library.
+  the ROMs in its competitions, because those need not be in the library. Until it has an answer, no ROM is replaced.
 
 ### The library folder on a VPin with several table folders
 

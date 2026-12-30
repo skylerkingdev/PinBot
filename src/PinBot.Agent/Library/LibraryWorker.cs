@@ -400,7 +400,6 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
         var pinmame = installed().Setups.Where(s => !s.TooOld).Select(s => s.PluginDll).FirstOrDefault(File.Exists);
         if (AskParents is null && pinmame is null) return;
         if (await (AskParents?.Invoke(ask, ct) ?? RomParents.InOwnProcessAsync(pinmame!, ask, ct)) is not { } said) return;
-        _asked.UnionWith(ask);
         bool learned = false;
         foreach (var (rom, parents) in said)
         {
@@ -409,6 +408,7 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
             learned = true;
         }
         if (learned) store.Save();
+        _asked.UnionWith(ask); // only now: what could not be saved is asked again
     }
 
     /// <summary>
@@ -686,7 +686,8 @@ public sealed class LibraryWorker(HttpClient http, Func<Discovery.Installations>
                     ? known.Rom is { } rom && (RomHeld?.Invoke(rom) ?? _heldRoms?.Contains(rom) != false)
                     : roms.Any(r => _heldRoms?.Contains(r) == true),
                 RomHeld = RomHeld ?? (rom => _heldRoms is not { } held || held.Contains(rom)
-                    || held.Any(h => store.ParentsOf(h).Contains(rom, StringComparer.OrdinalIgnoreCase))),
+                    // one PinMAME was not asked about yet, or gave no answer for: any ROM could be its parent
+                    || held.Any(h => !_asked.Contains(h.ToLowerInvariant()) || store.ParentsOf(h).Contains(rom, StringComparer.OrdinalIgnoreCase))),
                 TableChanged = TableChanged ?? ((from, to) => _tableChanges.Enqueue((from, to))),
                 Replaced = (place, files, theirs) =>
                 {

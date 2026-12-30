@@ -1540,8 +1540,10 @@ public class LibraryWorkerTests
         follower.Worker.SetHeldRoms(["kisse"]);
         await follower.PassAsync(LibraryVPin.Follower, 2);
         Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
-        follower.Worker.AskParents = PinMame;
         follower.Worker.SetHeldRoms(["kissa"]);
+        await follower.PassAsync(LibraryVPin.Follower, 2); // nobody to ask whose parent kiss is
+        Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
+        follower.Worker.AskParents = PinMame;
         await follower.PassAsync(LibraryVPin.Follower, 2);
         Assert.Equal("rom kiss", File.ReadAllText(Path.Combine(follower.Roms, "kiss.zip")));
         follower.Worker.SetHeldRoms([]);
