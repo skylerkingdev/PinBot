@@ -1,7 +1,7 @@
 # PinBot updater image: keeps a server on the maintainer's signed releases (src/PinBot.Updater). Build context: repo root.
 #   docker build -f deploy/updater.Dockerfile --build-arg UPDATE_PUBLIC_KEY=... --build-arg UPDATE_REPO=owner/name .
 # Without the two build args the updater does nothing (a development build).
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS build
 ARG UPDATE_PUBLIC_KEY=""
 ARG UPDATE_REPO=""
 WORKDIR /src
